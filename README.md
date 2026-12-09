@@ -10,9 +10,6 @@
 
 The page bridge does not request data read permissions. After you provide a local management key, the loopback service reads Codex accounts, quota and routing from Magpie and may change routing according to your rules. Detection requests consume the selected account's quota. Fixed monitoring covers enabled groups and the ungrouped scope if enabled. Enabling ticket forwarding explicitly edits and backs up the provider configuration. Spending a reset card requires confirmation. The management key is stored in the system credential store; history and screenshots stay in the local plugin data directory.
 
-## 版本编号
-
-正式版本从 v0.1.0 开始。每次发布把最后一位加一，满 10 向前进一位。例如 v0.1.0、v0.1.1、……、v0.1.9、v0.2.0。npm 清单不带 v，插件页面和 GitHub Release 标签带 v。每次发版同步更新清单、页面显示和安装包。
 
 ## 从公开源码验证
 
