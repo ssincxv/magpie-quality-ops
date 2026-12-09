@@ -55,6 +55,7 @@ function reconnect(){
         const result=await request('connect','POST',{pageAccess});
         token=result.token;return true;
       }catch(error){
+        if(['gateway_key_rejected','gateway_management_required'].includes(error.code))throw error;
         if(error.code && error.code!=='gateway_verification_unavailable' && error.code!=='service_unavailable' && error.code!=='HTTP 502')return false;
       }
     }

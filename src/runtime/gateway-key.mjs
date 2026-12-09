@@ -7,19 +7,10 @@ export function parseGatewayKey(input) {
 }
 
 export function gatewayAccess(store) {
-  async function readGateway() {
-    try { return await store.get(sharedSlot) || await store.get('gateway') || ''; }
-    catch { throw Error('credential_store_unavailable'); }
-  }
   return {
     async key(role) {
       return await store.get(sharedSlot) || await store.get(role);
     },
-    async status() {
-      const length=(await readGateway()).length;
-      return {configured:length>0,length};
-    },
-    reveal:readGateway,
     async save(input) {
       const secret = parseGatewayKey(input);
       try { await store.set(sharedSlot, secret); }

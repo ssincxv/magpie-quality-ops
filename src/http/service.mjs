@@ -5,7 +5,7 @@ import { pageAccess } from './page-access.mjs';
 import manifest from '../../package.json' with {type:'json'};
 
 const publicRoot = new URL('../../ui/', import.meta.url);
-const assets = new Map([['/', 'index.html'], ...['style.css','app.js','api.js','history.js','settings.js','gateway-field.js','strength-meter.js','refresh-v2.js','gallery.js','view.js','appearance.js','accounts.js','account-list.js','group-settings.js','group-actions.js'].map(file=>['/'+file,file])]);
+const assets = new Map([['/', 'index.html'], ...['style.css','app.js','api.js','history.js','settings.js','refresh-v2.js','gallery.js','view.js','appearance.js','accounts.js','account-list.js','group-settings.js','group-actions.js'].map(file=>['/'+file,file])]);
 
 assets.set('/run-progress.js','run-progress.js');
 assets.set('/region-settings.js','region-settings.js');

@@ -23,15 +23,16 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect((await call('overview')).status).toBe(401);
     expect((await call('ticket-setup/enable','POST',{confirmed:true})).status).toBe(401);
     expect((await call('ticket-setup/restore','POST',{confirmed:true})).status).toBe(401);
-    expect((await call('credentials/gateway','PUT',{key:'unpaired'})).status).toBe(401);
     expect((await call('accounts/A/concurrency','PUT',{limit:2})).status).toBe(401);
     expect((await call('overview','OPTIONS',null,{'access-control-request-method':'GET','access-control-request-headers':'x-quality-session'})).status).toBe(204);
     expect((await call('overview','GET',null,{origin:'https://example.org'})).status).toBe(403);
     const gatewayKey=crypto.randomUUID();
+    const replacementKey=crypto.randomUUID();
+    let acceptedKey=gatewayKey;
     const seen=[];
     app.host.verifyManagementKey=async input=>{
       seen.push(input);
-      if(input!==gatewayKey) throw Error('gateway_management_required');
+      if(input!==acceptedKey) throw Error('gateway_management_required');
     };
     expect(await (await call('pair','POST',{code:'0123456789abcdef'})).json()).toMatchObject({error:{code:'invalid_pair_method'}});
     expect((await call('pair','POST',{code:'0123456789abcdef',gatewayKey})).status).toBe(422);
@@ -43,9 +44,9 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(seen).toEqual(['invalid-test-key',gatewayKey]);
     expect((await call('connect','POST',{pageAccess:'missing'})).status).toBe(401);
     values.delete('shared-gateway');
-    const {token}=linked;
+    let {token}=linked;
     expect(token.length).toBe(64);
-    const headers={'x-quality-session':token};
+    let headers={'x-quality-session':token};
     const concurrencyWrites=[];
     app.host.setAccountConcurrency=async(key,limit)=>{concurrencyWrites.push([key,limit]);return {used:0,limit:limit??5,override:limit};};
     for(const tooHigh of [1001,-1,2.5,'2',undefined])expect((await call('accounts/A/concurrency','PUT',{limit:tooHigh},headers)).status).toBe(422);
@@ -63,31 +64,45 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect((await call('ticket-setup/restore','POST',{},headers)).status).toBe(422);
     expect(configured).toBe(true);
     expect(await (await call('ticket-setup/restore','POST',{confirmed:true},headers)).json()).toEqual({state:'missing'});
-    expect(await (await call('credentials/gateway/status','GET',null,headers)).json()).toEqual({configured:false,length:0});
     await store.set('gateway','previous-inference');await store.set('admin','previous-management');
     expect(await app.credentials.key('gateway')).toBe('previous-inference');
     expect(await app.credentials.key('admin')).toBe('previous-management');
-    const marker=crypto.randomUUID();
     const commandsBefore=app.db.query('SELECT count(*) AS n FROM commands').get().n;
-    expect((await call('credentials/gateway','PUT',{key:marker},{...headers,origin:'https://example.org'})).status).toBe(403);
-    const saved=await call('page-call','POST',{path:'credentials/gateway',method:'PUT',session:token,body:{key:marker}},{'content-type':'text/plain'});
-    expect(await saved.json()).toEqual({configured:true});
-    expect((await call('credentials/gateway/reveal','POST',{})).status).toBe(401);
-    const reveal=await call('credentials/gateway/reveal','POST',{},headers);
-    expect(reveal.headers.get('cache-control')).toBe('no-store');
-    expect(await reveal.json()).toEqual({key:marker});
-    expect(await app.credentials.key('gateway')).toBe(marker);expect(await app.credentials.key('admin')).toBe(marker);
-    expect((await call('credentials/gateway','PUT',{key:' '},headers)).status).toBe(422);
+    for(const [path,method,body] of [['credentials/gateway/reveal','POST',{}],['credentials/gateway/status','GET',null],['credentials/gateway','PUT',{key:replacementKey}]]){
+      for(const response of [await call(path,method,body),await call(path,method,body,headers),
+        await call('page-call','POST',{path,method,session:token,body},{'content-type':'text/plain'})]){
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({error:{code:'not_found',message:'not_found'}});
+      }
+    }
+    await store.set('shared-gateway',gatewayKey);
+    const listAccounts=app.host.listAccounts.bind(app.host);
+    app.host.listAccounts=async()=>{throw Error('offline');};
+    expect(await (await call('overview','GET',null,headers)).json()).toMatchObject({online:false});
+    app.host.listAccounts=async()=>{throw Error('gateway_http_403');};
+    expect(await (await call('overview','GET',null,headers)).json()).toMatchObject({online:false});
+    acceptedKey=replacementKey;
+    const denied=await call('overview','GET',null,headers);
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toMatchObject({error:{code:'pair_required'}});
+    expect(app.sessions.has(token)).toBe(false);
+    expect(await app.credentials.key('admin')).toBe(gatewayKey);
+    app.host.listAccounts=listAccounts;
+    expect((await call('pair','POST',{gatewayKey:' '})).status).toBe(422);
     const originalSet=store.set;
-    store.set=async()=>{throw Error(marker);};
-    const failure=await call('credentials/gateway','PUT',{key:'replacement'},headers);
-    expect(failure.status).toBe(503);expect(await failure.text()).not.toContain(marker);
+    store.set=async()=>{throw Error(replacementKey);};
+    const failure=await call('pair','POST',{gatewayKey:replacementKey});
+    expect(failure.status).toBe(503);expect(await failure.text()).not.toContain(replacementKey);
     store.set=originalSet;
-    expect(await app.credentials.key('gateway')).toBe(marker);
-    expect(await (await call('credentials/gateway/status','GET',null,headers)).json()).toEqual({configured:true,length:marker.length});
+    expect(await app.credentials.key('gateway')).toBe(gatewayKey);
+    const paired=await call('pair','POST',{gatewayKey:replacementKey});
+    expect(paired.status).toBe(200);
+    const session=await paired.json();token=session.token;headers={'x-quality-session':token};
+    expect(JSON.stringify(session)).not.toContain(replacementKey);
+    expect(await app.credentials.key('gateway')).toBe(replacementKey);expect(await app.credentials.key('admin')).toBe(replacementKey);
     expect(app.db.query('SELECT count(*) AS n FROM commands').get().n).toBe(commandsBefore);
     const overview=await (await call('overview','GET',null,headers)).json();
-    expect(JSON.stringify(overview)).not.toContain(marker);
+    expect(JSON.stringify(overview)).not.toContain(replacementKey);
     expect(overview.accounts).toHaveLength(2);
     expect(overview.selectedKeys.sort()).toEqual(['A','B']);
     const mutation={requestId:'save',expectedRev:overview.configRev,patch:{qualityMinutes:2}};

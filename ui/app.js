@@ -17,12 +17,15 @@ const pairInput=pairing.querySelector('[data-pair-key]');
 const pairSubmit=pairing.querySelector('[data-pair-submit]');
 const pairError=pairing.querySelector('[data-pair-error]');
 pairInput.addEventListener('input',()=>{pairError.textContent='';});
-function showPair(){if(!pairing.open){pairInput.value='';pairError.textContent='';pairing.showModal();}}
+function showPair(message=''){if(!pairing.open){pairInput.value='';pairError.textContent=message;pairing.showModal();}}
 async function connectSaved(){
-  if(await api.reconnect()){
+  let connected;
+  try{connected=await api.reconnect();}
+  catch(error){showPair(error.message);return;}
+  if(connected){
     pairing.close();
     await refresh();
-    if(view.page==='settings')await settings.readKeyStatus();
+    if(view.page==='settings')await settings.load();
   }else showPair();
 }
 window.addEventListener('quality-pair-required',invoke(connectSaved));
@@ -38,8 +41,8 @@ const connect=async()=>{
   try {
     await api.pair(value);
     pairInput.value='';pairing.close();notify('');
-    if(view.page==='settings') await settings.readKeyStatus();
     await refresh();
+    if(view.page==='settings') await settings.load();
   }
   catch(error){pairError.textContent=error.message;}
   finally {pairSubmit.disabled=pairInput.disabled=false;}
@@ -131,8 +134,7 @@ for(const button of root.querySelectorAll('[data-page]')) button.onclick=invoke(
   view.page=button.dataset.page;
   for(const panel of root.querySelectorAll('[data-panel]'))panel.hidden=panel.dataset.panel!==view.page;
   for(const tab of root.querySelectorAll('[data-page]')){if(tab===button)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');}
-  if(view.page==='settings') await settings.readKeyStatus();
-  else settings.resetKeyInput();
+  if(view.page==='settings') await settings.load();
   await refresh();
 });
 const dialog=root.querySelector('[data-confirm]');let cleanup;

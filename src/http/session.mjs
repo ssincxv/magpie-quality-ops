@@ -15,6 +15,7 @@ export function sessions(now,pairWithGateway) {
       if(expires>now()) return true;
       tokens.delete(token);return false;
     },
+    revoke(token){tokens.delete(token);},
     async pair(gatewayKey) {
       const time=now();
       if(time-windowStart>=60000){attempts=0;windowStart=time;}

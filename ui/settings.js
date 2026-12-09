@@ -1,7 +1,6 @@
 import { api } from './api.js';
 import { setupRoundsWheel, formatInterval } from './appearance.js';
 import { invoke, notify } from './view.js';
-import { gatewayField } from './gateway-field.js';
 import { playRefresh } from './refresh-v2.js';
 import { groupEditor } from './group-settings.js';
 import { regionSettings } from './region-settings.js';
@@ -14,7 +13,6 @@ export function settingsPanel(view,refresh) {
   const wheels=[...form.querySelectorAll('.qo-round-input')].map(setupRoundsWheel);
   const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto'];
   const nums={restMinutes:'restMinutes',imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes'};
-  const gateway=gatewayField(form);
   const region=regionSettings(form,persist);
   const action=form.querySelector('[data-ticket-action]');
   const restore=form.querySelector('[data-ticket-restore]');
@@ -170,5 +168,5 @@ export function settingsPanel(view,refresh) {
     picker.onchange=invoke(()=>persist({[name]:Number(picker.value==='custom'?custom.value:picker.value)}));
     saveNumber(custom,name);
   }
-  return {render,...gateway,async readKeyStatus(){region.load();await Promise.all([gateway.readKeyStatus(),readTicketStatus()]);}};
+  return {render,async load(){region.load();await readTicketStatus();}};
 }

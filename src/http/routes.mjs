@@ -11,7 +11,6 @@ const routes = [
   ['run-progress','GET'],
   ['groups','POST'],
   ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
-  ['credentials/gateway','PUT'],['credentials/gateway/status','GET'],['credentials/gateway/reveal','POST'],
   ['ticket-setup','GET'],['ticket-setup/enable','POST'],['ticket-setup/restore','POST'],
   ['accounts/[^/]+/quota','POST'],
   ['accounts/[^/]+/reset','POST'],
@@ -104,9 +103,6 @@ export function apiHandler(app,port,pageAccess) {
         await app.host.verifyManagementKey(key);
         return json(app.sessions.issue());
       }
-      if(path==='/api/credentials/gateway/status') return json(await app.credentials.status());
-      if(path==='/api/credentials/gateway/reveal') return json({key:await app.credentials.reveal()});
-      if(path==='/api/credentials/gateway') return json(await app.credentials.save(body.key));
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
       if(path==='/api/groups'){
         const result=command(()=>changeGroup(db,body,getSettings(db),now()));
@@ -121,7 +117,17 @@ export function apiHandler(app,port,pageAccess) {
         return json(await app.host.configureTicketHeader(path.endsWith('/enable')));
       }
       if(path==='/api/overview') {
-        const online=await engine.reload().then(()=>true,()=>false);
+        let online=true;
+        try{await engine.reload();}
+        catch(error){
+          online=false;
+          if(['gateway_http_401','gateway_http_403'].includes(error.message)){
+            const key=await app.credentials.key('admin');
+            const rejected=key?await app.host.verifyManagementKey(key).then(()=>false,error=>
+              ['gateway_key_rejected','gateway_management_required'].includes(error.message)):true;
+            if(rejected){app.sessions.revoke(session);return fail('pair_required',401);}
+          }
+        }
         const concurrency=online && app.host.accountConcurrency?await app.host.accountConcurrency(engine.catalog):new Map();
         const settings=getSettings(db);
         const windowRoles=settings.enabled && settings.dynamicWindow ? engine.window.roles() : new Map();

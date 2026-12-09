@@ -11,7 +11,8 @@ test('桌面引导只读宿主资源，服务重启后沿用已保存密钥且�
   const values=new Map();
   const store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const host=new FakeHost();
-  host.verifyManagementKey=async key=>{if(key!=='saved-gateway-key')throw Error('gateway_management_required');};
+  let acceptedKey='saved-gateway-key';
+  host.verifyManagementKey=async key=>{if(key!==acceptedKey)throw Error('gateway_key_rejected');};
   const directory=mkdtempSync(join(tmpdir(),'quality-page-access-'));
   const pageAccessFile=pathToFileURL(join(directory,'.quality-ops','quality-page-access.js'));
   const reservation=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});
@@ -54,6 +55,12 @@ test('桌面引导只读宿主资源，服务重启后沿用已保存密钥且�
     const connection=await post('connect',{pageAccess:access});
     expect(connection.status).toBe(200);
     expect((await connection.json()).token).toMatch(/^[0-9a-f]{64}$/);
+    acceptedKey='replacement-gateway-key';
+    const denied=await post('connect',{pageAccess:access});
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toMatchObject({error:{code:'gateway_key_rejected'}});
+    expect((await post('pair',{gatewayKey:acceptedKey})).status).toBe(200);
+    expect((await post('connect',{pageAccess:access})).status).toBe(200);
     values.delete('shared-gateway');
     expect((await post('connect',{pageAccess:access})).status).toBe(401);
   } finally {await service?.stop();}
