@@ -1,11 +1,12 @@
 export const efforts = ['none','minimal','low','medium','high','xhigh','max','ultra'];
 export const intervals = [1,2,5,10,20,30,60,120,180,360,720,1440];
 export const maxDetectionConcurrency = 32;
+export const defaultRepository = 'ssincxv/magpie-quality-ops';
 export const defaults = Object.freeze({
   enabled:true, ungroupedEnabled:true, dynamicWindow:false, idleMinutes:15, coldStartCount:2, recoveryMinutes:60, minimumRestMinutes:10,
   model:null, effort:null, customModels:[], probe:true, candy:true, qualityMinutes:30, detectionConcurrency:2,
   htmlAuto:true, htmlMinutes:360, htmlConcurrency:2, htmlPrompt:'创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试',
-  restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, trigger5xx:true,repository:'',timeZone:'',
+  restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, trigger5xx:true,repository:defaultRepository,timeZone:'',
 });
 
 function validTimeZone(value){

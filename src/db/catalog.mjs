@@ -1,9 +1,12 @@
-import { defaults, validateSettings, suggestedModel } from '../domain/settings.mjs';
+import { defaults, defaultRepository, validateSettings, suggestedModel } from '../domain/settings.mjs';
 import { withWrite } from './open.mjs';
 import { accountPlan,qualityAccountKeys } from './groups.mjs';
 
 export const appState = db => db.query('SELECT * FROM app_state WHERE singleton=1').get();
-export const getSettings = db => ({...defaults,...JSON.parse(appState(db).settings_json)});
+export const getSettings = db => {
+  const stored=JSON.parse(appState(db).settings_json);
+  return {...defaults,...stored,repository:stored.repository||defaultRepository};
+};
 export const getAccount = (db,key) => db.query('SELECT * FROM accounts WHERE account_key=?').get(key);
 export const getRule = (db,key) => db.query('SELECT * FROM rules WHERE account_key=?').get(key);
 
@@ -41,6 +44,7 @@ export function syncProviderRules(db, catalog, now) {
 
 export function saveSettings(db, revision, patch, now=Date.now()) {
   validateSettings(patch);
+  if(patch.repository==='')patch={...patch,repository:defaultRepository};
   return withWrite(db, () => {
     checkRevision(db, revision);
     const before = getSettings(db);

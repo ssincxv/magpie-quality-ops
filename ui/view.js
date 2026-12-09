@@ -38,7 +38,7 @@ export const names={probe:'探针',candy:'糖果',html:'HTML',pass:'满血',fail
   upstream_429:'上游 429 限流',host_confirmed_429:'宿主已确认 429',unattributed_429:'429 来源未确认',
   host_state_unknown:'宿主登录或冷却状态未核实',quota_unknown:'额度未知',model_not_selected:'请选择测试模型和推理强度',
   model_unavailable:'模型不可用',effort_unavailable:'不支持该强度',resting:'复测静置中',not_sent:'未执行',html_unavailable:'渲染器不可用',
-  html_failed:'渲染失败',request_timeout:'模型请求超时',image_saved:'已保存截图',transport_error:'请求未完成',incomplete_response:'响应不完整',no_final:'缺少最终答案',
+  html_failed:'渲染失败',html_stream_failed:'模型生成失败',html_output_too_large:'HTML 输出超过大小限制',request_timeout:'模型请求超时',image_saved:'已保存截图',transport_error:'请求未完成',incomplete_response:'响应不完整',no_final:'缺少最终答案',
   budget_violation:'请求次数超出上限',host_unreachable:'宿主不可达',readback_mismatch:'宿主状态与预期不符',
   queued:'等待写回调度',prepared:'准备写回调度',sent:'等待宿主确认',uncertain:'调度待核对',conflict:'调度未改动',refused:'调度写回失败',cancelled:'操作已取消',interrupted:'操作已中断',
   restore_blocked:'满血 · 恢复前的可用性检查未通过'};

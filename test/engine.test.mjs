@@ -144,7 +144,10 @@ test('HTML 请求超时与截图失败分别记入历史',async()=>{
     let renderCalls=0;
     engine.render=async()=>{renderCalls++;throw Error('render_failed');};
     const code=job=>JSON.parse(db.query('SELECT evidence_json FROM history WHERE run_id=?').get(job.job_id).evidence_json)[0].code;
-    host.runPinned=async()=>{throw new DOMException('Timed out','TimeoutError');};
+    host.runPinned=async(account,settings,input,instructions,signal,options)=>{
+      expect(options).toEqual({mode:'html'});
+      throw new DOMException('Timed out','TimeoutError');
+    };
     expect(code(await run('html'))).toBe('request_timeout');expect(renderCalls).toBe(0);
     host.runPinned=async()=>({outcome:'completed',text:'<html></html>'});
     expect(code(await run('html'))).toBe('html_failed');expect(renderCalls).toBe(1);

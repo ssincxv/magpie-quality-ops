@@ -278,6 +278,47 @@ test('关闭的账号固定到原 pin，不更换模型或重试 HTTP 403', asyn
   expect(seen[0][1].headers.get('X-Magpie-Account')).toBe('codex%2Ftest');
   expect(JSON.parse(seen[0][1].body)).toMatchObject({model:'codex/demo',store:false,reasoning:{effort:'high'}});
 });
+test('HTML 使用单次固定账号流式请求和独立上限，只接受完整输出',async()=>{
+  const settings={model:'demo',effort:'high'},requests=[];
+  const host=new MagpieHost();
+  const events=(...records)=>records.map(record=>`data: ${JSON.stringify(record)}\r\n\r\n`).join('');
+  const deltas=events({type:'response.output_text.delta',delta:'<html>鹈鹕'},{type:'response.output_text.delta',delta:'</html>'});
+  let stream=deltas+events({type:'response.completed',response:{status:'completed'}});
+  let cancelled=0;
+  host.request=async(path,options)=>{
+    requests.push({path,pin:options.pin,timeout:options.timeout,body:options.body});
+    if(!options.body.stream)return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'21'}]}]});
+    const bytes=new TextEncoder().encode(stream);
+    return new Response(new ReadableStream({
+      start(controller){for(let offset=0;offset<bytes.length;offset+=9)controller.enqueue(bytes.subarray(offset,offset+9));if(!stream.includes('response.completed'))controller.close();},
+      cancel(){cancelled++;},
+    }),{headers:{'content-type':'text/event-stream'}});
+  };
+  const html=()=>host.runPinned(account,settings,'test','HTML',undefined,{mode:'html'});
+  expect(await html()).toEqual({outcome:'completed',text:'<html>鹈鹕</html>'});
+  expect(cancelled).toBe(1);
+  expect(requests).toEqual([expect.objectContaining({path:'/v1/responses',pin:account.pin,timeout:600000,body:expect.objectContaining({stream:true,model:'codex/demo',store:false})})]);
+  for(const suffix of ['data: [DONE]\n\n',events({type:'response.incomplete'}),'']){
+    stream=deltas+suffix;
+    expect(await html()).toMatchObject({outcome:'unknown',code:'incomplete_response'});
+  }
+  stream=events({type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'<html>完整输出</html>'}]}]}});
+  expect(await html()).toEqual({outcome:'completed',text:'<html>完整输出</html>'});
+  stream=deltas+events({type:'response.failed'});
+  expect(await html()).toMatchObject({outcome:'unknown',code:'html_stream_failed'});
+  expect((await host.runPinned(account,settings,'test','candy')).text).toBe('21');
+  expect(requests.at(-1)).toMatchObject({timeout:90000,body:{stream:false}});
+});
+test('HTML 流开始后取消会终止读取，不返回已收到的片段',async()=>{
+  const host=new MagpieHost({fetcher:async(url,options)=>new Response(new ReadableStream({start(controller){
+    controller.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"<html>"}\n\n'));
+    options.signal.addEventListener('abort',()=>controller.error(options.signal.reason),{once:true});
+  }}),{headers:{'content-type':'text/event-stream'}})});
+  const controller=new AbortController();
+  const pending=host.runPinned(account,{model:'demo',effort:'high'},'test','HTML',controller.signal,{mode:'html'});
+  await Bun.sleep(5);controller.abort(new Error('fixture_cancelled'));
+  await expect(pending).rejects.toThrow('fixture_cancelled');
+});
 test('糖果题只认完整最终答案', () => {
   for (const answer of ['21','最终答案：二十一颗糖果。','The answer is ２１ candies.']) expect(scoreCandy(answer).outcome).toBe('pass');
   for (const answer of ['18','121','21.0','2 1','21 或 18']) expect(scoreCandy(answer).outcome).toBe('fail');

@@ -10,15 +10,15 @@
 
 The page bridge does not request data read permissions. After you provide a local management key, the loopback service reads Codex accounts, quota and routing from Magpie and may change routing according to your rules. Detection requests consume the selected account's quota. Fixed monitoring covers enabled groups and the ungrouped scope if enabled. Enabling ticket forwarding explicitly edits and backs up the provider configuration. Spending a reset card requires confirmation. The management key is stored in the system credential store; history and screenshots stay in the local plugin data directory.
 
+## 版本编号
+
+正式版本从 v0.1.0 开始。每次发布把最后一位加一，满 10 向前进一位。例如 v0.1.0、v0.1.1、……、v0.1.9、v0.2.0。npm 清单不带 v，插件页面和 GitHub Release 标签带 v。每次发版同步更新清单、页面显示和安装包。
+
+设置中的 GitHub 图标和检查更新默认使用 [官方仓库](https://github.com/ssincxv/magpie-quality-ops)。保留已设置的自定义仓库；按住 Shift 点击图标可编辑，清空后恢复默认。
 
 ## 从公开源码验证
 
-在仓库根目录用 Bun 安装锁定的依赖，再运行测试。浏览器测试需要 Chromium 或 Chrome；可把其可执行文件路径赋给 QUALITY_OPS_CHROMIUM。测试使用模拟宿主和测试账号，不使用真实账号数据。
-
-```sh
-bun install --frozen-lockfile
-bun test
-```
+先用 `bun install --frozen-lockfile` 安装锁定依赖，再运行 `bun test`。浏览器测试需要 Chrome 或 Chromium，可用 `QUALITY_OPS_CHROMIUM` 指定程序路径。测试使用模拟账号，不读取真实账号数据。
 
 ## 目录安装
 
@@ -58,7 +58,7 @@ magpie plugin add (Resolve-Path -LiteralPath '.').Path
 
 单测糖果答对或单测探针通过均记满血。双项分别记录结果，任一项明确失败则判降智。检测模型从已选账号共同支持的模型交集中选择，不把未知或不兼容的低质量模型静默替换为其他模型；推理强度同样按共同支持项选择。探针每轮发送两次请求。第一次裸发获取门票和路由 Cookie，第二次携带 x-codex-turn-state 与可用 Cookie 续接。上游返回新门票记降智，门票不变记满血。缺少门票、Magpie 未透传 x-codex-turn-state 或响应不完整时记无法判定，并禁用对应账号的调度。复测通过后可恢复插件关闭的调度。
 
-探针每轮最多向 Magpie 提交两次请求。两次都固定到同一账号、模型和本轮会话。糖果题单独计一次。Magpie 自身的上游重试次数由宿主管理。真实业务 5xx 和 OAuth 401 自动清理需要宿主提供可归属的证据。HTML 渲染使用独立、启用沙箱的 Chromium 进程，保存本机压缩图像。
+探针每轮最多向 Magpie 提交两次请求。两次都固定到同一账号、模型和本轮会话。糖果题单独计一次。Magpie 自身的上游重试次数由宿主管理。真实业务 5xx 和 OAuth 401 自动清理需要宿主提供可归属的证据。HTML 检测向同一账号发送一次流式请求，插件最多等待 10 分钟。只有完整模型响应才交给独立、启用沙箱的 Chromium 渲染；失败或流中断不会保存半张结果。糖果题仍最多等待 90 秒。
 
 「使用重置卡」按钮显示可用张数和最多五层的卡片堆叠。倒计时只取仍可用的卡中最早到期的一张，不显示具体日期。按下时抽出一角，松开后化成粒子飞向账号并消失，再打开确认框。取消时倒放，只有确认时仍有可用卡才会使用。没有可用卡时，按钮变暗并禁用；没有有效读数时显示「重置卡待查询」。点击「刷新重置卡」只刷新当前账号的额度和卡片，不消耗卡。多选后也可右键发起批量用卡。结果不明确时不自动重试，只提示到 Magpie 额度页核对。相同请求键不会重复消费。
 

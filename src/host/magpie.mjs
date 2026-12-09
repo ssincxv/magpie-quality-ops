@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { probeTickets } from './ticket-probe.mjs';
 import {isDetectionRoute,detectionHeaders} from './detection-session.mjs';
 import { setTicketHeader, headerState, providerFile } from './ticket-setup.mjs';
+import { readHtmlStream,responseText } from './html-stream.mjs';
 
 export const maxAccountConcurrency=1000;
 const concurrencyRef=account=>account.kind==='oauth'?account.user:account.kind==='key'?account.hostId:null;
@@ -27,7 +28,7 @@ export class MagpieHost {
     this.capabilities = Object.freeze({probe:{maxGatewayRequests:2,accountBoundVerdict:true},event5xx:false,credentialEvidence:false});
   }
 
-  async request(path, {method='GET', body, pin, headers:extraHeaders, admin=false, signal, guard, onSend, timeout=15_000}={}) {
+  async request(path, {method='GET', body, pin, headers:extraHeaders, admin=false, signal, guard, onSend, timeout=15_000, deadline}={}) {
     const token = await this.key(admin ? 'admin' : 'gateway');
     if (admin && !token) throw Error('management_unauthorized');
     const headers = new Headers({accept:'application/json'});
@@ -35,11 +36,11 @@ export class MagpieHost {
     if (body) headers.set('Content-Type','application/json');
     if (pin) headers.set('X-Magpie-Account',encodeURIComponent(pin));
     for(const [name,value] of Object.entries(extraHeaders ?? {}))if(typeof value==='string' && value)headers.set(name,value);
-    const deadline = AbortSignal.timeout(timeout);
+    const requestDeadline=deadline??AbortSignal.timeout(timeout);
     if(guard && !guard()) throw Error('stale_intent');
     onSend?.();
     return this.fetcher(this.origin+path, {method, headers, body:body ? JSON.stringify(body) : undefined,
-      redirect:'error', signal:signal ? AbortSignal.any([signal,deadline]) : deadline});
+      redirect:'error', signal:signal ? AbortSignal.any([signal,requestDeadline]) : requestDeadline});
   }
 
   async json(path, options) {
@@ -240,18 +241,26 @@ export class MagpieHost {
     return {outcome:'unknown',code:'unattributed_429'};
   }
 
-  async runPinned(account, settings, input, instructions, signal) {
-    const response = await this.request('/v1/responses', {method:'POST', pin:account.pin, headers:detectionHeaders(), signal, timeout:90_000,
-      body:{model:`codex/${settings.model}`, reasoning:{effort:settings.effort}, input, instructions, store:false, stream:false}});
-    const payload = await response.json().catch(() => null);
-    const code = payload?.error?.code;
-    if(response.status===429)return this.rateLimitResult(account,settings.model,payload);
-    if (code === 'model_not_found' || code === 'model_unavailable') return {outcome:'model_unavailable', code:'model_unavailable'};
-    if (!response.ok) return {outcome:'unknown', code:`gateway_http_${response.status}`};
-    if (payload?.status !== 'completed' || payload.error || !Array.isArray(payload.output)) return {outcome:'unknown',code:'incomplete_response'};
-    const text = payload.output.filter(item => item.type === 'message' && item.role === 'assistant')
-      .flatMap(item => item.content ?? []).filter(part => part.type === 'output_text').map(part => part.text).join('');
-    return text.trim() ? {outcome:'completed',text} : {outcome:'unknown',code:'no_final'};
+  async runPinned(account, settings, input, instructions, signal, {mode}={}) {
+    const html=mode==='html',timeout=html?600_000:90_000;
+    const deadline=html?AbortSignal.timeout(timeout):undefined;
+    try{
+      const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers:{...detectionHeaders(),...(html?{Accept:'text/event-stream'}:{})},signal,timeout,deadline,
+        body:{model:`codex/${settings.model}`,reasoning:{effort:settings.effort},input,instructions,store:false,stream:html}});
+      if(html && response.ok && /(?:^|\s|;)text\/event-stream\b/i.test(response.headers.get('content-type')??''))return await readHtmlStream(response.body);
+      const payload=await response.json().catch(()=>{deadline?.throwIfAborted();return null;});
+      const code=payload?.error?.code;
+      if(response.status===429)return this.rateLimitResult(account,settings.model,payload);
+      if(code==='model_not_found' || code==='model_unavailable')return {outcome:'model_unavailable',code:'model_unavailable'};
+      if(!response.ok)return {outcome:'unknown',code:`gateway_http_${response.status}`};
+      if(payload?.status!=='completed' || payload.error || !Array.isArray(payload.output))return {outcome:'unknown',code:'incomplete_response'};
+      const text=responseText(payload.output);
+      return text.trim()?{outcome:'completed',text}:{outcome:'unknown',code:'no_final'};
+    }catch(error){
+      signal?.throwIfAborted();
+      deadline?.throwIfAborted();
+      throw error;
+    }
   }
 
   probeOnce(account,settings,signal,stillCurrent) {

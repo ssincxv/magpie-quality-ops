@@ -201,7 +201,7 @@
   #quality-ops-plugin .qo-run-group { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 3px 5px; }
   #quality-ops-plugin .qo-run-option { display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 3px 1px; border: 0; border-radius: 999px; background: transparent; color: var(--qo-ink); font-size: 12px; white-space: nowrap; }
   #quality-ops-plugin .qo-run-label { min-inline-size: 3em; text-align: start; }
-  #quality-ops-plugin .qo-run-option:disabled:not([aria-busy="true"]) { color: var(--qo-muted); opacity: .6; }
+  #quality-ops-plugin .qo-run-option:disabled { color: var(--qo-muted); opacity: .6; }
   #quality-ops-plugin .qo-run-icon {
     display: inline-grid;
     flex: none;

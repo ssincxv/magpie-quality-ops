@@ -49,7 +49,7 @@ export async function runChecks({host, account, settings, items, before, context
         const html=item==='html';
         const send=channel==='bps' ? host.runBpsCandy?.bind(host):host.runPinned.bind(host);
         const reply=send ? await send(account,settings,html ? settings.htmlPrompt : candyPrompt,
-          html ? '只输出可独立渲染的完整 HTML。' : '只输出最终答案数字，不要解释。',signal) : {outcome:'unavailable',code:'bps_unavailable'};
+          html ? '只输出可独立渲染的完整 HTML。' : '只输出最终答案数字，不要解释。',signal,html?{mode:'html'}:undefined) : {outcome:'unavailable',code:'bps_unavailable'};
         if(reply.authEvidence && host.capabilities.credentialEvidence && channel==='direct' && reply.authEvidence.accountKey===account.accountKey){
           const {outcome,epoch,direct,revocationCode}=reply.authEvidence;
           authentication.push({item,outcome,epoch,direct,revocationCode});

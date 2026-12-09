@@ -137,6 +137,7 @@ function syncResetExpiry(node,resets,pending,signedOut,oauth,now){
 export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const root=document.querySelector('#qo-accounts'),body=root.querySelector('[data-accounts]');
   const pendingQuota=new Map();
+  const pendingManualRuns=new Set();
   const quotaMessages=new Map();
   const resetDialog=root.querySelector('[data-reset-dialog]');
   const resetSubmit=resetDialog.querySelector('[data-reset-submit]');
@@ -320,8 +321,22 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     move.hidden=!groups.length;
     move.disabled=!picked;
   }
+  function syncManualButton(button,account){
+    const mode=button.dataset.manualRun;
+    const busy=pendingManualRuns.has(`${mode}:${account.accountKey}`) || !!account.activeManualModes?.includes(mode);
+    button.disabled=busy || !view.data.online || mode!=='html' && !view.data.settings.enabled;
+    button.setAttribute('aria-busy',String(busy));
+  }
+  function syncVisibleManualButtons(key){
+    const accounts=new Map(view.data.accounts.map(account=>[account.accountKey,account]));
+    const selector=key===undefined?'[data-account]':`[data-account="${CSS.escape(key)}"]`;
+    for(const row of body.querySelectorAll(selector)){
+      const account=accounts.get(row.dataset.account);
+      if(account)for(const button of row.querySelectorAll('[data-manual-run]'))syncManualButton(button,account);
+    }
+  }
   function render(){
-    if(seatEditors.size || resetMotion || pendingQuota.size){deferredRows=true;return;}
+    if(seatEditors.size || resetMotion || pendingQuota.size){deferredRows=true;syncVisibleManualButtons();return;}
     deferredRows=false;
     const {accounts,settings,groups=[]}=view.data;
     const present=new Set(accounts.map(account=>account.accountKey));
@@ -432,9 +447,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
       for(const [mode,title] of [['html','HTML'],['probe','探针'],['candy','糖果题']]){
         const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
-        button.disabled=!view.data.online || mode!=='html' && !settings.enabled;
+        const runKey=`${mode}:${key}`;
+        syncManualButton(button,account);
         const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));button.append(icon,create('span','qo-run-label',title));
-        button.setAttribute('aria-label',`${account.label} 手动${title}`);button.onclick=invoke(async()=>{button.disabled=true;try{await run('manual',mode,key);}finally{button.disabled=false;}});group.append(button);
+        button.setAttribute('aria-label',`${account.label} 手动${title}`);
+        button.onclick=invoke(async()=>{
+          if(button.disabled || pendingManualRuns.has(runKey))return;
+          pendingManualRuns.add(runKey);syncManualButton(button,account);
+          try{await run('manual',mode,key);}
+          catch(error){await refresh().catch(()=>{});throw error;}
+          finally{pendingManualRuns.delete(runKey);syncVisibleManualButtons(key);}
+        });
+        group.append(button);
       }
       const restCell=create('td','qo-cell-rest');
       const rest=create('div','qo-rest-time');
