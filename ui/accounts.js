@@ -64,9 +64,11 @@ function paintRestTime(node,now){
 
 function paintQuotaCountdown(node,now){
   const remaining=Number(node.dataset.quotaResetAt)-now;
-  const text=remaining<=0?'':remaining<3600000?'不足 1 小时刷新':`剩 ${Math.floor(remaining/3600000)} 小时刷新`;
+  const text=remaining<=0?'':remaining<60000?'不足1分钟':restDuration(Math.floor(remaining/60000)).replaceAll(' ','');
   if(node.textContent!==text)node.textContent=text;
   node.hidden=!text;
+  const estimate=node.nextElementSibling;
+  if(estimate?.classList.contains('qo-quota-estimate'))estimate.hidden=!text;
 }
 
 function updateQuotaCountdowns(values,now){
@@ -78,13 +80,26 @@ function updateQuotaCountdowns(values,now){
   values.toggleAttribute('data-refresh-countdowns',visible);
 }
 
-function drawWindows(values,quota) {
+const quotaCost=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',currencyDisplay:'narrowSymbol',maximumFractionDigits:2});
+const largeQuotaCost=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',currencyDisplay:'narrowSymbol',notation:'compact',maximumFractionDigits:1});
+
+function drawWindows(values,quota,estimates) {
   values.replaceChildren();
   const addLine=(label,window)=>{
     const line=quotaLine(label,window.used);
     if(Number.isFinite(window.resetAt)){
       const countdown=create('small','qo-quota-countdown');countdown.dataset.quotaResetAt=String(window.resetAt);
+      countdown.title='距离本窗口额度刷新';
       line.append(countdown);
+      const estimate=estimates.find(item=>item.label===label && item.resetAt===window.resetAt && item.readAt===quota.report?.readAt && item.used===window.used);
+      if(estimate){
+        const format=estimate.usd>=1000?largeQuotaCost:quotaCost;
+        const text=estimate.usd<0.01?'<$0.01':`约${format.format(estimate.usd)}`;
+        const amount=create('small','qo-quota-estimate',text);
+        amount.title='额度用到 100% 的预计总费用（美元）：按本机 Magpie 记录的费用与额度比例推算，不是账单或实际剩余额度。';
+        amount.setAttribute('aria-label',`预计总费用 ${text} 美元`);
+        line.append(amount);
+      }
     }
     values.append(line);
   };
@@ -198,7 +213,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     }
     const signedOut=account.login==='required';
     const values=cell.querySelector('.qo-quota-values');
-    drawWindows(values,signedOut?null:account.quota);
+    drawWindows(values,signedOut?null:account.quota,account.quotaEstimates??[]);
     syncResetControls(cell,account,Date.now());
     const status=cell.querySelector('.qo-quota-status');
     status.textContent=busy?'正在查询…':signedOut?'此账号需要在 Magpie 重新登录':quotaMessages.get(account.accountKey)??'';

@@ -59,9 +59,10 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
   const longName=`${'long-account-name-'.repeat(6)}@example.test`;
   host.rows[0].label=longName;
   const quota={...host.status.quota,report:{readAt:now,windows:[
-    {label:'5 小时',used:12,resetAt:now+4*3600000+20*60000},{label:'周额度',used:27,resetAt:now+36*3600000},
+    {label:'5 小时',used:12,resetAt:now+4*3600000+20*60000},{label:'周额度',used:27,resetAt:now+2*86400000+3*3600000+20*60000},
   ]}};
   host.quotaSnapshot=async()=>new Map([['A',{quota}]]);
+  host.quotaEstimates=()=>new Map([['A',quota.report.windows.map(window=>({...window,readAt:now,usd:123.45}))]]);
   host.eligibility=async account=>account.accountKey==='A'?{...host.status,quota}:host.status;
   host.verifyManagementKey=async()=>{};
   syncAccounts(db,host.rows,'lab');
@@ -78,12 +79,17 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     const page=await browser.newPage();page.setDefaultTimeout(7000);await page.clock.setFixedTime(now);
     await page.goto(`http://127.0.0.1:${port}`);
     await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
-    const account=page.locator('[data-account="A"]'),countdowns=account.locator('.qo-quota-countdown');
+    const account=page.locator('[data-account="A"]'),countdowns=account.locator('.qo-quota-countdown'),estimates=account.locator('.qo-quota-estimate');
     for(const width of [320,1280]){
       await page.setViewportSize({width,height:800});
       await countdowns.last().waitFor();
-      expect(await countdowns.allTextContents(),`quota countdowns at ${width}px`).toEqual(['剩 4 小时刷新','剩 36 小时刷新']);
-      expect(await countdowns.last().evaluate(node=>node.getBoundingClientRect().right<=node.closest('td').getBoundingClientRect().right)).toBe(true);
+      expect(await countdowns.allTextContents(),`quota countdowns at ${width}px`).toEqual(['4小时20分钟','2天3小时20分钟']);
+      expect(await estimates.allTextContents()).toEqual(['约$123.45','约$123.45']);
+      const layout=await estimates.last().evaluate(node=>{
+        const amount=node.getBoundingClientRect(),countdown=node.previousElementSibling.getBoundingClientRect();
+        return {amountLeft:amount.left,amountRight:amount.right,countdownRight:countdown.right,cellRight:node.closest('td').getBoundingClientRect().right,aligned:Math.abs(amount.top-countdown.top)<1};
+      });
+      expect(layout.amountLeft>=layout.countdownRight && layout.amountRight<=layout.cellRight && layout.aligned,`quota columns at ${width}px: ${JSON.stringify(layout)}`).toBe(true);
       await page.locator('[data-page=history]').click();
       const select=page.getByLabel('按账号筛选'),option=select.locator('option[value="A"]');
       await select.click();
@@ -108,12 +114,16 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     }
     await page.clock.setFixedTime(now+4*3600000);
     await page.locator('[data-page=accounts]').click();
-    await countdowns.first().getByText('不足 1 小时刷新',{exact:true}).waitFor();
-    expect(await countdowns.last().textContent()).toBe('剩 32 小时刷新');
+    await countdowns.first().getByText('20分钟',{exact:true}).waitFor();
+    expect(await countdowns.last().textContent()).toBe('1天23小时20分钟');
+    await page.clock.setFixedTime(now+4*3600000+20*60000-1000);
+    await page.locator('[data-page=accounts]').click();
+    await countdowns.first().getByText('不足1分钟',{exact:true}).waitFor();
     await page.clock.setFixedTime(now+5*3600000);
     await page.locator('[data-page=accounts]').click();
     await countdowns.first().waitFor({state:'hidden'});
-    expect(await countdowns.last().textContent()).toBe('剩 31 小时刷新');
+    expect(await estimates.first().isVisible()).toBe(false);
+    expect(await countdowns.last().textContent()).toBe('1天22小时20分钟');
 
     await page.locator('[data-page=history]').click();
     const matching=page.locator('[data-history] tr').filter({hasText:longName});

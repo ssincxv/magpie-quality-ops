@@ -865,9 +865,11 @@
 #quality-ops-plugin .qo-quota-controls [data-refresh-reset] {grid-area:2/1}
 #quality-ops-plugin .qo-reset-row {grid-area:2/2;display:flex;align-items:center;gap:6px}
 #quality-ops-plugin .qo-cell-quota .qo-quota-line {grid-template-columns:4em minmax(0,1fr) 28px;gap:4px}
-#quality-ops-plugin .qo-cell-quota [data-refresh-countdowns] .qo-quota-line {grid-template-columns:4em minmax(0,1fr) 28px 5.75rem}
+#quality-ops-plugin .qo-cell-quota [data-refresh-countdowns] .qo-quota-line {grid-template-columns:4em minmax(8px,1fr) 28px 5.25rem}
+#quality-ops-plugin .qo-cell-quota [data-refresh-countdowns]:has(.qo-quota-estimate:not([hidden])) .qo-quota-line {grid-template-columns:3.25em minmax(8px,1fr) 25px 5.25rem 4rem;column-gap:3px}
 #quality-ops-plugin .qo-cell-quota .qo-quota-line .qo-number {text-align:start}
-#quality-ops-plugin .qo-quota-countdown {font-size:11px;color:var(--qo-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#quality-ops-plugin :is(.qo-quota-countdown,.qo-quota-estimate) {font-size:10.5px;color:var(--qo-muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#quality-ops-plugin .qo-quota-estimate {color:var(--qo-ink)}
 #quality-ops-plugin .qo-rest-time {display:grid;gap:2px;color:var(--qo-muted);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #quality-ops-plugin .qo-rest-time[data-resting] > span {color:var(--qo-ink);font-size:12px;font-weight:650}
 #quality-ops-plugin .qo-rest-elapsed {font-size:inherit}
@@ -1048,6 +1050,7 @@
 }
 @container quality-ops (max-width: 380px) {
   #quality-ops-plugin .qo-accounts-table tbody tr { grid-template-areas:"pick account account" "quota quota quota" ". quality route" ". rest rest" "html html html" "controls controls controls"; }
+  #quality-ops-plugin .qo-cell-quota [data-refresh-countdowns]:has(.qo-quota-estimate:not([hidden])) .qo-quota-line {grid-template-columns:3em minmax(6px,1fr) 24px 4.9rem 3.5rem}
   #quality-ops-plugin .qo-quota-controls .qo-use-reset {gap:3px;padding-inline:4px}
   #quality-ops-plugin .qo-quota-controls .qo-reset-stack {inline-size:26px;block-size:16px}
 }

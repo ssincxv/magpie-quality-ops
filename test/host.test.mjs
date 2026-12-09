@@ -5,10 +5,46 @@ import { readHostStatus, readQuota, preflight, requiredWindows } from '../src/ho
 import { scoreCandy } from '../src/domain/candy.mjs';
 import { editableModels, resolveEffort, validateSettings } from '../src/domain/settings.mjs';
 import {detectionHeaders} from '../src/host/detection-session.mjs';
+import {quotaEstimates} from '../src/host/quota-estimates.mjs';
 
 const now = Date.UTC(2026,11,3);
 const row = {id:'test',provider:'codex',pin:'codex/test',on:false,kind:'account',user:'test@example.test',models:[{id:'codex/demo',reasoning_levels:['high']}]};
 const [account] = listChatGptAccounts({data:[row]},'lab');
+test('用本机账本按账号和窗口估算总费用，不发模型请求',async()=>{
+  const hour=3600000,resetAt=now+2*hour,readAt=now-hour/2;
+  const windows=[{label:'5 小时',resetAt,used:25},{label:'周额度',resetAt,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt,windows}}}]]);
+  const usage=(hours,cost,extra={})=>({t:new Date(now+hours*hour).toISOString(),provider:'codex',providerAccount:account.user.toUpperCase(),status:200,priced:true,cost,...extra});
+  const requests=[];
+  let rows=[usage(-.25,100),usage(-1,2),usage(-1.5,50,{providerAccount:'other@example.test'}),usage(-2,50,{status:429}),usage(-4,4),usage(-170,80)];
+  let time=now;
+  const estimates=quotaEstimates(async(path)=>{requests.push(path);return {rows,offset:0,total:rows.length};},()=>time);
+  expect(estimates([account],status).size).toBe(0);
+  expect(estimates([account],status).size).toBe(0);
+  await Bun.sleep(0);
+  expect(requests).toEqual(['/v1/magpie/usage/requests?period=30d&provider=codex&via=gateway&limit=500&offset=0']);
+  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt,usd:8},{...windows[1],readAt,usd:12}]);
+  expect(estimates([account,{...account,accountKey:'other'}],status).size).toBe(0);
+  rows=[usage(-1,2,{priced:false}),usage(-4,4)];
+  time+=61000;
+  expect(estimates([account],status).size).toBe(0);
+  await Bun.sleep(0);
+  expect(estimates([account],status).size).toBe(0);
+});
+
+test('账本达到页数上限时，只估算已覆盖完整时间范围的额度窗口',async()=>{
+  const minute=60000,resetAt=now+5*60*minute;
+  const windows=[{label:'5 小时',resetAt:resetAt-60*minute,used:25},{label:'周额度',resetAt,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
+  const estimates=quotaEstimates(async path=>{
+    const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
+    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-(offset+index)*minute).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1}));
+    return {offset,rows,total:2500};
+  },()=>now);
+  estimates([account],status);await Bun.sleep(0);
+  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt:now,usd:244}]);
+});
+
 test('单账号网关并发使用宿主管理 API，空闲时也能回读覆盖值和继承设置',async()=>{
   let override=null;
   const writes=[];

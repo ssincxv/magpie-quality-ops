@@ -9,4 +9,4 @@ The original project code is distributed under the MIT License. The files identi
 | [Playwright Core](https://github.com/microsoft/playwright) | Bundled JavaScript rendering dependency. The browser executable is not bundled. | Apache License 2.0. The archive contains the original LICENSE, NOTICE and bundled component notices under node_modules/playwright-core. |
 | [IANA time zone database](https://www.iana.org/time-zones) | Time zone lookup data | Public domain. See the original notice at the top of [zone.tab](ui/zone.tab). |
 
-Magpie and Bun are external runtimes, not bundled binaries. The sub2api project was consulted as a behavioral reference and is not included as a dependency.
+Magpie and Bun are external runtimes, not bundled binaries. The sub2api project was consulted as a behavioral reference, including its full-window cost estimate in [AccountUsageCell.vue](https://github.com/ranxi2001/sub2api/blob/d976be1dc1fc5e50363002464f77e457fa1e2a13/frontend/src/components/account/AccountUsageCell.vue). No sub2api code or dependency is distributed.

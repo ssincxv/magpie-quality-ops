@@ -5,6 +5,7 @@ import { probeTickets } from './ticket-probe.mjs';
 import {isDetectionRoute,detectionHeaders} from './detection-session.mjs';
 import { setTicketHeader, headerState, providerFile } from './ticket-setup.mjs';
 import { readHtmlStream,responseText } from './html-stream.mjs';
+import { quotaEstimates } from './quota-estimates.mjs';
 
 export const maxAccountConcurrency=1000;
 const concurrencyRef=account=>account.kind==='oauth'?account.user:account.kind==='key'?account.hostId:null;
@@ -23,6 +24,7 @@ export class MagpieHost {
     this.fetcher = fetcher;
     this.key = key;
     this.now = now;
+    this.quotaEstimates=quotaEstimates((path,options)=>this.json(path,options),now);
     this.configFile=configFile;
     this.pendingQuota = new Map();
     this.capabilities = Object.freeze({probe:{maxGatewayRequests:2,accountBoundVerdict:true},event5xx:false,credentialEvidence:false});

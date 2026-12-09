@@ -16,11 +16,9 @@ The page bridge does not request data read permissions. After you provide a loca
 
 设置中的 GitHub 图标和检查更新默认使用 [官方仓库](https://github.com/ssincxv/magpie-quality-ops)。保留已设置的自定义仓库；按住 Shift 点击图标可编辑，清空后恢复默认。
 
-## 从公开源码验证
-
-先用 `bun install --frozen-lockfile` 安装锁定依赖，再运行 `bun test`。浏览器测试需要 Chrome 或 Chromium，可用 `QUALITY_OPS_CHROMIUM` 指定程序路径。测试使用模拟账号，不读取真实账号数据。
-
 ## 目录安装
+
+账号监测中的「5 小时」和「周额度」显示距离刷新的天、小时和分钟。倒计时右侧的美元金额是按当前窗口已用百分比与 Magpie 本机用量账本中的计价费用，预估额度用到 100% 时的总费用。它不是账单，也不代表实际剩余额度。没有计价数据、用量为零或账本窗口不完整时不显示金额。预估不会发送模型请求，也不会改变调度。
 
 在解开的 package 目录运行以下命令。需要 Bun 和已启动的 Magpie 本机网关。Windows 下也可以用 Magpie 自带的 magpie-bun.exe 执行 Bun 命令。
 

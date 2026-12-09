@@ -129,6 +129,7 @@ export function apiHandler(app,port,pageAccess) {
           }
         }
         const concurrency=online && app.host.accountConcurrency?await app.host.accountConcurrency(engine.catalog):new Map();
+        const estimates=online?app.host.quotaEstimates?.(engine.catalog,engine.statusByKey):null;
         const settings=getSettings(db);
         const windowRoles=settings.enabled && settings.dynamicWindow ? engine.window.roles() : new Map();
         const roleCounts={active:0,retained:0,reserve:0};
@@ -154,6 +155,7 @@ export function apiHandler(app,port,pageAccess) {
           return {accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
             owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.failed_at,restUntil:settings.restEnabled?account.rest_until:null,
+            quotaEstimates:estimates?.get(key)??[],
             lastQualityAt:account.last_quality_at,activeManualModes:activeManualModes.get(key)??[],
             concurrency:concurrency.get(key)??null,windowRole:windowRoles.get(key)??null,
             latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
