@@ -35,7 +35,33 @@ try {
   }
   await context.close();
   const trusted=await browser.newContext({offline:true,serviceWorkers:'block'});
+  await trusted.route('**/*',route=>route.abort());
   const encoder=await trusted.newPage();
+  const nativePreview=await encoder.evaluate(({source,policy})=>{
+    const document=new DOMParser().parseFromString(source,'text/html');
+    const elements=[...document.querySelectorAll('*')];
+    const executable=elements.some(element=>element.localName.toLowerCase()==='script' ||
+      [...element.attributes].some(attribute=>attribute.localName.startsWith('on')));
+    const declarative=elements.some(element=>['animate','animatetransform','animatemotion'].includes(element.localName.toLowerCase()) ||
+      element.localName==='style' && /@(?:-webkit-)?keyframes\b/i.test(element.textContent));
+    if(executable && !declarative)return '';
+    for(const element of elements){
+      if(['script','iframe','frame','frameset','object','embed','portal','fencedframe','meta','link','base','template','noscript'].includes(element.localName.toLowerCase())){
+        element.remove();continue;
+      }
+      for(const attribute of [...element.attributes]){
+        const {localName,value}=attribute;
+        const name=localName.toLowerCase();
+        if(name.startsWith('on') || ['action','formaction','ping','srcdoc','target','download'].includes(name) ||
+          name==='href' && (element.localName.toLowerCase()==='a' || !value.startsWith('#') && !value.startsWith('data:image/')))element.removeAttributeNode(attribute);
+      }
+    }
+    const restriction=document.createElement('meta');
+    restriction.httpEquiv='Content-Security-Policy';restriction.content=policy;
+    document.head?.prepend(restriction);
+    return document.head && document.body ? '<!doctype html>'+document.documentElement.outerHTML : '';
+  },{source,policy:"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"}).catch(()=>'');
+  const preview=Buffer.byteLength(nativePreview)<=524288?Buffer.from(nativePreview):Buffer.alloc(0);
   const encode=async (images,width,height,qualities)=>{
     const encoded=await encoder.evaluate(async ({images,width,height,qualities})=>{
       const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
@@ -65,7 +91,8 @@ try {
       }
     } catch {}
   }
-  const sizeHeader=Buffer.alloc(4);
+  const sizeHeader=Buffer.alloc(8);
   sizeHeader.writeUInt32LE(thumbnail.length);
-  await Bun.write(Bun.stdout,Buffer.concat([sizeHeader,thumbnail,animation]));
+  sizeHeader.writeUInt32LE(animation.length,4);
+  await Bun.write(Bun.stdout,Buffer.concat([sizeHeader,thumbnail,animation,preview]));
 } finally {clearTimeout(timeout);await browser?.close();}

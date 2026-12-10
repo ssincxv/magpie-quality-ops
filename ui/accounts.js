@@ -57,9 +57,17 @@ function paintRestTime(node,now){
   const duration=remaining<60000?'不足 1 分钟':` ${restDuration(Math.ceil(remaining/60000))}`;
   const elapsed=Math.max(0,now-since);
   const elapsedLabel=!Number.isFinite(since)?'静置开始时间未知':elapsed<60000?'已静置不足 1 分钟':`已静置 ${restDuration(Math.floor(elapsed/60000))}`;
-  const text=`剩余${duration}`;
+  const text=`自动检测剩余${duration}`;
   if(remainingText.textContent!==text)remainingText.textContent=text;
   if(elapsedText.textContent!==elapsedLabel)elapsedText.textContent=elapsedLabel;
+}
+
+function paintHtmlCountdown(node,now){
+  const remaining=Number(node.dataset.nextHtmlAt)-now;
+  const state=node.dataset.htmlState;
+  const text='html：'+(state==='running'?'检测中':state==='queued'?'排队中':remaining<=0?'等待调度':
+    remaining<60000?'不足1分钟':restDuration(Math.ceil(remaining/60000)).replaceAll(' ',''));
+  if(node.textContent!==text)node.textContent=text;
 }
 
 function paintQuotaCountdown(node,now){
@@ -380,6 +388,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const open=create('button','qo-account-link cursor-interaction',account.label);open.dataset.openAccount='';open.onclick=invoke(()=>openHistory(key));
       const metrics=create('div','qo-seat-metrics');
       syncSubscriptionTerm(metrics,account);
+      const {lastSpeed}=account;
+      if(lastSpeed){
+        const usage=create('span','qo-model-activity',`TPS：${lastSpeed.model} · ${lastSpeed.tps} TPS`);
+        const stamp=localStamp(lastSpeed.at);
+        usage.title=`上次有效测速：${stamp.date} ${stamp.time}。TPS 为每秒输出 token 数。`;
+        metrics.append(usage);
+      }
       const {used=null,limit=null}=account.concurrency??{};
       const maximum=limit===0?'不限':limit??'待确认';
       const usage=create('span','qo-seat-load',`网关并发 ${used??'—'} / `);
@@ -481,14 +496,21 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       if(Number.isFinite(account.restSince))rest.dataset.restSince=String(account.restSince);
       rest.toggleAttribute('data-rest-disabled',!settings.restEnabled);
       rest.append(create('span'),create('small','qo-rest-elapsed'));paintRestTime(rest,Date.now());
-      const lastQuality=create('small','qo-last-quality','上次质量检测：暂无');
-      if(Number.isFinite(account.lastQualityAt)){
-        const stamp=localStamp(account.lastQualityAt);
+      const lastTest=create('small','qo-last-quality','上次检测时间：暂无');
+      if(Number.isFinite(account.lastTestAt)){
+        const stamp=localStamp(account.lastTestAt);
         const timestamp=create('time','',`${stamp.date} ${stamp.time.slice(0,5)}`);
-        timestamp.dateTime=new Date(account.lastQualityAt).toISOString();
-        lastQuality.replaceChildren('上次质量检测：',timestamp);
+        timestamp.dateTime=new Date(account.lastTestAt).toISOString();
+        lastTest.replaceChildren('上次检测时间：',timestamp);
       }
-      restCell.append(create('span','qo-mobile-label','静置时间'),rest,lastQuality);
+      restCell.append(create('span','qo-mobile-label','静置时间'),rest,lastTest);
+      if(Number.isFinite(account.nextHtmlAt) || account.htmlAutoState){
+        const countdown=create('small','qo-last-quality');
+        countdown.dataset.nextHtmlAt=String(account.nextHtmlAt??0);
+        countdown.dataset.htmlState=account.htmlAutoState??'';
+        countdown.title='下次 HTML 自动检测';
+        paintHtmlCountdown(countdown,Date.now());restCell.append(countdown);
+      }
       tests.append(group);row.append(pick,name,quota,quality,route,pic,restCell,tests);return row;
     }
     const rows=[];
@@ -512,13 +534,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         fold.onclick=()=>{if(expanded)collapsed.add(group.id);else collapsed.delete(group.id);render();};
         const check=create('button','qo-button qo-group-scan');
         const checkLabel=create('span','','降智检测');checkLabel.dataset.qualityRunLabel='';
-        const scope=detectionScope(group.id);
         check.append(create('i','qo-monitor-glyph'),checkLabel);check.type='button';check.dataset.run='quality';
         check.title='只检测已勾选的账号，支持跨组，不受静置限制';check.onclick=startQuality;
-        const limit=create('span','qo-group-limit',`质量并发上限 ${settings.detectionConcurrency}`);
-        limit.title='与设置中的质量检测并发一致，所有分组共用此上限';
-        cell.append(picker,check,fold,limit);
-        if(!scope.enabled)cell.append(create('span','qo-group-limit','自动检测已关闭'));
+        cell.append(picker,check,fold);
         if(group.id)row.oncontextmenu=event=>actions.remove(event,group);
         row.append(cell);rows.push(row);
         if(!expanded)continue;
@@ -548,6 +566,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     }
     let orderChanged=false;
     for(const node of body.querySelectorAll('[data-rest-until]'))if(paintRestTime(node,now))orderChanged=true;
+    for(const node of body.querySelectorAll('[data-next-html-at]'))paintHtmlCountdown(node,now);
     if(orderChanged && sort==='rest')render();
   }
   return {render,updateCountdowns,clearCache:()=>quotaMessages.clear()};

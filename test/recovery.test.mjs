@@ -172,11 +172,10 @@ test('配置真实发行源后才比较版本和生成该仓库的链接',async(
   const calls=[];
   const result=await checkUpdate('example/ops',async url=>{calls.push(url);return Response.json({tag_name:'v0.2.0'});});
   expect(calls).toEqual(['https://api.github.com/repos/example/ops/releases/latest']);
-  expect(result).toMatchObject({status:'update_available',installed:'0.1.1',releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
-  for(const tag of ['v0.1.0-alpha.68','v0.1.1']){
+  expect(result).toMatchObject({status:'update_available',installed:'0.1.2',releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
+  for(const tag of ['v0.1.0-alpha.68','v0.1.1','v0.1.2']){
     expect((await checkUpdate('example/ops',async()=>Response.json({tag_name:tag}))).status).toBe('up_to_date');
   }
-  expect((await checkUpdate('example/ops',async()=>Response.json({tag_name:'v0.1.2'}))).status).toBe('update_available');
 });
 
 test('新设置与旧版空仓库使用官方默认源，自定义源保留',()=>{

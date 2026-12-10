@@ -115,6 +115,29 @@ test('仅周额度账号按周窗口检测及恢复，已有 5 小时窗口缺�
   }
 });
 
+test('按实际路由显示账号的运行中模型和最近完成请求的 TPS',async()=>{
+  const seat={id:'account-final',provider:'codex',kind:'account',user:account.user.toUpperCase()};
+  const completed={time:new Date(now-10000).toISOString(),done:true,status:200,ms:6000,ttft:1000,out:321,
+    model:'group/alias',served:'codex/gpt-actual',tries:[{id:'other',done:true,status:503},{id:seat.id,done:true,status:200}],
+    order:[{...seat,id:'other',user:'other@example.test'},seat]};
+  const active={...completed,time:new Date(now-2000).toISOString(),done:false,tries:[{id:seat.id,done:false,model:'codex/gpt-running'}]};
+  let routes=[completed,active];
+  const host=new MagpieHost({now:()=>now,key:async role=>role==='admin'?'fixture':null,fetcher:async(url,options)=>{
+    expect(new URL(url).pathname).toBe('/v1/magpie/trace');
+    expect(options.headers.get('authorization')).toBe('Bearer fixture');
+    return Response.json({routes});
+  }});
+  const other={...account,user:'other@example.test',accountKey:'other'};
+  const measurement={model:'gpt-actual',at:now-4000,tps:64.2};
+  expect([...(await host.accountActivity([account,other])).entries()]).toEqual([[account.accountKey,{
+    display:{model:'gpt-running',running:true,at:now-2000,tps:null},measurement}]]);
+  routes=[completed,{...completed,time:new Date(now-4000).toISOString(),ms:2000,status:503}];
+  expect([...(await host.accountActivity([account,other])).entries()]).toEqual([[account.accountKey,{display:{...measurement,running:false},measurement}]]);
+  routes=[completed,{...completed,time:new Date(now-8000).toISOString(),reasoningHidden:true}];
+  expect((await host.accountActivity([account])).get(account.accountKey)).toMatchObject({display:{model:'gpt-actual',at:now-2000,tps:null},measurement});
+  expect((await host.accountActivity([account,{...account,accountKey:'duplicate'}])).size).toBe(0);
+});
+
 test('动态窗口忽略插件检测会话，只保留真实用户会话', async()=>{
   const headers=detectionHeaders();
   const host=new MagpieHost({now:()=>now,key:async()=>'fixture',fetcher:async(url)=>{

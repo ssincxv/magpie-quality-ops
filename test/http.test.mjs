@@ -6,6 +6,41 @@ import { openApplication } from '../src/http/application.mjs';
 import { apiHandler } from '../src/http/routes.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
 
+test('账号 TPS 仅用更新的有效测量覆盖，路由追踪为空和服务重启后仍可回读',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'quality-tps-')),host=new FakeHost(),clock=new FakeClock();
+  const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value)};
+  const start=()=>openApplication({directory,host,store,now:clock.now,render:null});
+  let app=start();
+  let activity=new Map();
+  host.accountActivity=async()=>activity;
+  const overview=async()=>{
+    const route=apiHandler(app,3468),url=new URL('http://127.0.0.1:3468/api/overview');
+    const response=await route(new Request(url,{headers:{'x-quality-session':app.sessions.issue().token}}),url);
+    expect(response.status).toBe(200);
+    return (await response.json()).accounts;
+  };
+  const initial={model:'gpt-first',at:clock.now()-3000,tps:42.5},latest={model:'gpt-latest',at:clock.now()-1000,tps:64.2};
+  try{
+    activity.set('A',{display:{model:'gpt-running',at:clock.now(),tps:null,running:true},measurement:initial});
+    expect(await overview()).toMatchObject([{accountKey:'A',lastSpeed:initial,activity:{model:'gpt-running',running:true}},{accountKey:'B',lastSpeed:null}]);
+    activity.set('A',{display:{...latest,running:false},measurement:latest});
+    expect((await overview())[0].lastSpeed).toEqual(latest);
+    activity.set('A',{display:{...initial,running:false},measurement:initial});
+    expect((await overview())[0].lastSpeed).toEqual(latest);
+    activity.set('A',{display:{model:'gpt-no-timing',at:clock.now(),tps:null,running:false},measurement:null});
+    expect((await overview())[0].lastSpeed).toEqual(latest);
+    activity.clear();
+    expect((await overview())[0]).toMatchObject({activity:null,lastSpeed:latest});
+    host.rows[0].observedOn=false;
+    app.engine.updateAccountStatus('A',{login:'required'});
+    expect((await overview())[0]).toMatchObject({observedOn:false,login:'required',lastSpeed:latest});
+    await app.close();app=null;
+    app=start();
+    expect((await overview())[0]).toMatchObject({activity:null,lastSpeed:latest});
+    expect(app.db.query('SELECT count(*) AS count FROM account_speeds').get().count).toBe(1);
+  }finally{await app?.close();}
+});
+
 test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 路径生效',async()=>{
   const values=new Map();
   const store={get:async name=>values.get(name),set:async(name,value)=>values.set(name,value),remove:async name=>values.delete(name)};
@@ -105,7 +140,7 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(JSON.stringify(overview)).not.toContain(replacementKey);
     expect(overview.accounts).toHaveLength(2);
     expect(overview.selectedKeys.sort()).toEqual(['A','B']);
-    const mutation={requestId:'save',expectedRev:overview.configRev,patch:{qualityMinutes:2}};
+    const mutation={requestId:'save',expectedRev:overview.configRev,patch:{qualityMinutes:2,htmlAuto:true,htmlMinutes:45}};
     expect((await call('settings','PATCH',mutation,headers)).status).toBe(200);
     expect((await call('settings','PATCH',mutation,headers)).status).toBe(200);
     expect((await call('settings','PATCH',{...mutation,requestId:'stale'},headers)).status).toBe(409);
@@ -124,7 +159,7 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect((await call('settings','PATCH',{requestId:'pause-quality',expectedRev:refreshed.configRev,patch:{enabled:false}},headers)).status).toBe(200);
     const paused=await (await call('overview','GET',null,headers)).json();
     expect(paused.online).toBe(true);expect(paused.accounts).toHaveLength(2);
-    expect(paused.accounts.find(account=>account.accountKey==='A').lastQualityAt).toBe(clock.now());
+    expect(paused.accounts.find(account=>account.accountKey==='A')).toMatchObject({lastTestAt:clock.now(),nextHtmlAt:clock.now()+45*60000});
     expect((await call('runs','POST',{source:'manual',mode:'probe',accountKey:'B',requestId:'blocked-probe'},headers)).status).toBe(409);
     app.host.refreshQuotaForDisplay=async()=>({login:'ok',quota:{...app.host.status.quota,report:{readAt:clock.now(),resets:{count:1}}}});
     expect(await (await call('accounts/B/quota','POST',{},headers)).json()).toMatchObject({login:'ok',resetCredits:{count:1}});
@@ -134,10 +169,40 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(spent).toEqual(['B']);
     app.host.status.quota.week={state:'ok'};
     app.engine.render=async()=>null;
+    clock.advance(1000);
     expect((await call('runs','POST',{source:'manual',mode:'html',accountKey:'B',requestId:'html-while-paused'},headers)).status).toBe(202);
     await Promise.all(app.engine.running);
     expect(app.host.calls).toContainEqual(['B','html']);
-    expect((await call('overview','GET',null,headers)).headers.get('Cache-Control')).toBe('no-store');
+    const afterHtml=await call('overview','GET',null,headers);
+    expect(afterHtml.headers.get('Cache-Control')).toBe('no-store');
+    const htmlOverview=await afterHtml.json();
+    const manualFinished=clock.now(),htmlInterval=45*60000;
+    expect(htmlOverview.accounts.find(account=>account.accountKey==='B')).toMatchObject({lastTestAt:manualFinished,nextHtmlAt:manualFinished+htmlInterval});
+    clock.advance(htmlInterval-1000);
+    const rendering=Promise.withResolvers();
+    app.engine.render=()=>rendering.promise;
+    app.engine.schedule(clock.now());
+    const scheduledAccount=async()=>(await (await call('overview','GET',null,headers)).json()).accounts.find(account=>account.accountKey==='A');
+    expect(await scheduledAccount()).toMatchObject({htmlAutoState:'queued',nextHtmlAt:clock.now()+htmlInterval});
+    expect(app.db.query("SELECT 1 FROM jobs WHERE account_key='B' AND mode='html' AND source='scheduled'").get()).toBeNull();
+    app.engine.fillSlots();
+    try{
+      expect(await scheduledAccount()).toMatchObject({htmlAutoState:'running'});
+      clock.advance(2*60000);
+    }
+    finally{rendering.resolve(null);await Promise.all(app.engine.running);}
+    expect(await scheduledAccount()).toMatchObject({htmlAutoState:null,lastTestAt:clock.now(),nextHtmlAt:clock.now()+htmlInterval});
+    clock.advance(htmlInterval);
+    app.engine.schedule(clock.now());
+    const queued=app.db.query("SELECT job_id FROM jobs WHERE account_key='A' AND mode='html' AND source='scheduled' AND state='queued'").get();
+    expect(queued).not.toBeNull();
+    expect((await call('runs','POST',{source:'manual',mode:'html',accountKey:'A',requestId:'html-replaces-queued'},headers)).status).toBe(202);
+    await Promise.all(app.engine.running);
+    expect(app.db.query('SELECT state FROM jobs WHERE job_id=?').get(queued.job_id)).toEqual({state:'cancelled'});
+    expect(await scheduledAccount()).toMatchObject({htmlAutoState:null,lastTestAt:clock.now(),nextHtmlAt:clock.now()+htmlInterval});
+    const lastHtmlB=(await (await call('overview','GET',null,headers)).json()).accounts.find(account=>account.accountKey==='B').lastTestAt;
+    expect((await call('settings','PATCH',{requestId:'disable-html',expectedRev:htmlOverview.configRev,patch:{htmlAuto:false}},headers)).status).toBe(200);
+    expect((await (await call('overview','GET',null,headers)).json()).accounts.find(account=>account.accountKey==='B')).toMatchObject({lastTestAt:lastHtmlB,nextHtmlAt:null});
     clock.advance(9*3600000);expect((await call('overview','GET',null,headers)).status).toBe(401);
   } finally {await app.close();}
 });

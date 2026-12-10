@@ -1,5 +1,5 @@
 import { appState,getSettings,saveSettings } from '../db/catalog.mjs';
-import { clearKind,hideBatch,listHistory,listPictures,prunePictures,undoBatch } from '../db/records.mjs';
+import { clearKind,hideBatch,listHistory,listPictures,prunePictures,storeAccountSpeeds,undoBatch } from '../db/records.mjs';
 import { once,onceWithState } from '../runtime/queue.mjs';
 import { holdsFor,userAction } from '../runtime/actions.mjs';
 import { checkUpdate } from '../host/releases.mjs';
@@ -128,22 +128,32 @@ export function apiHandler(app,port,pageAccess) {
             if(rejected){app.sessions.revoke(session);return fail('pair_required',401);}
           }
         }
-        const concurrency=online && app.host.accountConcurrency?await app.host.accountConcurrency(engine.catalog):new Map();
+        const [concurrency,activity]=await Promise.all([
+          online?app.host.accountConcurrency?.(engine.catalog):null,
+          online?app.host.accountActivity?.(engine.catalog):null,
+        ]);
+        if(activity?.size)storeAccountSpeeds(db,activity);
         const estimates=online?app.host.quotaEstimates?.(engine.catalog,engine.statusByKey):null;
         const settings=getSettings(db);
         const windowRoles=settings.enabled && settings.dynamicWindow ? engine.window.roles() : new Map();
         const roleCounts={active:0,retained:0,reserve:0};
         for(const role of windowRoles.values())roleCounts[role]++;
-        const activeManualModes=new Map();
-        for(const {account_key,mode} of db.query(`SELECT DISTINCT account_key,json_extract(options_json,'$.items[0]') AS mode
-          FROM jobs WHERE source='manual' AND state IN ('queued','running')`).all()){
+        const activeManualModes=new Map(),activeHtml=new Map();
+        for(const {account_key,mode,state,source} of db.query(`SELECT account_key,json_extract(options_json,'$.items[0]') AS mode,state,source
+          FROM jobs WHERE state IN ('queued','running') AND (source='manual' OR source='scheduled' AND mode='html')`).all()){
+          if(source==='scheduled'){
+            if(state==='running' || !activeHtml.has(account_key))activeHtml.set(account_key,state);
+            continue;
+          }
           if(!activeManualModes.has(account_key))activeManualModes.set(account_key,[]);
-          activeManualModes.get(account_key).push(mode);
+          if(!activeManualModes.get(account_key).includes(mode))activeManualModes.get(account_key).push(mode);
         }
-        const accounts=db.query(`SELECT a.*,m.group_id,c.failed_at,
-          (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.mode='quality' AND j.state='done'
-            AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_quality_at
+        const accounts=db.query(`SELECT a.*,m.group_id,c.failed_at,r.next_html,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+          (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
+            AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
+          LEFT JOIN rules r ON r.account_key=a.account_key AND r.selected=1
+          LEFT JOIN account_speeds s ON s.account_key=a.account_key
           LEFT JOIN recovery_checks c USING(account_key) WHERE present=1 ORDER BY label,account_key`).all().map(account=>{
           const key=account.account_key;
           const raw=engine.catalog.find(item=>item.accountKey===key);
@@ -156,8 +166,10 @@ export function apiHandler(app,port,pageAccess) {
             owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.failed_at,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
-            lastQualityAt:account.last_quality_at,activeManualModes:activeManualModes.get(key)??[],
-            concurrency:concurrency.get(key)??null,windowRole:windowRoles.get(key)??null,
+            lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
+            htmlAutoState:settings.htmlAuto?activeHtml.get(key)??null:null,activeManualModes:activeManualModes.get(key)??[],
+            concurrency:concurrency?.get(key)??null,activity:activity?.get(key)?.display??null,
+            lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},windowRole:windowRoles.get(key)??null,
             latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
             quota:status?.quota ?? null,resetCredits:status?.resetCredits??null,login:status?.login ?? 'unknown',
             latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null};
@@ -261,6 +273,11 @@ export function apiHandler(app,port,pageAccess) {
         const items=listPictures(db,params.get('accountKey'));return json({items,total:items.length});
       }
       if(segments[2]==='pictures') {
+        if(params.get('preview')==='html'){
+          const picture=db.query('SELECT preview_html FROM pictures WHERE picture_id=? AND deleted_by IS NULL').get(segments[3]);
+          if(!picture?.preview_html)return fail('not_found',404);
+          return json({html:picture.preview_html});
+        }
         const picture=params.get('animation')==='1'
           ? db.query('SELECT animation AS media FROM pictures WHERE picture_id=? AND deleted_by IS NULL').get(segments[3])
           : db.query('SELECT webp AS media FROM pictures WHERE picture_id=? AND deleted_by IS NULL').get(segments[3]);

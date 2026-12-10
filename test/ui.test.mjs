@@ -10,6 +10,53 @@ import {openStore} from '../src/db/open.mjs';
 import {syncAccounts} from '../src/db/catalog.mjs';
 import {appendHistory} from '../src/db/records.mjs';
 
+test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响截图',async()=>{
+  const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
+  const host=new FakeHost();host.verifyManagementKey=async()=>{};
+  const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
+  const origin=`http://127.0.0.1:${port}`;
+  host.textReply={outcome:'completed',text:`<!doctype html><html><head><style>
+    circle{animation:slide .7s linear infinite alternate}@keyframes slide{to{transform:translateX(80px)}}
+    </style></head><body><svg width="200" height="200"><circle cx="55" cy="55" r="20" fill="green"/></svg>
+    <img src="${origin}/test-preview-resource" alt="">
+    <script>document.body.dataset.scriptRan='yes'</script></body></html>`};
+  const service=startService({port,application:{directory:mkdtempSync(join(tmpdir(),'ops-native-gallery-')),host,store}});
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:browserPath(),headless:true,chromiumSandbox:true});
+    const page=await browser.newPage();page.setDefaultTimeout(8000);
+    const externalRequests=[];
+    page.on('request',request=>{if(request.url()===`${origin}/test-preview-resource`)externalRequests.push(request.url());});
+    await page.goto(origin);
+    await page.locator('[data-pair-key]').fill(crypto.randomUUID());
+    await page.locator('[data-pair-submit]').click();
+    await page.locator('[data-account="A"] [data-manual-run=html]').click();
+    const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
+    await thumbnail.waitFor({timeout:18000});
+    const pictureId=await thumbnail.getAttribute('data-open-gallery');
+    expect((await page.request.get(`${origin}/api/pictures/${pictureId}?preview=html`)).status()).toBe(401);
+    await thumbnail.click();
+    const deck=page.locator('[data-gallery]'), frame=deck.locator('.qo-gallery-native');
+    await frame.waitFor();
+    expect(await frame.getAttribute('sandbox')).toBe('');
+    expect(await frame.evaluate(element=>element.contentDocument===null)).toBe(true);
+    const circle=deck.frameLocator('.qo-gallery-native').locator('circle');
+    await circle.waitFor();
+    expect(await circle.evaluate(element=>getComputedStyle(element).animationName)).toBe('slide');
+    expect(await circle.evaluate(element=>element.ownerDocument.body.hasAttribute('data-script-ran'))).toBe(false);
+    expect(await circle.evaluate(element=>element.getAnimations().some(animation=>animation.playState==='running'))).toBe(true);
+    expect(await deck.locator('.qo-gallery-animation').count()).toBe(0);
+    await deck.getByRole('button',{name:'暂停动画'}).click();
+    await frame.waitFor({state:'detached'});
+    expect(await deck.locator('.qo-picture[data-active] img').isVisible()).toBe(true);
+    await deck.getByRole('button',{name:'播放动画'}).click();
+    await circle.waitFor();
+    await deck.locator('[data-close-gallery]').click();
+    await frame.waitFor({state:'detached'});
+    expect(externalRequests).toEqual([]);
+  }finally{await browser?.close();await service.stop();}
+},35000);
+
 test('HTML、探针和糖果题单测在列表重绘和页面重载后仍锁定，结束后恢复',async()=>{
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const host=new FakeHost();host.verifyManagementKey=async()=>{};
@@ -72,7 +119,7 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
   db.close();
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
-  const service=startService({port,application:{directory,host,store,render:null}});
+  const service=startService({port,application:{directory,host,store,render:async()=>null}});
   let browser;
   try{
     browser=await chromium.launch({executablePath:browserPath(),headless:true,chromiumSandbox:true});
@@ -125,6 +172,14 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     expect(await estimates.first().isVisible()).toBe(false);
     expect(await countdowns.last().textContent()).toBe('1天22小时20分钟');
 
+    const htmlCountdown=account.locator('[data-next-html-at]');
+    const htmlAt=Number(await htmlCountdown.getAttribute('data-next-html-at'));
+    for(const [minutes,text] of [[3080,'html：2天3小时20分钟'],[200,'html：3小时20分钟'],[20,'html：20分钟'],[0,'html：等待调度']]){
+      await page.clock.setFixedTime(htmlAt-minutes*60000);
+      await page.locator('[data-page=accounts]').click();
+      await htmlCountdown.getByText(text,{exact:true}).waitFor();
+    }
+    expect(await htmlCountdown.evaluate(node=>node.previousElementSibling.textContent.startsWith('上次检测时间：'))).toBe(true);
     await page.locator('[data-page=history]').click();
     const matching=page.locator('[data-history] tr').filter({hasText:longName});
     const button=matching.getByRole('button',{name:'删除这条测试记录'}),disc=button.locator('.qo-record-delete-disc');
@@ -147,6 +202,32 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     await page.mouse.up();await rebound;
     expect((await deleted).ok()).toBe(true);
     await matching.waitFor({state:'detached'});
+
+    await page.clock.setFixedTime(Date.now());
+    await page.locator('[data-page=accounts]').click();
+    host.textReply={outcome:'completed',text:'18'};
+    await account.locator('[data-manual-run=candy]').click();
+    const rest=account.locator('[data-rest-until]'),latest=account.locator('.qo-last-quality time');
+    await account.locator('[data-resting]').waitFor();
+    await page.clock.setFixedTime(Date.now());
+    await page.locator('[data-page=accounts]').click();
+    await rest.getByText('自动检测剩余 20 分钟',{exact:true}).waitFor();
+    const originalEnd=Number(await rest.getAttribute('data-rest-until'));
+    const candyTime=await latest.getAttribute('datetime');
+    expect(Date.parse(candyTime)).toBe(originalEnd-20*60000);
+    await page.locator('[data-page=settings]').click();
+    const restMinutes=page.locator('#qo-rest-minutes');
+    const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().method()==='PATCH');
+    await restMinutes.fill('35');await restMinutes.blur();
+    expect((await saved).ok()).toBe(true);
+    await page.locator('[data-page=accounts]').click();
+    await rest.getByText('自动检测剩余 35 分钟',{exact:true}).waitFor();
+    expect(Number(await rest.getAttribute('data-rest-until'))).toBe(originalEnd+15*60000);
+    expect(await latest.getAttribute('datetime')).toBe(candyTime);
+    await account.locator('[data-manual-run=html]').click();
+    await page.waitForFunction(previous=>Date.parse(document.querySelector('[data-account="A"] .qo-last-quality time')?.dateTime)>Date.parse(previous),candyTime);
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(candyTime));
+    expect(Number(await htmlCountdown.getAttribute('data-next-html-at'))).toBeGreaterThan(htmlAt);
   }finally{await browser?.close();await service.stop();}
 },45000);
 
@@ -191,6 +272,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
   const tempServer=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=tempServer.port;await tempServer.stop(true);
   const host=new FakeHost();
   host.rows[0].plan='plus';
+  let activity={model:'gpt-test',running:true,at:Date.now(),tps:null};
+  host.accountActivity=async()=>activity?new Map([['A',{display:activity,measurement:activity.tps?{model:activity.model,at:activity.at,tps:activity.tps}:null}]]):new Map();
   let concurrencyLimit=null;
   const concurrencyForAccount=()=>({used:0,limit:concurrencyLimit??0,override:concurrencyLimit});
   host.accountConcurrency=async()=>new Map([['A',concurrencyForAccount()]]);
@@ -237,11 +320,32 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     const unlimited=page.getByRole('button',{name:'ChatGPT A 网关并发上限：不限'});
     const pill=page.locator('[data-account="A"] .qo-seat-load');
     await page.locator('[data-account="A"] .qo-subscription-term').waitFor();
-    expect(await page.locator('[data-account="A"]').evaluate(row=>{
-      const rect=selector=>row.querySelector(selector).getBoundingClientRect();
-      const badge=rect('.qo-account-plan'),name=rect('.qo-account-link'),term=rect('.qo-subscription-term'),seats=rect('.qo-seat-load');
-      return badge.right<name.left && Math.abs(name.left-term.left)<1 && Math.abs(name.left-seats.left)<1 && name.top<term.top && term.top<seats.top;
-    })).toBe(true);
+    const usageModel=page.locator('[data-account="A"] .qo-model-activity');
+    expect(await usageModel.count()).toBe(0);
+    activity={...activity,running:false,tps:64.2};
+    await page.locator('[data-page=accounts]').click();
+    await usageModel.getByText('TPS：gpt-test · 64.2 TPS',{exact:true}).waitFor();
+    activity={...activity,model:'gpt-other',running:true,tps:null};
+    const runningOverview=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/overview' && response.ok());
+    await page.locator('[data-page=accounts]').click();
+    expect((await (await runningOverview).json()).accounts.find(account=>account.accountKey==='A').activity).toMatchObject({model:'gpt-other',running:true});
+    await usageModel.getByText('TPS：gpt-test · 64.2 TPS',{exact:true}).waitFor();
+    expect(await usageModel.count()).toBe(1);
+    activity={...activity,at:activity.at+1000,running:false,tps:48.3};
+    await page.locator('[data-page=accounts]').click();
+    await usageModel.getByText('TPS：gpt-other · 48.3 TPS',{exact:true}).waitFor();
+    activity=null;
+    const idleOverview=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/overview' && response.ok());
+    await page.locator('[data-page=accounts]').click();
+    expect((await (await idleOverview).json()).accounts.find(account=>account.accountKey==='A').activity).toBeNull();
+    await usageModel.getByText('TPS：gpt-other · 48.3 TPS',{exact:true}).waitFor();
+    await page.waitForFunction(()=>{
+      const row=document.querySelector('[data-account="A"]');
+      const rect=selector=>row?.querySelector(selector)?.getBoundingClientRect();
+      const badge=rect('.qo-account-plan'),name=rect('.qo-account-link'),term=rect('.qo-subscription-term'),model=rect('.qo-model-activity'),seats=rect('.qo-seat-load');
+      return !!(badge && name && term && model && seats && badge.right<name.left && Math.abs(name.left-term.left)<1 &&
+        Math.abs(name.left-model.left)<1 && Math.abs(name.left-seats.left)<1 && name.top<term.top && term.top<model.top && model.top<seats.top);
+    });
     const displayWidth=(await unlimited.boundingBox()).width;
     expect(await pill.evaluate(async node=>{
       const icon=getComputedStyle(node,'::before').maskImage.match(/^url\("(.+\/seat-tune\.png)"\)$/)?.[1];
@@ -477,10 +581,14 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await stack.locator('.qo-reset-landing').count()).toBe(0);
     await resetDialog.getByRole('button',{name:'取消'}).click();
     await quotaCell.locator('[data-reset-motion="rewinding"]').waitFor();
-    expect(await card.evaluate(node=>node.getAnimations().some(animation=>animation.playbackRate<0))).toBe(true);
+    await page.waitForFunction(()=>document.querySelector('[data-account="A"] [data-reset-motion="rewinding"] .qo-reset-card-front')
+      ?.getAnimations().some(animation=>!animation.pending && animation.playbackRate<0 &&
+        animation.currentTime>0 && animation.currentTime<animation.effect.getComputedTiming().endTime));
     await quotaCell.locator('[data-reset-motion]').waitFor({state:'detached'});
     expect(await card.evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
     expect(await particles.isVisible()).toBe(false);
+    expect(await useReset.locator('.qo-reset-count').textContent()).toBe('8');
+    expect(resetRoutes.some(path=>path.endsWith('/reset'))).toBe(false);
     await page.emulateMedia({reducedMotion:'reduce'});
     await useReset.press('Enter');
     expect(await resetDialog.isVisible()).toBe(true);
@@ -671,8 +779,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('#qo-html-prompt').fill('制作一张测试图');await page.locator('#qo-settings-title').click();
     await page.locator('[data-page=accounts]').click();
     for(let index=0;index<3;index++){
-      const motion=index===2?'<style>circle{animation:slide .7s linear infinite alternate}@keyframes slide{to{transform:translateX(80px)}}</style>':'';
-      host.textReply={outcome:'completed',text:`${motion}<svg width="200" height="200"><circle cx="80" cy="80" r="60" fill="green"/></svg>`};
+      const motion=index===2?"document.querySelector('circle').animate([{transform:'translateX(0)'},{transform:'translateX(80px)'}],{duration:700,direction:'alternate',iterations:Infinity})":'void 0';
+      host.textReply={outcome:'completed',text:`<svg width="200" height="200"><circle cx="80" cy="80" r="60" fill="green"/></svg><script>${motion}</script>`};
       const sample=page.locator('[data-account="A"] [data-open-gallery]');
       const previous=await sample.count()?await sample.getAttribute('data-open-gallery'):null;
       await page.locator('[data-account="A"] [data-manual-run=html]').click();
@@ -732,14 +840,14 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();
     const rest=page.locator('[data-account="A"] [data-rest-until]');
     await page.getByRole('columnheader',{name:'静置时间',exact:true}).waitFor();
-    await rest.getByText('剩余 20 分钟',{exact:true}).waitFor();
+    await rest.getByText('自动检测剩余 20 分钟',{exact:true}).waitFor();
     expect(await rest.locator('time').count()).toBe(0);
     const otherRest=page.locator('[data-account="B"] [data-rest-until]');
     expect(await otherRest.textContent()).toBe('未静置');
     await rest.getByText('已静置不足 1 分钟',{exact:true}).waitFor();
     const latest=page.locator('[data-account="A"] .qo-last-quality time');
     await latest.waitFor();
-    expect(await page.locator('[data-account="B"] .qo-last-quality').textContent()).toBe('上次质量检测：暂无');
+    expect(await page.locator('[data-account="B"] .qo-last-quality:not([data-next-html-at])').textContent()).toBe('上次检测时间：暂无');
     const firstEnd=Number(await rest.getAttribute('data-rest-until'));
     expect(Date.parse(await latest.getAttribute('datetime'))).toBe(firstEnd-20*60000);
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();
@@ -763,7 +871,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.setViewportSize({width:390,height:720});
     await page.locator('[data-account="A"] .qo-cell-rest .qo-mobile-label').waitFor();
     await page.clock.setFixedTime(new Date(restUntil-30000));
-    await rest.getByText('剩余不足 1 分钟',{exact:true}).waitFor();
+    await rest.getByText('自动检测剩余不足 1 分钟',{exact:true}).waitFor();
     await rest.getByText('已静置 19 分钟',{exact:true}).waitFor();
     expect(await latest.evaluate(time=>{
       const label=time.parentElement,resting=label.previousElementSibling;
@@ -778,6 +886,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await latest.getAttribute('datetime')).toBe(lastBeforePause);
     await page.locator('[data-page=settings]').click();
     const regionZone=page.getByRole('combobox',{name:'显示时区'});
+    expect(await regionZone.evaluate(node=>node.closest('section')?.getAttribute('aria-labelledby')==='qo-storage-title' &&
+      !!node.closest('.qo-region-control')?.previousElementSibling?.querySelector('[data-clean=history]'))).toBe(true);
     const zoneOptions=page.getByRole('listbox',{name:'可选时区'});
     await regionZone.fill('sg');
     expect(await zoneOptions.getByRole('option',{name:/Asia\/Singapore/}).count()).toBe(1);

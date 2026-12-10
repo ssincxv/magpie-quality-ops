@@ -26,9 +26,11 @@ export function openStore(path) {
       INSERT OR IGNORE INTO recovery_checks(account_key,failed_at)
       SELECT account_key,since_at FROM holds WHERE reason='baseline';`);
     db.exec('CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request_id)');
-    db.exec("CREATE INDEX IF NOT EXISTS quality_jobs_completed ON jobs(account_key,finished_at DESC) WHERE mode='quality' AND state='done'");
+    db.exec("DROP INDEX IF EXISTS quality_jobs_completed; CREATE INDEX IF NOT EXISTS jobs_completed ON jobs(account_key,finished_at DESC) WHERE state='done'");
     db.exec("CREATE INDEX IF NOT EXISTS recovery_jobs_pending ON jobs(dedupe_key) WHERE state IN ('queued','running') AND dedupe_key GLOB 'recovery:*'");
     db.exec('CREATE TABLE IF NOT EXISTS retired_provider_rules(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key)) STRICT');
+    db.exec(`CREATE TABLE IF NOT EXISTS account_speeds(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
+      model TEXT NOT NULL,measured_at INTEGER NOT NULL,tps REAL NOT NULL CHECK(tps>0)) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS resting_events(account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
       channel TEXT NOT NULL CHECK(channel IN ('direct','bps')),rule_rev INTEGER NOT NULL,policy_rev INTEGER NOT NULL,
       PRIMARY KEY(account_key,channel)) STRICT`);

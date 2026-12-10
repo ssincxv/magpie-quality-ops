@@ -92,7 +92,7 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     expect(await pickAccount('A').isChecked()).toBe(false);
     expect(await pickAccount('B').isChecked()).toBe(false);
     await pickGroup.check();
-    await groupRow.getByText('质量并发上限 1',{exact:true}).waitFor();
+    expect(await groupRow.getByText(/质量并发上限/).count()).toBe(0);
     const meter=page.getByRole('progressbar',{name:'检测进度'});
     await btn.click();await page.locator('[data-run-progress][data-state=running]').waitFor();
     await groupRow.getByRole('button',{name:'执行 1 · 排队 1',exact:true}).waitFor();
@@ -125,7 +125,7 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'并发'}).press('ArrowUp');
     expect((await (await secondSave).json()).settings.detectionConcurrency).toBe(2);
     await page.locator('[data-page=accounts]').click();
-    await groupRow.getByText('质量并发上限 2',{exact:true}).waitFor();
+    expect(await groupRow.getByText(/质量并发上限/).count()).toBe(0);
     await pickAccount('B').uncheck();await pickAccount('C').check();
     for(const key of ['A','C'])holds.set(key,Promise.withResolvers());
     await btn.click();
@@ -151,7 +151,7 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await groupSwitch.uncheck();
     expect((await (await switched).json()).groups[0]).toMatchObject({enabled:false,candy:true});
     await page.locator('[data-page=accounts]').click();
-    await groupRow.getByText('自动检测已关闭',{exact:true}).waitFor();
+    expect(await groupRow.getByText('自动检测已关闭',{exact:true}).count()).toBe(0);
     await page.locator('[data-account="A"] [data-role]').waitFor({state:'detached'});
     expect(await btn.isEnabled()).toBe(true);
     for(const mode of ['html','probe','candy'])expect(await page.locator(`[data-account="A"] [data-manual-run="${mode}"]`).isEnabled()).toBe(true);

@@ -64,20 +64,20 @@ test('迁移取不到写锁时保留旧结构和可读快照',()=>{
     finally {snapshot.close();}
     writer.exec('ROLLBACK');
     migrate(legacy,file);
-    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(7);
+    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(8);
   } finally {writer.close();legacy.close();}
 });
 
 test('v5 截图升级后保留原始字节和分组规则，旧图没有动画',()=>{
   const db=openStore(':memory:');
   try {
-    db.exec(`ALTER TABLE pictures DROP COLUMN animation; ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=5;
+    db.exec(`ALTER TABLE pictures DROP COLUMN preview_html; ALTER TABLE pictures DROP COLUMN animation; ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=5;
       INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('A','lab','codex','a','oauth','A');
       INSERT INTO pictures(picture_id,account_key,captured_at,source,model,effort,width,height,webp)
       VALUES('old','A',1,'manual','demo','high',1,1,X'abcdef');
       INSERT INTO monitor_groups(id,name,probe,candy) VALUES('group','Plus',0,1);`);
     migrate(db,':memory:');
-    expect(db.query('SELECT hex(webp) AS bytes,animation FROM pictures').get()).toEqual({bytes:'ABCDEF',animation:null});
+    expect(db.query('SELECT hex(webp) AS bytes,animation,preview_html FROM pictures').get()).toEqual({bytes:'ABCDEF',animation:null,preview_html:null});
     expect(db.query('SELECT probe,candy FROM monitor_groups').get()).toEqual({probe:0,candy:1});
   }finally{db.close();}
 });
@@ -85,7 +85,7 @@ test('v5 截图升级后保留原始字节和分组规则，旧图没有动画',
 test('v6 分组升级保持原检测设置，默认启用且开关可持久保存',()=>{
   const db=openStore(':memory:');
   try{
-    db.exec(`ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=6;
+    db.exec(`ALTER TABLE pictures DROP COLUMN preview_html; ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=6;
       INSERT INTO monitor_groups(id,name,probe,candy) VALUES('group','Plus',0,1)`);
     migrate(db,':memory:');
     expect(db.query('SELECT probe,candy,enabled FROM monitor_groups').get()).toEqual({probe:0,candy:1,enabled:1});

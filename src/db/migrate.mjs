@@ -22,8 +22,8 @@ function legacyCompatible(db,tables){
 
 export function migrate(db,path) {
   const version=db.query('PRAGMA user_version').get().user_version;
-  if(version===7)return;
-  if(![0,1,2,3,4,5,6].includes(version))throw Error('unknown_schema');
+  if(version===8)return;
+  if(![0,1,2,3,4,5,6,7].includes(version))throw Error('unknown_schema');
   const tables=tableNames(db);
   if(!tables.length)db.exec(baseline);
   else {
@@ -47,7 +47,8 @@ export function migrate(db,path) {
       db.query('UPDATE monitor_groups SET probe=?,candy=?').run(Number(settings.probe),Number(settings.candy));
     }
     if(version<6)db.exec('ALTER TABLE pictures ADD COLUMN animation BLOB CHECK (length(animation) BETWEEN 12 AND 3145728)');
-    db.exec('ALTER TABLE monitor_groups ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)); PRAGMA user_version=7');
+    if(version<7)db.exec('ALTER TABLE monitor_groups ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))');
+    db.exec('ALTER TABLE pictures ADD COLUMN preview_html TEXT CHECK (length(CAST(preview_html AS BLOB)) BETWEEN 1 AND 524288); PRAGMA user_version=8');
     if(db.query('PRAGMA foreign_key_check').all().length)throw Error('migration_integrity');
   }).immediate();
 }

@@ -9,6 +9,18 @@ const targetOf = kind => {
   return targets[kind];
 };
 
+export function storeAccountSpeeds(db,activity){
+  const known=new Map(db.query('SELECT account_key,measured_at FROM account_speeds').all().map(row=>[row.account_key,row.measured_at]));
+  const newer=[...activity].filter(([key,{measurement}])=>measurement && measurement.at>(known.get(key)??-Infinity));
+  if(!newer.length)return;
+  withWrite(db,()=>{
+    const save=db.query(`INSERT INTO account_speeds(account_key,model,measured_at,tps) VALUES(?,?,?,?)
+      ON CONFLICT(account_key) DO UPDATE SET model=excluded.model,measured_at=excluded.measured_at,tps=excluded.tps
+      WHERE excluded.measured_at>account_speeds.measured_at`);
+    for(const [key,{measurement:{model,at,tps}}] of newer)save.run(key,model,at,tps);
+  });
+}
+
 export function listHistory(db, {key=null, source=null, search='', aliasKeys=[], from=null, to=null, types=categories, includeHtml=false,pending=false,page=1,size=10,now=Date.now()}={}) {
   if (![10,20,50].includes(size) || !Number.isSafeInteger(page) || page<1 || !Array.isArray(types) || types.some(type => !categories.includes(type))) throw Error('invalid_page');
   const visible=[...new Set(includeHtml ? [...types,'html'] : types)];
@@ -83,7 +95,7 @@ export function listHistory(db, {key=null, source=null, search='', aliasKeys=[],
 }
 
 export function listPictures(db,key) {
-  return db.query(`SELECT picture_id,account_key,run_id,captured_at,source,model,effort,width,height,animation IS NOT NULL AS animated FROM pictures
+  return db.query(`SELECT picture_id,account_key,run_id,captured_at,source,model,effort,width,height,animation IS NOT NULL AS animated,preview_html IS NOT NULL AS native FROM pictures
     WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC`).all(key);
 }
 export function prunePictures(db, now) {
@@ -103,8 +115,8 @@ export function appendHistory(db,job,record,options) {
 export function savePicture(db,job,image,options,finished,runId) {
   if (!image || !(image.bytes instanceof Uint8Array) || image.bytes.length<12 || image.bytes.length>1048576
     || Buffer.from(image.bytes.subarray(0,4)).toString()!=='RIFF' || Buffer.from(image.bytes.subarray(8,12)).toString()!=='WEBP') throw Error('invalid_image');
-  db.query(`INSERT INTO pictures(picture_id,account_key,run_id,captured_at,source,model,effort,width,height,webp,animation)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(crypto.randomUUID(),job.account_key,runId,finished,job.source,options.model,options.effort,image.width,image.height,image.bytes,image.animation??null);
+  db.query(`INSERT INTO pictures(picture_id,account_key,run_id,captured_at,source,model,effort,width,height,webp,animation,preview_html)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(crypto.randomUUID(),job.account_key,runId,finished,job.source,options.model,options.effort,image.width,image.height,image.bytes,image.animation??null,image.previewHtml??null);
   prunePictures(db,finished);
 }
 

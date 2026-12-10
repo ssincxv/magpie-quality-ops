@@ -6,6 +6,7 @@ import {isDetectionRoute,detectionHeaders} from './detection-session.mjs';
 import { setTicketHeader, headerState, providerFile } from './ticket-setup.mjs';
 import { readHtmlStream,responseText } from './html-stream.mjs';
 import { quotaEstimates } from './quota-estimates.mjs';
+import { accountActivity } from './account-activity.mjs';
 
 export const maxAccountConcurrency=1000;
 const concurrencyRef=account=>account.kind==='oauth'?account.user:account.kind==='key'?account.hostId:null;
@@ -169,6 +170,12 @@ export class MagpieHost {
       if(!previous || start>previous.start || (start===previous.start && last>previous.last))seen.set(session,{key,last,start,inflight});
     }
     return seen;
+  }
+
+  async accountActivity(accounts){
+    if(!accounts.some(account=>account.kind==='oauth' && account.user))return new Map();
+    const trace=await this.quotaReport('/v1/magpie/trace',{admin:true,timeout:3500}).catch(()=>null);
+    return accountActivity(Array.isArray(trace?.routes)?trace.routes:[],accounts,this.now());
   }
 
   quotaReport(path,options) {

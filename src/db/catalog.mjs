@@ -33,6 +33,18 @@ function checkRevision(db, revision) {
   if (appState(db).config_rev !== revision) throw Error('revision_conflict');
 }
 
+function resizeActiveRests(db, beforeMinutes, minutes, now) {
+  const active=db.query(`SELECT a.account_key,a.rest_until,c.failed_at FROM accounts a
+    LEFT JOIN recovery_checks c USING(account_key) WHERE a.rest_until>?`).all(now);
+  for(const {account_key,rest_until,failed_at} of active){
+    const start=failed_at??rest_until-beforeMinutes*60000;
+    const until=start+minutes*60000;
+    db.query(`UPDATE accounts SET rest_until=?,limit_check_at=CASE WHEN limit_check_at=? THEN ? ELSE limit_check_at END
+      WHERE account_key=?`).run(until,rest_until,until,account_key);
+    db.query('UPDATE rules SET next_quality=? WHERE account_key=? AND next_quality=?').run(until,account_key,rest_until);
+  }
+}
+
 export function syncProviderRules(db, catalog, now) {
   const retired=new Set(db.query('SELECT account_key FROM retired_provider_rules').all().map(row=>row.account_key));
   const keys=catalog.filter(account=>account.provider==='codex' && !retired.has(account.accountKey)).map(account=>account.accountKey);
@@ -52,9 +64,10 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     const changed = Object.keys(patch).filter(field => JSON.stringify(before[field]) !== JSON.stringify(settings[field]));
     if (!changed.length) return {settings,configRev:revision};
     const methodsChanged=changed.includes('probe') || changed.includes('candy');
-    const policy = changed.some(field => !['enabled','ungroupedEnabled','probe','candy','imageDays','imageLimit','qualityMinutes','htmlMinutes','customModels','repository','detectionConcurrency','htmlConcurrency','recoveryMinutes','minimumRestMinutes','timeZone'].includes(field));
+    const policy = changed.some(field => !['enabled','ungroupedEnabled','probe','candy','imageDays','imageLimit','qualityMinutes','htmlMinutes','customModels','repository','detectionConcurrency','htmlConcurrency','recoveryMinutes','minimumRestMinutes','restMinutes','timeZone'].includes(field));
     db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
+    if(changed.includes('restMinutes'))resizeActiveRests(db,before.restMinutes,settings.restMinutes,now);
     if (changed.includes('newRule401')) db.query('UPDATE rules SET max401=?,rule_rev=rule_rev+1 WHERE selected=1').run(settings.newRule401);
     if (changed.includes('enabled')) {
       db.query('UPDATE app_state SET paused=? WHERE singleton=1').run(Number(!settings.enabled));

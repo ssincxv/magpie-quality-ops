@@ -9,6 +9,28 @@ import { FakeHost, FakeClock } from './support/fakes.mjs';
 import {MagpieHost} from '../src/host/magpie.mjs';
 import {readProgress} from '../src/db/progress.mjs';
 
+test('修改静置时长按原起点重算，静置引起的排期同步更新',async()=>{
+  const {db,engine,host,clock,run}=await fixture();
+  try{
+    host.textReply={outcome:'completed',text:'18'};
+    await run();
+    const start=clock.now(),minute=60000,oldEnd=start+20*minute;
+    expect(getAccount(db,'A').rest_until).toBe(oldEnd);
+    db.query("UPDATE rules SET next_quality=? WHERE account_key='A'").run(oldEnd);
+    db.query("UPDATE accounts SET limit_check_at=? WHERE account_key='A'").run(oldEnd);
+    db.query("UPDATE accounts SET rest_until=? WHERE account_key='B'").run(start-minute);
+    clock.advance(8*minute);
+    saveSettings(db,3,{restMinutes:60},clock.now());
+    expect(getAccount(db,'A')).toMatchObject({rest_until:start+60*minute,limit_check_at:start+60*minute});
+    expect(getRule(db,'A').next_quality).toBe(start+60*minute);
+    expect(getAccount(db,'B').rest_until).toBe(start-minute);
+    expect(db.query("SELECT failed_at FROM recovery_checks WHERE account_key='A'").get().failed_at).toBe(start);
+    saveSettings(db,4,{restMinutes:5},clock.now());
+    expect(getAccount(db,'A').rest_until).toBe(start+5*minute);
+    expect(getRule(db,'A').next_quality).toBe(start+5*minute);
+  }finally{await engine.stop();db.close();}
+});
+
 test('订阅采用同账号最新有档位的额度读数，缺失或迟到的读数不覆盖它',async()=>{
   const db=openStore(':memory:');
   const engine=new Engine(db,new FakeHost());

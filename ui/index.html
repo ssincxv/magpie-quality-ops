@@ -172,14 +172,6 @@
       
     </header>
     <form id="qo-settings-form" class="qo-settings-grid">
-<section class="qo-settings-panel qo-region" aria-label="地区与时区">
-  <div class="qo-region-control">
-    <h3><label for="qo-region-zone">显示时区</label></h3>
-    <input class="qo-input" id="qo-region-zone" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qo-region-options" data-region-zone value="跟随系统" placeholder="搜索时区，例如 SG、CN、US" autocomplete="off" spellcheck="false" disabled>
-    <div id="qo-region-options" role="listbox" aria-label="可选时区" hidden></div>
-  </div>
-  <p class="qo-field-hint" data-region-status role="status"></p>
-</section>
       <section class="qo-settings-panel" aria-labelledby="qo-detection-title">
         <h3 id="qo-detection-title">质量检测</h3>
         <div class="qo-ticket-setup" role="group" aria-label="门票透传">
@@ -282,13 +274,19 @@
         <div class="qo-setting-line"><span><b>插件缓存</b></span><button type="button" class="qo-button cursor-interaction" data-clean="cache">清理缓存</button></div>
         <div class="qo-setting-line"><span><b>HTML 截图</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="image">清理截图</button></div>
         <div class="qo-setting-line"><span><b>测试历史</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="history">清理记录</button></div>
+        <div class="qo-field qo-region-control">
+          <label for="qo-region-zone">显示时区</label>
+          <input class="qo-input" id="qo-region-zone" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qo-region-options" data-region-zone value="跟随系统" placeholder="搜索时区，例如 SG、CN、US" autocomplete="off" spellcheck="false" disabled>
+          <div id="qo-region-options" role="listbox" aria-label="可选时区" hidden></div>
+          <p class="qo-field-hint" data-region-status role="status"></p>
+        </div>
       </section>
 
       <section class="qo-settings-panel qo-about" aria-labelledby="qo-about-title">
         <div class="qo-about-row">
           <div class="qo-about-heading">
             <h3 id="qo-about-title">关于质量运维</h3>
-            <span class="qo-muted qo-version">v0.1.1</span>
+            <span class="qo-muted qo-version">v0.1.2</span>
           </div>
           <div class="qo-actions qo-about-actions">
             <a class="qo-button cursor-interaction" aria-disabled="true" aria-label="检查更新" title="本地开发包暂无发布源" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span><span class="qo-update-label">检查更新</span></a>

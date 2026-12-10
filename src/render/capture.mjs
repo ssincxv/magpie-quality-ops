@@ -29,11 +29,13 @@ export function makeRenderer(executable=browserPath()) {
     try {
       child.stdin.write(text);child.stdin.end();
       const [status,buffer]=await Promise.all([child.exited,new Response(child.stdout).arrayBuffer()]);
-      if(status!==0 || buffer.byteLength<16 || buffer.byteLength>4+4*1048576)throw Error('render_failed');
+      if(status!==0 || buffer.byteLength<20 || buffer.byteLength>8+4*1048576+524288)throw Error('render_failed');
       const size=new DataView(buffer).getUint32(0,true);
-      const animationSize=buffer.byteLength-4-size;
-      if(size<12 || size>1048576 || animationSize<0 || animationSize>3*1048576)throw Error('render_failed');
-      return {bytes:new Uint8Array(buffer,4,size),animation:animationSize?new Uint8Array(buffer,4+size):null,width:960,height:600};
+      const animationSize=new DataView(buffer).getUint32(4,true);
+      const previewOffset=8+size+animationSize;
+      if(size<12 || size>1048576 || animationSize>3*1048576 || previewOffset>buffer.byteLength || buffer.byteLength-previewOffset>524288)throw Error('render_failed');
+      const previewHtml=previewOffset<buffer.byteLength?new TextDecoder().decode(new Uint8Array(buffer,previewOffset)):null;
+      return {bytes:new Uint8Array(buffer,8,size),animation:animationSize?new Uint8Array(buffer,8+size,animationSize):null,previewHtml,width:960,height:600};
     } finally {clearTimeout(timeout);signal?.removeEventListener('abort',abort);}
   };
 }

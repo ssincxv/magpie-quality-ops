@@ -17,22 +17,43 @@ export function installGallery(view,remove) {
     const image=create('img');image.alt=`${picture.date} ${picture.time} HTML 截图`;image.draggable=false;
     preload(picture.id).then(src=>{image.src=src;}).catch(()=>{image.alt='截图暂时不可用';});return image;
   }
+  function clearPlayback() {
+    if(!playback)return;
+    if(playback.tagName==='IMG')URL.revokeObjectURL(playback.src);
+    playback.remove();playback=null;
+  }
   function activatePicture(slide) {
     const generation=++sequence;
-    if(playback){playback.remove();URL.revokeObjectURL(playback.src);playback=null;}
+    clearPlayback();
     toggle.remove();
     active=slide;
-    if(!slide?.picture.animated)return;
+    if(!slide || !slide.picture.native && !slide.picture.animated)return;
     const {picture,media}=slide;
     toggle.hidden=false;toggle.textContent=paused?'播放动画':'暂停动画';
     media.append(toggle);
     if(paused)return;
-    api.image(picture.id,true).then(blob=>{
-      if(generation!==sequence || !dialog.open)return;
+    const current=()=>generation===sequence && dialog.open;
+    async function play(){
+      if(picture.native){
+        const preview=await api.get(`pictures/${encodeURIComponent(picture.id)}?preview=html`).catch(()=>null);
+        if(!current())return;
+        if(preview?.html){
+          const frame=create('iframe','qo-gallery-native');
+          frame.title='HTML 原生预览';frame.tabIndex=-1;
+          frame.setAttribute('sandbox','');frame.referrerPolicy='no-referrer';
+          frame.srcdoc=preview.html;
+          playback=frame;media.prepend(frame);return;
+        }
+      }
+      if(!picture.animated){toggle.hidden=true;return;}
+      const blob=await api.image(picture.id,true);
+      if(!current())return;
       const motion=create('img','qo-gallery-animation');motion.alt='';motion.draggable=false;
       motion.src=URL.createObjectURL(blob);playback=motion;
-      return motion.decode().then(()=>{if(generation===sequence)media.prepend(motion);});
-    }).catch(()=>{if(generation===sequence){toggle.hidden=true;if(playback){URL.revokeObjectURL(playback.src);playback=null;}}});
+      await motion.decode();
+      if(current())media.prepend(motion);
+    }
+    play().catch(()=>{if(current()){toggle.hidden=true;clearPlayback();}});
   }
   toggle.onclick=()=>{paused=!paused;activatePicture(active);active && toggle.focus({preventScroll:true});};
   reducedMotion.addEventListener('change',()=>{paused=reducedMotion.matches;activatePicture(active);});

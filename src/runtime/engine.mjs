@@ -230,6 +230,11 @@ export class Engine {
         settingsNow.enabled && accountPlan(db,job.account_key,settingsNow).autoEnabled && (settings.probe || settings.candy)){
         db.query('UPDATE rules SET next_quality=? WHERE rule_id=? AND selected=1').run(finished+settingsNow.qualityMinutes*60000,job.rule_id);
       }
+      if(job.mode==='html' && job.rule_id && settingsNow.htmlAuto && accountPlan(db,job.account_key,settingsNow).autoEnabled &&
+        db.query("SELECT 1 FROM attempts WHERE job_id=? AND item='html'").get(job.job_id)){
+        db.query('UPDATE rules SET next_html=? WHERE rule_id=? AND selected=1').run(finished+settingsNow.htmlMinutes*60000,job.rule_id);
+        db.query("UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='html' AND source='scheduled' AND state='queued'").run(finished,job.account_key);
+      }
       this.window.record(job,result.category,finished,settings.qualityMinutes*60000);
     });
   }
