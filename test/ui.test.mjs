@@ -13,6 +13,8 @@ import {appendHistory} from '../src/db/records.mjs';
 test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响截图',async()=>{
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const host=new FakeHost();host.verifyManagementKey=async()=>{};
+  let measurement;
+  host.accountActivity=async()=>measurement?new Map([['A',{measurement}]]):new Map();
   const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
   const origin=`http://127.0.0.1:${port}`;
   host.textReply={outcome:'completed',text:`<!doctype html><html><head><style>
@@ -33,11 +35,39 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await page.locator('[data-account="A"] [data-manual-run=html]').click();
     const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
     await thumbnail.waitFor({timeout:18000});
+    await thumbnail.scrollIntoViewIfNeeded();
+    const nativeThumb=thumbnail.locator('.qo-thumb-native');
+    const thumbCircle=thumbnail.frameLocator('.qo-thumb-native').locator('circle');
+    await thumbCircle.waitFor();
+    expect(await nativeThumb.getAttribute('sandbox')).toBe('');
+    expect(await thumbCircle.evaluate(element=>element.getAnimations().some(animation=>animation.playState==='running'))).toBe(true);
+    await thumbCircle.evaluate(element=>{element.dataset.existingAnimation='true';});
+    const timeBeforeRefresh=await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime);
+    measurement={model:'gpt-test',at:Date.now(),tps:41};
+    await page.getByText('TPS：gpt-test · 41 TPS',{exact:true}).waitFor();
+    expect(await thumbCircle.getAttribute('data-existing-animation')).toBe('true');
+    expect(await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime)).toBeGreaterThan(timeBeforeRefresh);
+    const nameSort=page.locator('[data-account-sort=name]');
+    await nameSort.click();
+    await nameSort.click();
+    expect(await page.locator('[data-accounts] [data-account]').first().getAttribute('data-account')).toBe('B');
+    expect(await thumbCircle.getAttribute('data-existing-animation')).toBe('true');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await nativeThumb.waitFor({state:'detached'});
+    expect(await thumbnail.locator('img').isVisible()).toBe(true);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await thumbCircle.waitFor();
+    await page.locator('[data-page=settings]').click();
+    await nativeThumb.waitFor({state:'detached'});
+    await page.locator('[data-page=accounts]').click();
+    await thumbnail.scrollIntoViewIfNeeded();
+    await thumbCircle.waitFor();
     const pictureId=await thumbnail.getAttribute('data-open-gallery');
     expect((await page.request.get(`${origin}/api/pictures/${pictureId}?preview=html`)).status()).toBe(401);
     await thumbnail.click();
     const deck=page.locator('[data-gallery]'), frame=deck.locator('.qo-gallery-native');
     await frame.waitFor();
+    await nativeThumb.waitFor({state:'detached'});
     expect(await frame.getAttribute('sandbox')).toBe('');
     expect(await frame.evaluate(element=>element.contentDocument===null)).toBe(true);
     const circle=deck.frameLocator('.qo-gallery-native').locator('circle');
@@ -53,6 +83,12 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await circle.waitFor();
     await deck.locator('[data-close-gallery]').click();
     await frame.waitFor({state:'detached'});
+    await thumbCircle.waitFor();
+    await thumbCircle.evaluate(element=>{element.dataset.existingAnimation='true';});
+    await page.locator('[data-account="A"] [data-manual-run=html]').click();
+    await page.waitForFunction(previous=>document.querySelector('[data-account="A"] [data-open-gallery]')?.dataset.openGallery!==previous,pictureId,{timeout:18000});
+    await thumbCircle.waitFor();
+    expect(await thumbCircle.getAttribute('data-existing-animation')).toBeNull();
     expect(externalRequests).toEqual([]);
   }finally{await browser?.close();await service.stop();}
 },35000);
@@ -786,8 +822,11 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
       await page.locator('[data-account="A"] [data-manual-run=html]').click();
       await page.waitForFunction(last=>{const id=document.querySelector('[data-account="A"] [data-open-gallery]')?.dataset.openGallery;return id && id!==last;},previous,{timeout:16000});
     }
+    const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
+    await thumbnail.scrollIntoViewIfNeeded();
+    await thumbnail.locator('.qo-thumb-animation').waitFor();
     const animationReply=page.waitForResponse(response=>new URL(response.url()).searchParams.get('animation')==='1');
-    await page.locator('[data-account="A"] [data-open-gallery]').click();
+    await thumbnail.click();
     const deck=page.locator('[data-gallery]');
     await deck.waitFor();
     expect(await deck.locator('.qo-gallery-dot').count()).toBe(3);

@@ -19,7 +19,7 @@ function frameData(image) {
   return Buffer.concat(parts);
 }
 
-export function animatedWebp(images,width,height,interval) {
+export function animatedWebp(images,width,height,durations) {
   const canvas=Buffer.alloc(10);
   canvas[0]=2;
   canvas.writeUIntLE(width-1,4,3);
@@ -27,9 +27,11 @@ export function animatedWebp(images,width,height,interval) {
   const frame=Buffer.alloc(16);
   frame.writeUIntLE(width-1,6,3);
   frame.writeUIntLE(height-1,9,3);
-  frame.writeUIntLE(interval,12,3);
   frame[15]=2;
   const payload=Buffer.concat([Buffer.from('WEBP'),chunk('VP8X',canvas),chunk('ANIM',Buffer.alloc(6)),
-    ...images.map(image=>chunk('ANMF',Buffer.concat([frame,frameData(image)])))]);
+    ...images.map((image,index)=>{
+      frame.writeUIntLE(durations[index],12,3);
+      return chunk('ANMF',Buffer.concat([frame,frameData(image)]));
+    })]);
   return chunk('RIFF',payload);
 }

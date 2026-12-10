@@ -161,7 +161,8 @@ export function apiHandler(app,port,pageAccess) {
           const routing=account.observed_on===0 ? db.query(`SELECT status,reason_code AS reason FROM route_actions WHERE account_key=? AND desired_on=1
             AND intent_rev=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(key,account.intent_rev):null;
           const last=db.query('SELECT before_quality,after_quality,evidence_json FROM history WHERE account_key=? AND mode<>\'html\' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1').get(key);
-          const latestPicture=db.query('SELECT picture_id,captured_at FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1').get(key);
+          const latestPicture=db.query(`SELECT picture_id,captured_at,preview_html IS NOT NULL AS native,animation IS NOT NULL AS animated
+            FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`).get(key);
           return {accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
             owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.failed_at,restUntil:settings.restEnabled?account.rest_until:null,
@@ -172,7 +173,8 @@ export function apiHandler(app,port,pageAccess) {
             lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},windowRole:windowRoles.get(key)??null,
             latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
             quota:status?.quota ?? null,resetCredits:status?.resetCredits??null,login:status?.login ?? 'unknown',
-            latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null};
+            latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null,
+            latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated};
         });
         let nextQualityAt=null;
         if(settings.dynamicWindow){

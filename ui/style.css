@@ -193,8 +193,10 @@
   #quality-ops-plugin .qo-mobile-label { display: none; }
   #quality-ops-plugin .qo-html-preview { width: 62px; }
   #quality-ops-plugin .qo-image-frame { position: relative; }
-  #quality-ops-plugin .qo-thumb { display: block; width: 100%; padding: 0; border: 0; border-radius: 5px; background: transparent; }
+  #quality-ops-plugin .qo-thumb { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 5px; background: transparent; }
   #quality-ops-plugin .qo-thumb img { display: block; width: 100%; aspect-ratio: 320 / 198; border-radius: 5px; object-fit: cover; }
+  #quality-ops-plugin .qo-thumb-motion { position: absolute; inset: 0 0 auto; aspect-ratio: 320 / 198; overflow: hidden; border-radius: inherit; pointer-events: none; }
+  #quality-ops-plugin .qo-thumb-native { display: block; width: 960px; height: 600px; border: 0; background: white; transform: scale(var(--qo-html-thumb-scale,0)); transform-origin: top left; }
   #quality-ops-plugin .qo-thumb-empty { display: grid; place-items: center; width: 100%; aspect-ratio: 320 / 198; border: 1px dashed var(--qo-line); border-radius: 5px; color: var(--qo-muted); font-size: 11px; }
   #quality-ops-plugin .qo-image-remove { position: absolute; inset: -4px -4px auto auto; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--qo-line); border-radius: 50%; background: var(--qo-card); color: var(--qo-muted); font-size: 17px; line-height: 1; }
   #quality-ops-plugin .qo-image-remove:hover { color: var(--qo-danger-ink); background: var(--qo-danger-bg); }

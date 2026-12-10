@@ -20,19 +20,24 @@ try {
   await page.locator('iframe').evaluate((frame,{source,policy})=>{frame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${source}`;},{source,policy});
   await page.waitForTimeout(800);
   const pixels=await page.screenshot({type:'png',timeout:3000});
-  const interval=150, start=performance.now();
-  const frames=[pixels];
-  let size=pixels.length;
-  for(let index=1;index<20;index++){
-    try {
-      const wait=start+index*interval-performance.now();
-      if(wait>0)await Bun.sleep(wait);
-      const next=await page.screenshot({type:'png',timeout:600});
-      size+=next.length;
-      if(size>16*1024*1024)break;
-      frames.push(next);
-    } catch {break;}
-  }
+  const width=640,height=400,fps=60,seconds=3;
+  const frames=[];
+  let firstAt,size=0;
+  try {
+    const session=await context.newCDPSession(page);
+    session.on('Page.screencastFrame',({data,metadata,sessionId})=>{
+      void session.send('Page.screencastFrameAck',{sessionId}).catch(()=>{});
+      if(!Number.isFinite(metadata.timestamp))return;
+      firstAt??=metadata.timestamp;
+      const tick=Math.round((metadata.timestamp-firstAt)*fps);
+      if(tick<=(frames.at(-1)?.tick??-1) || tick>=fps*seconds || size+data.length>16*1024*1024)return;
+      size+=data.length;frames.push({tick,data});
+    });
+    await session.send('Page.startScreencast',{format:'jpeg',quality:82,maxWidth:width,maxHeight:height,everyNthFrame:1});
+    await Bun.sleep(seconds*1000);
+    await session.send('Page.stopScreencast');
+    await session.detach();
+  } catch {}
   await context.close();
   const trusted=await browser.newContext({offline:true,serviceWorkers:'block'});
   await trusted.route('**/*',route=>route.abort());
@@ -52,7 +57,8 @@ try {
       for(const attribute of [...element.attributes]){
         const {localName,value}=attribute;
         const name=localName.toLowerCase();
-        if(name.startsWith('on') || ['action','formaction','ping','srcdoc','target','download'].includes(name) ||
+        if(name.startsWith('on') || ['action','formaction','ping','srcdoc','srcset','target','download'].includes(name) ||
+          ['src','poster','background'].includes(name) && !value.startsWith('data:image/') ||
           name==='href' && (element.localName.toLowerCase()==='a' || !value.startsWith('#') && !value.startsWith('data:image/')))element.removeAttributeNode(attribute);
       }
     }
@@ -68,7 +74,7 @@ try {
       const context=canvas.getContext('2d',{alpha:false});
       const results=[];
       for(const source of images){
-        const image=new Image();image.src=`data:image/png;base64,${source}`;await image.decode();
+        const image=new Image();image.src=source;await image.decode();
         context.drawImage(image,0,0,width,height);
         for(const quality of qualities){
           const data=canvas.toDataURL('image/webp',quality);
@@ -76,18 +82,22 @@ try {
         }
       }
       return results;
-    },{images:images.map(image=>image.toString('base64')),width,height,qualities});
+    },{images,width,height,qualities});
     return encoded.map(image=>Buffer.from(image,'base64'));
   };
-  const [thumbnail]=await encode([pixels],960,600,[.76,.60]);
+  const [thumbnail]=await encode([`data:image/png;base64,${pixels.toString('base64')}`],960,600,[.76,.60]);
   if(!thumbnail)throw Error('image_too_large');
   let animation=Buffer.alloc(0);
-  if(frames.length>1 && frames.some(frame=>!frame.equals(pixels))){
+  if(frames.length>1 && frames.some(frame=>frame.data!==frames[0].data)){
     try {
-      const encoded=await encode(frames,640,400,[.68]);
-      if(encoded.length===frames.length){
-        const candidate=animatedWebp(encoded,640,400,interval);
-        if(candidate.length<=3*1024*1024)animation=candidate;
+      const images=frames.map(frame=>`data:image/jpeg;base64,${frame.data}`);
+      const durations=frames.map(({tick},index)=>Math.round((frames[index+1]?.tick??seconds*fps)*1000/fps)-Math.round(tick*1000/fps));
+      for(const [outputWidth,outputHeight,quality] of [[width,height,.68],[480,300,.62]]){
+        const encoded=await encode(images,outputWidth,outputHeight,[quality]);
+        if(encoded.length!==frames.length)continue;
+        const candidate=animatedWebp(encoded,outputWidth,outputHeight,durations);
+        if(candidate.length>3*1024*1024)continue;
+        animation=candidate;break;
       }
     } catch {}
   }

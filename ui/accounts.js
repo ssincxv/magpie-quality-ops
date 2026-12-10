@@ -376,8 +376,14 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     root.querySelector('[data-method-summary]').textContent=groups.length?'按分组设置':([settings.probe?'门票探针':'',settings.candy?'糖果测试':''].filter(Boolean).join(' + ') || '关闭');
     root.querySelector('[data-schedule-summary]').textContent=`质量 ${formatInterval(settings.qualityMinutes)} / HTML ${settings.htmlAuto?formatInterval(settings.htmlMinutes):'关闭'}`;
     root.querySelector('[data-rest-summary]').textContent=settings.restEnabled ? `开启 · ${formatInterval(settings.restMinutes)}`:'关闭';
+    const scroller=document.scrollingElement;
+    const scrollTop=scroller.scrollTop,scrollLeft=scroller.scrollLeft;
+    const focused=document.activeElement;
+    const refreshControl=focused?.matches('[data-refresh-quota],[data-refresh-reset]') && body.contains(focused);
+    const selector=refreshControl ? focused.hasAttribute('data-refresh-quota')?'data-refresh-quota':'data-refresh-reset':null;
+    const previousRows=new Map([...body.rows].filter(row=>row.hasAttribute('data-account')).map(row=>[row.dataset.account,row]));
     function accountRow(account){
-      const key=account.accountKey,row=create('tr');row.dataset.account=key;
+      const key=account.accountKey,row=previousRows.get(key)??create('tr');row.dataset.account=key;
       row.toggleAttribute('data-routing-off',account.observedOn===false);
       row.oncontextmenu=event=>actions.move(event,selected.has(key)?selectedKeys():[key]);
       const pick=create('td','qo-cell-check'),label=create('label','qo-check cursor-interaction'),box=create('input');box.type='checkbox';box.checked=selected.has(key);
@@ -473,7 +479,12 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       toggle.append(create('span','qo-route-track'),create('span','',account.observedOn ? '启用':'禁用'));toggle.disabled=!view.data.online || account.observedOn===null;
       toggle.onclick=invoke(async()=>{toggle.disabled=true;try{const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});await waitAction(result.actionId);}finally{await refresh();}});
       control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
-      const pic=create('td','qo-cell-html');pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt):create('span','qo-thumb-empty','暂无截图'));
+      const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,gallery.thumbnailRevision]);
+      let pic=row.querySelector('.qo-cell-html');
+      if(pic?.dataset.pictureStamp!==pictureStamp){
+        pic=create('td','qo-cell-html');pic.dataset.pictureStamp=pictureStamp;
+        pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty','暂无截图'));
+      }
       const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
       for(const [mode,title] of [['html','HTML'],['probe','探针'],['candy','糖果题']]){
         const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
@@ -511,7 +522,14 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         countdown.title='下次 HTML 自动检测';
         paintHtmlCountdown(countdown,Date.now());restCell.append(countdown);
       }
-      tests.append(group);row.append(pick,name,quota,quality,route,pic,restCell,tests);return row;
+      tests.append(group);
+      for(const [index,cell] of [pick,name,quota,quality,route,pic,restCell,tests].entries()){
+        const previous=row.cells[index];
+        if(previous===cell)continue;
+        if(previous)previous.replaceWith(cell);
+        else row.append(cell);
+      }
+      return row;
     }
     const rows=[];
     groupChecks.clear();
@@ -544,13 +562,15 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       rows.push(...members.map(accountRow));
     }
     if(!matches.length){const row=create('tr'),cell=create('td','qo-empty',search.value.trim()?'没有匹配的账号。':view.data.online?'供应商中暂无可用的 ChatGPT 账号。':'暂时无法读取本机 Magpie 网关。');cell.colSpan=8;row.append(cell);rows.push(row);}
-    const scroller=document.scrollingElement;
-    const scrollTop=scroller.scrollTop,scrollLeft=scroller.scrollLeft;
-    const focused=document.activeElement;
-    const refreshControl=focused?.matches('[data-refresh-quota],[data-refresh-reset]') && body.contains(focused);
-    const selector=refreshControl ? focused.hasAttribute('data-refresh-quota')?'data-refresh-quota':'data-refresh-reset':null;
     const replacement=selector ? rows.find(row=>row.dataset.account===focused.getAttribute(selector))?.querySelector(`[${selector}]`):null;
-    body.replaceChildren(...rows);
+    const retained=new Set(rows);
+    for(const previous of [...body.rows])if(!retained.has(previous))previous.remove();
+    let cursor=body.firstElementChild;
+    for(const row of rows){
+      if(row===cursor)cursor=cursor.nextElementSibling;
+      else if(row.parentNode===body && typeof body.moveBefore==='function')body.moveBefore(row,cursor);
+      else body.insertBefore(row,cursor);
+    }
     syncSelection();
     replacement?.focus({preventScroll:true});
     if(scroller.scrollTop!==scrollTop || scroller.scrollLeft!==scrollLeft)scroller.scrollTo({top:scrollTop,left:scrollLeft,behavior:'instant'});
