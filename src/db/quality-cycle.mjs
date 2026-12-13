@@ -59,7 +59,7 @@ export function updateCycle(db,job,plan,result,finished,original){
   db.query(`INSERT INTO quality_cycles(account_key,failures,phase,finished_at,blocker,rest_started_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(account_key) DO UPDATE SET failures=excluded.failures,phase=excluded.phase,
     finished_at=excluded.finished_at,blocker=excluded.blocker,rest_started_at=excluded.rest_started_at`).run(key,failures,phase,anchor,blocker,restStarted);
-  const due=blocker?null:nextDue(plan,phase,anchor,rest);
+  const due=blocker?null:Math.max(original.import_ready_at??0,nextDue(plan,phase,anchor,rest));
   if(job.rule_id && plan.enabled && plan.autoEnabled && required.length){
     if(partial){
       db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='quality' AND state='queued'
@@ -76,7 +76,7 @@ export function updateCycle(db,job,plan,result,finished,original){
 }
 
 export function recalculateCycles(db,settings,now,{restart=false}={}){
-  const rows=db.query(`SELECT c.*,a.rest_until,r.next_quality,coalesce(c.rest_started_at,checks.failed_at) AS rest_since FROM quality_cycles c
+  const rows=db.query(`SELECT c.*,a.rest_until,a.import_ready_at,r.next_quality,coalesce(c.rest_started_at,checks.failed_at) AS rest_since FROM quality_cycles c
     JOIN accounts a USING(account_key) JOIN rules r USING(account_key)
     LEFT JOIN recovery_checks checks USING(account_key) WHERE r.selected=1`).all();
   for(const row of rows){
@@ -88,6 +88,7 @@ export function recalculateCycles(db,settings,now,{restart=false}={}){
     if(row.next_quality===null)continue;
     let due=row.blocker?null:nextDue(settings,row.phase,row.finished_at,rest);
     if(restart && due!==null && due<=now && row.phase==='healthy')due=now+settings.qualityMinutes*60000;
+    if(due!==null)due=Math.max(row.import_ready_at??0,due);
     db.query('UPDATE rules SET next_quality=? WHERE account_key=?').run(due,row.account_key);
   }
 }

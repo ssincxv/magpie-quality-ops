@@ -7,7 +7,7 @@ import { startService } from '../src/http/service.mjs';
 import { browserPath } from '../src/render/capture.mjs';
 import { FakeHost } from './support/fakes.mjs';
 import {openStore} from '../src/db/open.mjs';
-import {syncAccounts} from '../src/db/catalog.mjs';
+import {saveSettings,syncAccounts} from '../src/db/catalog.mjs';
 import {appendHistory} from '../src/db/records.mjs';
 
 test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响截图',async()=>{
@@ -92,6 +92,47 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     expect(externalRequests).toEqual([]);
   }finally{await browser?.close();await service.stop();}
 },35000);
+
+test('暂停自动检测时，新账号可直接启用、手动单测和清零冷却',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ops-import-controls-'));
+  const host=new FakeHost(),db=openStore(join(directory,'quality.sqlite'));
+  host.verifyManagementKey=async()=>{};
+  try{
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',enabled:false,htmlAuto:false,importCooldownMinutes:120});
+    syncAccounts(db,[host.rows[0]],'lab');
+  }finally{db.close();}
+  const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
+  const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
+  const service=startService({port,application:{directory,host,store}});
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:browserPath(),headless:true,chromiumSandbox:true});
+    const page=await browser.newPage();page.setDefaultTimeout(10000);
+    await page.goto(`http://127.0.0.1:${port}`);
+    await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
+    const row=page.locator('[data-account="B"]');
+    await row.locator('[data-import-ready-at]').waitFor();
+    await row.locator('[data-route-toggle][aria-checked=false]').click();
+    await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
+    expect(host.calls).toEqual([]);
+    for(const mode of ['probe','candy']){
+      const button=row.locator(`[data-manual-run=${mode}]`);
+      const submitted=page.waitForResponse(response=>response.url().endsWith('/api/runs') && response.status()===202);
+      await button.click();await submitted;
+      await row.locator(`[data-manual-run=${mode}]:enabled`).waitFor();
+      expect(host.calls).toContainEqual(['B',mode]);
+    }
+    await page.locator('[data-page=settings]').click();
+    const input=page.getByLabel('新导入账号冷却（分钟）');
+    const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===0);
+    await input.fill('0');await input.dispatchEvent('change');await saved;
+    await page.locator('[data-page=accounts]').click();
+    await row.locator('[data-import-ready-at]').waitFor({state:'detached'});
+    await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
+    expect(host.calls).toEqual([['B','probe'],['B','candy']]);
+    expect(host.writes).toEqual([['B',false],['B',true]]);
+  }finally{await browser?.close();await service.stop();}
+},45000);
 
 test('HTML、探针和糖果题单测在列表重绘和页面重载后仍锁定，结束后恢复',async()=>{
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
@@ -721,8 +762,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await master.uncheck();await page.locator('[data-master-label]').filter({hasText:'已暂停'}).waitFor();
     await page.locator('[data-page=accounts]').click();
     const pausedRow=page.locator('[data-account="A"]');
-    expect(await pausedRow.locator('[data-manual-run=probe]').isDisabled()).toBe(true);
-    expect(await pausedRow.locator('[data-manual-run=candy]').isDisabled()).toBe(true);
+    expect(await pausedRow.locator('[data-manual-run=probe]').isEnabled()).toBe(true);
+    expect(await pausedRow.locator('[data-manual-run=candy]').isEnabled()).toBe(true);
     expect(await pausedRow.locator('[data-manual-run=html]').isEnabled()).toBe(true);
     expect(await pausedRow.locator('[data-refresh-quota]').isEnabled()).toBe(true);
     await pausedRow.locator('[data-refresh-reset]').click();
@@ -844,9 +885,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.4'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.5'}}),{times:1});
     await page.getByRole('link',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.4 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.5 已是最新。'}).waitFor();
     expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);

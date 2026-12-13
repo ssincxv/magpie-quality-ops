@@ -166,7 +166,6 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     const paused=await (await call('overview','GET',null,headers)).json();
     expect(paused.online).toBe(true);expect(paused.accounts).toHaveLength(2);
     expect(paused.accounts.find(account=>account.accountKey==='A')).toMatchObject({lastTestAt:clock.now(),nextHtmlAt:clock.now()+45*60000});
-    expect((await call('runs','POST',{source:'manual',mode:'probe',accountKey:'B',requestId:'blocked-probe'},headers)).status).toBe(409);
     app.host.refreshQuotaForDisplay=async()=>({login:'ok',quota:{...app.host.status.quota,report:{readAt:clock.now(),resets:{count:1}}}});
     expect(await (await call('accounts/B/quota','POST',{},headers)).json()).toMatchObject({login:'ok',resetCredits:{count:1}});
     const spent=[];
@@ -175,6 +174,11 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(spent).toEqual(['B']);
     app.host.status.quota.week={state:'ok'};
     app.engine.render=async()=>null;
+    for(const mode of ['probe','candy']){
+      expect((await call('runs','POST',{source:'manual',mode,accountKey:'B',requestId:`paused-${mode}`},headers)).status).toBe(202);
+      await Promise.all(app.engine.running);
+      expect(app.host.calls).toContainEqual(['B',mode]);
+    }
     clock.advance(1000);
     expect((await call('runs','POST',{source:'manual',mode:'html',accountKey:'B',requestId:'html-while-paused'},headers)).status).toBe(202);
     await Promise.all(app.engine.running);

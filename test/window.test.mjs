@@ -204,7 +204,8 @@ test('关闭总开关取消等待、停止发检测并跨后台重启保持暂�
   const pending=engine.window.acquire('waiting','gpt-test',AbortSignal.timeout(3000)).then(()=>false,error=>error.message);
   saveSettings(db,appState(db).config_rev,{enabled:false},clock.now());engine.configurationChanged();
   clock.advance(600000);await drain();expect(await pending).toBe('window_disabled');expect(host.calls).toEqual([]);
-  expect(()=>engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:'paused'})).toThrow('plugin_paused');
+  engine.submit({source:'manual',mode:'candy',accountKey:'E',requestId:'paused'});
+  await drain();expect(host.calls).toEqual([['E','candy']]);host.calls.length=0;
   await engine.stop();const next=new Engine(db,host,{now:clock.now});
   try {expect(appState(db).paused).toBe(1);await next.tick();expect(host.calls).toEqual([]);
     saveSettings(db,appState(db).config_rev,{enabled:true},clock.now());next.configurationChanged();

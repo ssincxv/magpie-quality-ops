@@ -63,7 +63,7 @@ export function notify(message) {
   const node=document.querySelector('[data-feedback]'); node.textContent=message;node.hidden=!message;
 }
 export function qualitySchedule(data) {
-  if(!data.settings.enabled)return '质量检测已暂停';
+  if(!data.settings.enabled)return '自动质量检测已暂停，仍可手动检测';
   const groups=new Map((data.groups??[]).map(group=>[group.id,group]));
   const enabled=data.accounts.some(account=>{
     const plan=groups.get(account.groupId)??data.settings;

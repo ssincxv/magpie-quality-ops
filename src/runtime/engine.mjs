@@ -1,4 +1,4 @@
-import { appState, getAccount, getRule, getSettings, syncAccounts,restoreImportDue } from '../db/catalog.mjs';
+import { appState, getAccount, getRule, getSettings, syncAccounts,restoreImportDue,clearImportCooldown } from '../db/catalog.mjs';
 import { withWrite } from '../db/open.mjs';
 import { appendHistory, savePicture, expireDeletions, prunePictures } from '../db/records.mjs';
 import { enqueue, claim, reserveAttempt, isCurrent, once, mergeManualJob } from './queue.mjs';
@@ -45,6 +45,7 @@ export class Engine {
       db.query(`UPDATE rules SET next_quality=CASE WHEN account_key IN (SELECT value FROM json_each(?)) THEN ? ELSE NULL END,
         next_html=CASE WHEN coalesce((SELECT g.enabled FROM group_members m JOIN monitor_groups g ON g.id=m.group_id WHERE m.account_key=rules.account_key),?) THEN ? ELSE NULL END
         WHERE selected=1`).run(JSON.stringify(qualityKeys),started+settings.qualityMinutes*60000,+settings.ungroupedEnabled,settings.htmlAuto?started+settings.htmlMinutes*60000:null);
+      if(settings.importCooldownMinutes===0)clearImportCooldown(db,started);
       restoreImportDue(db);
       recalculateCycles(db,settings,started,{restart:true});
       if(!settings.enabled)db.exec('UPDATE app_state SET paused=1');
@@ -108,7 +109,7 @@ export class Engine {
   }
 
   submit({source,mode,accountKey,accountKeys,requestId,groupRun}) {
-    if(this.controller.signal.aborted || appState(this.db).paused && mode!=='html')throw Error('plugin_paused');
+    if(this.controller.signal.aborted)throw Error('plugin_paused');
     if(!['manual','batch'].includes(source) || (source==='manual' ? !['html','candy','probe','quality'].includes(mode) : !['html','quality'].includes(mode))) throw Error('invalid_mode');
     if(groupRun!==undefined && (groupRun!==true || source!=='batch' || mode!=='quality' || !Array.isArray(accountKeys)))throw Error('invalid_group_run');
     return once(this.db,requestId,{source,mode,accountKey,accountKeys,groupRun},this.now(),()=>{
@@ -121,7 +122,6 @@ export class Engine {
       for(const key of keys){
         const account=getAccount(this.db,key);
         if(!open && !account?.schedule_override)throw Error('outside_account_hours');
-        if(account?.import_pending && !detectionAllowed(account,settings,now,true))throw Error('import_quality_pending');
       }
       if(!settings.model && this.catalog.length){
         const selected=new Set(this.db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key));
@@ -243,7 +243,8 @@ export class Engine {
       const change= row.observed_on===1 && wantsOff || row.observed_on===0 && canRestore;
       const pending=db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(job.account_key);
       let actionStatus='none';
-      if(settingsNow.enabled && change && !pending) {
+      const manualImportPass=original.import_pending && passed && ['manual','batch'].includes(job.source);
+      if((settingsNow.enabled || manualImportPass) && change && !pending) {
         queueAction(db,{key:job.account_key,jobId:job.job_id,ruleId:job.rule_id,enabled:!wantsOff,origin:'auto',revision:row.intent_rev,epoch:this.epoch},finished);
         actionStatus='queued';
       }

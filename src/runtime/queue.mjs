@@ -73,17 +73,17 @@ export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=n
     const busy=new Map(activeAccounts);
     for(const row of db.query("SELECT account_key,mode FROM jobs WHERE state='running'").all())busy.set(row.account_key,row.mode);
     const html=[...busy.values()].filter(mode=>mode==='html').length;
-    const qualityReady=!state.paused && busy.size-html<settings.detectionConcurrency;
+    const qualityReady=busy.size-html<settings.detectionConcurrency;
     const htmlReady=html<settings.htmlConcurrency;
     if(!qualityReady && !htmlReady)return null;
     const open=inAccountHours(settings,now);
     const job=db.query(`SELECT j.* FROM jobs j WHERE j.state='queued' AND due_at<=?
-      AND ((mode='quality' AND ?) OR (mode='html' AND ?)) AND account_key NOT IN (SELECT value FROM json_each(?))
+      AND ((mode='quality' AND ? AND (? OR j.source IN ('manual','batch'))) OR (mode='html' AND ?)) AND account_key NOT IN (SELECT value FROM json_each(?))
       AND EXISTS(SELECT 1 FROM accounts a WHERE a.account_key=j.account_key AND (? OR a.schedule_override=1)
         AND (a.import_pending=0 OR a.observed_on=0)
-        AND (a.import_pending=0 AND j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))
+        AND (j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))
       ORDER BY CASE WHEN source IN ('manual','batch') THEN 0 WHEN source='event' THEN 1 ELSE 2 END,due_at,rowid LIMIT 1`)
-      .get(now,Number(qualityReady),Number(htmlReady),JSON.stringify([...busy.keys()]),+open,now);
+      .get(now,Number(qualityReady),Number(!state.paused),Number(htmlReady),JSON.stringify([...busy.keys()]),+open,now);
     if (!job) return null;
     db.query("UPDATE jobs SET state='running',worker_epoch=?,lease_until=? WHERE job_id=?").run(epoch,now+180000,job.job_id);
     return {...job,state:'running',worker_epoch:epoch};
@@ -94,8 +94,9 @@ export function isCurrent(db, job, now=Date.now()) {
   const state=appState(db);
   const account=getAccount(db,job.account_key);
   const rule=getRule(db,job.account_key);
-  return (!state.paused || job.mode==='html') && state.worker_epoch===job.worker_epoch && state.policy_rev===job.policy_rev && !!account?.present
-    && detectionAllowed(account,getSettings(db),now,job.source==='manual' || job.source==='batch')
+  const manual=job.source==='manual' || job.source==='batch';
+  return (!state.paused || job.mode==='html' || manual) && state.worker_epoch===job.worker_epoch && state.policy_rev===job.policy_rev && !!account?.present
+    && detectionAllowed(account,getSettings(db),now,manual)
     && account.intent_rev===job.intent_rev && (rule?.rule_rev ?? null)===job.rule_rev && (job.source==='manual' || !!rule?.selected)
     && db.query('SELECT state FROM jobs WHERE job_id=?').get(job.job_id)?.state==='running';
 }

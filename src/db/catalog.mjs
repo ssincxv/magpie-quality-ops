@@ -64,6 +64,15 @@ export function syncProviderRules(db, catalog, now) {
   }
 }
 
+export function clearImportCooldown(db,now){
+  db.query(`UPDATE rules SET
+    next_quality=CASE WHEN next_quality> ? THEN ? ELSE next_quality END,
+    next_html=CASE WHEN next_html> ? AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.account_key=rules.account_key
+      AND j.mode='html' AND j.state IN ('queued','running','done')) THEN ? ELSE next_html END
+    WHERE account_key IN (SELECT account_key FROM accounts WHERE import_ready_at>?)`).run(now,now,now,now,now);
+  db.query('UPDATE accounts SET import_ready_at=? WHERE import_ready_at>?').run(now,now);
+}
+
 export function saveSettings(db, revision, patch, now=Date.now()) {
   validateSettings(patch);
   if(patch.repository==='')patch={...patch,repository:defaultRepository};
@@ -108,8 +117,10 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
       db.query(`UPDATE rules SET next_html=CASE WHEN coalesce((SELECT g.enabled FROM group_members m JOIN monitor_groups g ON g.id=m.group_id WHERE m.account_key=rules.account_key),?) THEN ? ELSE NULL END
         WHERE selected=1 AND (? OR account_key NOT IN (SELECT account_key FROM group_members))`).run(+settings.ungroupedEnabled,settings.htmlAuto ? now+settings.htmlMinutes*60000 : null,+resetHtml);
     }
+    const clearCooldown=changed.includes('importCooldownMinutes') && settings.importCooldownMinutes===0;
+    if(clearCooldown)clearImportCooldown(db,now);
     if(resetQuality || methodsChanged || resetHtml || scopeChanged)restoreImportDue(db);
-    if(resetQuality || methodsChanged || scopeChanged || changed.some(field=>cycleSettings.includes(field)))recalculateCycles(db,settings,now);
+    if(clearCooldown || resetQuality || methodsChanged || scopeChanged || changed.some(field=>cycleSettings.includes(field)))recalculateCycles(db,settings,now);
     return {settings,configRev:revision+1};
   });
 }

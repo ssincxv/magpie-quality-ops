@@ -219,7 +219,6 @@ export function apiHandler(app,port,pageAccess) {
         if(Object.hasOwn(body.patch,'detectionConcurrency') || Object.hasOwn(body.patch,'htmlConcurrency'))engine.fillSlots();
         return json(saved);
       }
-      if(path==='/api/runs' && appState(db).paused && body.mode!=='html')return fail('plugin_paused',409);
       if(path==='/api/runs') {
         const reply=engine.submit(body);
         engine.fillSlots();

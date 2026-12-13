@@ -32,8 +32,6 @@ for(const dynamicWindow of [false,true])test(`新导入账号先禁用，冷却�
   await tick();
   expect(getAccount(db,'C')).toMatchObject({observed_on:0,import_pending:1});
   expect(host.writes).toContainEqual(['C',false]);
-  expect(()=>userAction(db,'C',true,getAccount(db,'C').intent_rev,'early-open',clock.now())).toThrow('import_quality_pending');
-  expect(()=>engine.submit({source:'manual',mode:'candy',accountKey:'C',requestId:'early-check'})).toThrow('import_quality_pending');
   clock.advance(5*60000-1);await tick();expect(calls()).toEqual([]);
   clock.advance(1);await tick();await tick();
   expect(calls()).toEqual([['C','candy']]);
@@ -41,6 +39,83 @@ for(const dynamicWindow of [false,true])test(`新导入账号先禁用，冷却�
   expect(host.writes.filter(([key])=>key==='C')).toEqual([['C',false],['C',true]]);
   expect(getRule(db,'C').next_quality).toBe(ready+20*60000);
 }, {importCooldownMinutes:5,dynamicWindow}));
+
+for(const dynamicWindow of [false,true])test(`未检测的新账号可直接启用，保留首检并按结果隔离：动态 ${dynamicWindow}`,()=>fixture(async({db,host,clock,tick,add})=>{
+  await add('C');await tick();
+  const account=getAccount(db,'C');
+  expect(account.observed_on).toBe(0);
+  userAction(db,'C',true,account.intent_rev,'early-open',clock.now());
+  await tick();await tick();
+  expect(getAccount(db,'C')).toMatchObject({quality:'pending',observed_on:1,import_pending:0,import_ready_at:account.import_ready_at});
+  expect(getRule(db,'C').next_quality).toBe(account.import_ready_at);
+  clock.advance(5*60000-1);await tick();
+  expect(host.calls.filter(([key])=>key==='C')).toEqual([]);
+  host.textReply={outcome:'completed',text:'18'};
+  clock.advance(1);await tick();await tick();
+  expect(host.calls.filter(([key])=>key==='C')).toEqual([['C','candy']]);
+  expect(getAccount(db,'C')).toMatchObject({quality:'degraded',observed_on:0});
+},{importCooldownMinutes:5,dynamicWindow}));
+
+for(const dynamicWindow of [false,true])test(`冷却期间可手动归类，自动检测仍等待冷却：动态 ${dynamicWindow}`,()=>fixture(async({db,host,clock,tick,add,engine})=>{
+  await add('C');
+  const ready=getAccount(db,'C').import_ready_at;
+  const calls=()=>host.calls.filter(([key])=>key==='C').map(([,item])=>item);
+  const run=command=>engine.submit({requestId:crypto.randomUUID(),...command});
+  const probeOnce=host.probeOnce.bind(host);
+  const routingDuringProbe=[];
+  host.probeOnce=account=>{
+    if(account.accountKey==='C')routingDuringProbe.push(getAccount(db,'C').observed_on);
+    return probeOnce(account);
+  };
+  run({source:'manual',mode:'probe',accountKey:'C'});
+  await tick();await tick();
+  expect(calls()).toEqual(['probe']);
+  expect(routingDuringProbe).toEqual([0]);
+  expect(getAccount(db,'C')).toMatchObject({quality:'pending',observed_on:0,import_pending:1});
+  host.textReply={outcome:'completed',text:'18'};
+  run({source:'batch',mode:'quality',accountKeys:['C']});
+  await tick();
+  expect(getAccount(db,'C')).toMatchObject({quality:'degraded',observed_on:0,rest_until:clock.now()+20*60000});
+  expect(getRule(db,'C').next_quality).toBe(ready);
+  host.textReply={outcome:'completed',text:'21'};
+  run({source:'batch',mode:'quality',accountKeys:['C']});
+  await tick();await tick();
+  expect(getAccount(db,'C')).toMatchObject({quality:'healthy',observed_on:1,import_pending:0,import_ready_at:ready,rest_until:null});
+  expect(getRule(db,'C').next_quality).toBe(ready);
+  clock.advance(ready-clock.now()-1);await tick();
+  expect(calls()).toEqual(['probe','probe','candy','probe','candy']);
+}, {importCooldownMinutes:60,probe:true,dynamicWindow}));
+
+test('导入冷却改为零立刻重排旧账号，保留降智静置',()=>fixture(async({db,host,clock,tick,add,engine,save})=>{
+  await add('C');await add('D');await tick();
+  host.textReply={outcome:'completed',text:'18'};
+  engine.submit({source:'manual',mode:'candy',accountKey:'D',requestId:'manual-fail'});
+  await tick();
+  const rest=getAccount(db,'D').rest_until;
+  clock.advance(60000);save({importCooldownMinutes:0});
+  expect(getAccount(db,'C').import_ready_at).toBe(clock.now());
+  expect(getRule(db,'C').next_quality).toBe(clock.now());
+  expect(getRule(db,'D').next_quality).toBe(rest);
+  host.textReply={outcome:'completed',text:'21'};
+  await tick();await tick();
+  expect(host.calls).toEqual([['D','candy'],['C','candy']]);
+  expect(getAccount(db,'C')).toMatchObject({quality:'healthy',observed_on:1});
+  expect(getAccount(db,'D')).toMatchObject({quality:'degraded',observed_on:0});
+},{importCooldownMinutes:120}));
+
+test('自动检测暂停时，手动检测仍可完成新账号首检',()=>fixture(async({db,host,tick,add,engine})=>{
+  await add('C');await tick();
+  host.probeReply={outcome:'fail'};
+  engine.submit({source:'manual',mode:'probe',accountKey:'C',requestId:'paused-probe'});
+  await tick();await tick();
+  expect(getAccount(db,'C')).toMatchObject({quality:'degraded',observed_on:0,import_pending:1});
+  host.probeReply={outcome:'pass'};
+  engine.submit({source:'batch',mode:'quality',accountKeys:['C'],requestId:'paused-batch'});
+  await tick();await tick();
+  expect(host.calls).toEqual([['C','probe'],['C','probe'],['C','candy']]);
+  expect(getAccount(db,'C')).toMatchObject({quality:'healthy',observed_on:1,import_pending:0});
+  expect(appState(db).paused).toBe(1);
+},{enabled:false,probe:true,importCooldownMinutes:60}));
 
 test('0 分钟冷却立即首次检测，降智后沿用静置规则',()=>fixture(async({db,host,clock,tick,add})=>{
   await add('C');host.textReply={outcome:'completed',text:'18'};

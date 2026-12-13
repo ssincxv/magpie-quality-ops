@@ -19,7 +19,7 @@ export function userAction(db,key,enabled,revision,requestId,now) {
     const row=getAccount(db,key);
     if(!row?.present) throw Error('account_unavailable');
     if(row.intent_rev!==revision) throw Error('revision_conflict');
-    if(enabled && row.import_pending)throw Error('import_quality_pending');
+    if(enabled && row.import_pending && holdsFor(db,key).length)throw Error('import_quality_pending');
     db.query('UPDATE accounts SET intent_rev=intent_rev+1 WHERE account_key=?').run(key);
     db.query("UPDATE route_actions SET status='cancelled' WHERE account_key=? AND status IN ('queued','prepared','uncertain')").run(key);
     const actionId=queueAction(db,{key,enabled,origin:'user',revision:revision+1,epoch:appState(db).worker_epoch,requestId},now);
@@ -50,9 +50,9 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
     const open=inAccountHours(getSettings(db),now());
     if(action.schedule_action)return !checkHours || (action.desired_on ? open && !!account.schedule_suspended && account.manual!=='manual_off' && !holdsFor(db,key).length
       : !open && !account.schedule_override && !!db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key));
-    if(state.paused)return false;
     if(action.desired_on && !open && !account.schedule_override)return false;
     const policy=action.job_id ? db.query('SELECT policy_rev,rule_rev,source FROM jobs WHERE job_id=?').get(action.job_id):null;
+    if(state.paused && !(action.desired_on && ['manual','batch'].includes(policy?.source) && passedDirectQuality(db,action)))return false;
     if(policy && policy.policy_rev!==state.policy_rev)return false;
     if(action.rule_id){
       const rule=db.query('SELECT selected,rule_rev FROM rules WHERE rule_id=? AND account_key=?').get(action.rule_id,key);
@@ -113,8 +113,10 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
       }
       const suspended=action.origin==='user' || readback ? 0:action.schedule_action && (wasSent || account.schedule_suspended) ? 1:account.schedule_suspended;
       const override=action.origin==='user' ? Number(!!readback && !inAccountHours(getSettings(db),now())) : account.schedule_override;
-      db.query('UPDATE accounts SET observed_on=?,manual=?,owner=?,override_risk_rev=?,schedule_suspended=?,schedule_override=? WHERE account_key=?')
-        .run(readback,manual,owner,manual==='manual_on' ? account.risk_rev:null,suspended,override,key);
+      const directEnable=action.origin==='user' && readback===1;
+      db.query(`UPDATE accounts SET observed_on=?,manual=?,owner=?,override_risk_rev=?,schedule_suspended=?,schedule_override=?,
+        import_pending=CASE WHEN ? THEN 0 ELSE import_pending END WHERE account_key=?`)
+        .run(readback,manual,owner,manual==='manual_on' ? account.risk_rev:null,suspended,override,Number(directEnable),key);
       settle(db,action,'confirmed',readback);
     });
   } catch(error) {

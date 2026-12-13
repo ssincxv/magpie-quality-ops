@@ -317,7 +317,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   };
   const startQuality=invoke(async()=>{
     const keys=selectedKeys();
-    if(runningQuality || !keys.length || !view.data.online || !view.data.settings.enabled)return;
+    if(runningQuality || !keys.length || !view.data.online)return;
     runningQuality={running:0,queued:keys.length};syncSelection();
     try{await run('batch','quality',undefined,keys,report=>{runningQuality=report;syncSelection();});}
     finally{runningQuality=null;syncSelection();}
@@ -326,7 +326,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
     if(row.owner==='uncertain') return '调度待核对';
-    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':'新账号 · 等待质量检测通过';
+    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':row.holds.length?'新账号 · 等待质量检测通过':'新账号 · 可手动启用';
     if(row.outsideAccountHours)return '非账号启用时段';
     if(row.observedOn===false && row.quality==='healthy'){
       if(row.holds.length)return `满血 · ${row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、')}`;
@@ -356,7 +356,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     });
     for(const button of root.querySelectorAll('[data-run]')){
       const quality=button.dataset.run==='quality';
-      button.disabled=!picked || !view.data.online || quality && (!view.data.settings.enabled || !hasMethods || !!runningQuality);
+      button.disabled=!picked || !view.data.online || quality && (!hasMethods || !!runningQuality);
       if(quality){
         const label=button.querySelector('[data-quality-run-label]');
         const text=runningQuality?`执行 ${runningQuality.running} · 排队 ${runningQuality.queued}`:'降智检测';
@@ -369,8 +369,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   function syncManualButton(button,account){
     const mode=button.dataset.manualRun;
     const busy=pendingManualRuns.has(`${mode}:${account.accountKey}`) || !!account.activeManualModes?.includes(mode);
-    const cooling=account.importPending && (account.observedOn || account.importReadyAt>Date.now());
-    button.disabled=busy || cooling || account.outsideAccountHours || !view.data.online || mode!=='html' && !view.data.settings.enabled;
+    button.disabled=busy || account.outsideAccountHours || !view.data.online;
     button.setAttribute('aria-busy',String(busy));
   }
   function syncVisibleManualButtons(key){
@@ -495,8 +494,17 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const quality=create('td','qo-cell-quality');quality.append(qualityBadge(account.quality,account.beforeQuality));
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',`${account.label} 调度`);
-      toggle.append(create('span','qo-route-track'),create('span','',account.observedOn ? '启用':'禁用'));toggle.disabled=!view.data.online || account.observedOn===null || account.importPending && !account.observedOn;
-      toggle.onclick=invoke(async()=>{toggle.disabled=true;try{const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});await waitAction(result.actionId);}finally{await refresh();}});
+      const needsCheck=account.importPending && account.observedOn===false && account.holds.length>0;
+      toggle.append(create('span','qo-route-track'),create('span','',needsCheck?'检测后启用':account.importPending && !account.observedOn?'手动启用':account.observedOn?'启用':'禁用'));
+      toggle.disabled=!view.data.online || account.observedOn===null || needsCheck && (!!account.qualityRunState || account.outsideAccountHours);
+      toggle.onclick=invoke(async()=>{
+        toggle.disabled=true;
+        try{
+          if(needsCheck)return await run('manual','quality',key);
+          const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
+          await waitAction(result.actionId);
+        }finally{await refresh();}
+      });
       control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
       const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,gallery.thumbnailRevision]);
       let pic=row.querySelector('.qo-cell-html');

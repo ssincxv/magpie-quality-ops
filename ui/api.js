@@ -11,7 +11,7 @@ const messages={invalid_group_name:'请输入其他分组名称，最多 64 个�
   quota_reference_unavailable:'Magpie 缺少该账号的额度卡标识。',quota_refresh_failed:'Magpie 刷新额度失败，请稍后重试。',
   plugin_paused:'质量检测已暂停。',
   outside_account_hours:'当前不在账号启用时段。请先手动启用该账号，再发起检测。',
-  import_quality_pending:'新账号需先确认调度已关闭，再等冷却结束并通过质量检测。',
+  import_quality_pending:'新账号仍有隔离或额度、限流保护，请先完成质量检测。',
   release_rate_limited:'GitHub 接口限流，且未能通过发布页取得版本，请稍后再试。',
   release_unavailable:'暂时无法连接 GitHub 发布服务，请稍后检查更新。',
   invalid_release_version:'GitHub 发布标签不是可识别的版本号。',
