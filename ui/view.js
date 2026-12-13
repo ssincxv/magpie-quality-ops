@@ -44,6 +44,7 @@ export const names={probe:'探针',candy:'糖果',html:'HTML',pass:'满血',fail
   restore_blocked:'满血 · 恢复前的可用性检查未通过'};
 export function evidenceText(samples) {
   return (samples ?? []).map(sample=>{
+    if(sample.partial && sample.outcome==='pass')return `${names[sample.item]??sample.item} 单项通过 · 未完成整组检测`;
     if(sample.code==='quota_unknown' && sample.unavailableWindows?.length){
       const windows={five:'5 小时',week:'周',month:'30 天'};
       return `${names[sample.item]} 跳过 · ${sample.unavailableWindows.map(key=>windows[key]).join('、')}额度无有效读数`;

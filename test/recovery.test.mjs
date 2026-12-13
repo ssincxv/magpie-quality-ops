@@ -172,8 +172,8 @@ test('配置真实发行源后才比较版本和生成该仓库的链接',async(
   const calls=[];
   const result=await checkUpdate('example/ops',async url=>{calls.push(url);return Response.json({tag_name:'v0.2.0'});});
   expect(calls).toEqual(['https://api.github.com/repos/example/ops/releases/latest']);
-  expect(result).toMatchObject({status:'update_available',installed:'0.1.2',releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
-  for(const tag of ['v0.1.0-alpha.68','v0.1.1','v0.1.2']){
+  expect(result).toMatchObject({status:'update_available',installed:'0.1.4',releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
+  for(const tag of ['v0.1.0-alpha.68','v0.1.1','v0.1.2','v0.1.3','v0.1.4']){
     expect((await checkUpdate('example/ops',async()=>Response.json({tag_name:tag}))).status).toBe('up_to_date');
   }
 });
@@ -190,6 +190,20 @@ test('新设置与旧版空仓库使用官方默认源，自定义源保留',()=
     expect(getSettings(db).repository).toBe('owner/custom-release');
     expect(saveSettings(db,custom.configRev,{repository:''}).settings.repository).toBe('ssincxv/magpie-quality-ops');
   }finally{db.close();}
+});
+
+test('GitHub API 限流后读取官方发布页跳转，不接受其他主机或仓库',async()=>{
+  const calls=[];
+  const check=location=>checkUpdate('example/ops',async(url,options)=>{
+    calls.push([url,options.method??'GET',options.redirect]);
+    return url.startsWith('https://api.')?new Response(null,{status:403,headers:{'x-ratelimit-remaining':'0'}}):new Response(null,{status:302,headers:{location}});
+  });
+  expect(await check('/example/ops/releases/tag/v0.2.0')).toMatchObject({status:'update_available',latest:'v0.2.0'});
+  expect(calls).toEqual([['https://api.github.com/repos/example/ops/releases/latest','GET','manual'],['https://github.com/example/ops/releases/latest','HEAD','manual']]);
+  for(const location of ['https://example.test/example/ops/releases/tag/v0.2.0','/other/ops/releases/tag/v0.2.0']){
+    await expect(check(location)).rejects.toThrow('release_rate_limited');
+  }
+  expect(await check('/example/ops/releases')).toMatchObject({status:'no_release'});
 });
 
 test('探针报告多次发送后重启仍禁用探针，糖果题可单独执行',()=>lab(async({db,host,clock,engine,drain})=>{

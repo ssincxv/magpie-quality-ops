@@ -4,6 +4,8 @@ import { holdsFor,queueAction,quotaHeldSince } from './actions.mjs';
 import { enqueue } from './queue.mjs';
 import { accountPlan } from '../db/groups.mjs';
 import { requiredWindows } from '../host/eligibility.mjs';
+import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
+import {readCycle} from '../db/quality-cycle.mjs';
 
 export async function reconcileDue(engine,time,windowKeys=null) {
   const {db,host,epoch}=engine;
@@ -17,7 +19,8 @@ export async function reconcileDue(engine,time,windowKeys=null) {
     }
   }
   const due=db.query(`SELECT a.*,r.rule_id,r.rule_rev FROM accounts a JOIN rules r USING(account_key) WHERE r.selected=1 AND a.present=1
-    AND (? IS NULL OR a.account_key IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key))
+    AND (? IS NULL OR a.account_key IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key)
+      OR EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=a.account_key AND c.blocker IS NOT NULL))
     AND (quota_check_at IS NULL OR quota_check_at<=? OR limit_check_at<=?) AND NOT EXISTS
     (SELECT 1 FROM jobs j WHERE j.account_key=a.account_key AND j.state='running') ORDER BY COALESCE(quota_check_at,0),a.account_key LIMIT 2`).all(recheckKeys?1:null,JSON.stringify([...(recheckKeys??[])]),time,time);
   for(const row of due) {
@@ -49,20 +52,35 @@ export async function reconcileDue(engine,time,windowKeys=null) {
       const nextQuota=Math.min(time+60000,...windows.filter(win=>win.state==='full' && win.resetAt>time).map(win=>win.resetAt));
       const holds=holdsFor(db,key);
       const plan=accountPlan(db,key,getSettings(db));
+      const cycle=readCycle(db,key);
       const resting=plan.restEnabled && actual.rest_until>time;
-      const nextLimit=holds.includes('limit') ? snapshot.until>time ? snapshot.until : snapshot.cooldown==='clear' && resting ? actual.rest_until : time+60000 : null;
+      const followUp=cycle?.phase==='retry' || cycle?.phase==='degraded';
+      const retryAt=followUp && !cycle.blocker ? rule.next_quality : null;
+      let nextLimit=null;
+      if(holds.includes('limit')){
+        if(snapshot.until>time)nextLimit=snapshot.until;
+        else if(snapshot.cooldown==='clear' && resting)nextLimit=actual.rest_until;
+        else nextLimit=retryAt>time ? retryAt : time+60000;
+      }
       const manual=changed && actual.manual==='manual_on' ? 'auto':actual.manual;
       db.query('UPDATE accounts SET quota_check_at=?,limit_check_at=?,manual=?,risk_rev=risk_rev+? WHERE account_key=?').run(nextQuota,nextLimit,manual,Number(changed),key);
       const lateLimit=row.limit_check_at==null || row.limit_check_at<=time;
-      if(!resting && (!windowKeys || (windowKeys.has(key) && !holds.includes('quality'))) && lateLimit && holds.includes('limit') &&
-        snapshot.cooldown==='clear' && available && snapshot.login==='ok' && snapshot.providerOn===true && (plan.probe||plan.candy) && plan.autoEnabled) {
+      const ready=snapshot.cooldown==='clear' && available && snapshot.login==='ok' && snapshot.providerOn===true;
+      const upstreamWait=!!cycle?.blocker;
+      const retryLimit=holds.includes('limit') && (followUp ? retryAt!==null && retryAt<=time :
+        lateLimit && (!windowKeys || windowKeys.has(key) && !holds.includes('quality')));
+      if(detectionAllowed(actual,plan,engine.now()) && !resting && (retryLimit || upstreamWait) &&
+        ready && (plan.probe||plan.candy) && plan.autoEnabled) {
         const pending=db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state IN ('queued','running')").get(key);
-        if(!pending) enqueue(db,{key,source:'scheduled',mode:'quality',dedupe:`limit:${key}:${time}`},time);
+        if(!pending){
+          enqueue(db,{key,source:'scheduled',mode:'quality',dedupe:`limit:${key}:${time}`},time);
+          return;
+        }
       }
       const pending=db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(key);
       if(pending) return;
       const wantsOff=holds.length && manual!=='manual_on' && actual.observed_on===1;
-      const wantsOn=!holds.length && manual==='auto' && actual.owner==='plugin' && actual.observed_on===0 && available && snapshot.cooldown==='clear' && snapshot.login==='ok' && snapshot.providerOn===true;
+      const wantsOn=!actual.import_pending && !holds.length && (inAccountHours(plan,engine.now()) || actual.schedule_override) && manual==='auto' && actual.owner==='plugin' && actual.observed_on===0 && available && snapshot.cooldown==='clear' && snapshot.login==='ok' && snapshot.providerOn===true;
       if(wantsOff||wantsOn)queueAction(db,{key,enabled:!!wantsOn,origin:'auto',ruleId:rule.rule_id,revision:actual.intent_rev,epoch},time);
     });
   }

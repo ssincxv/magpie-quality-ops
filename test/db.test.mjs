@@ -6,6 +6,15 @@ import { tmpdir } from 'node:os';
 import { openStore, withWrite } from '../src/db/open.mjs';
 import { migrate } from '../src/db/migrate.mjs';
 
+function removeScheduleColumns(db){
+  db.exec(`ALTER TABLE app_state DROP COLUMN catalog_seen;
+    ALTER TABLE accounts DROP COLUMN import_pending;
+    ALTER TABLE accounts DROP COLUMN import_ready_at;
+    ALTER TABLE accounts DROP COLUMN schedule_override;
+    ALTER TABLE accounts DROP COLUMN schedule_suspended;
+    ALTER TABLE route_actions DROP COLUMN schedule_action`);
+}
+
 test('事务失败时回滚，外键启用，已有数据库可重新打开', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'quality-ops-db-')), 'test.sqlite');
   const db = openStore(file);
@@ -64,13 +73,14 @@ test('迁移取不到写锁时保留旧结构和可读快照',()=>{
     finally {snapshot.close();}
     writer.exec('ROLLBACK');
     migrate(legacy,file);
-    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(8);
+    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(10);
   } finally {writer.close();legacy.close();}
 });
 
 test('v5 截图升级后保留原始字节和分组规则，旧图没有动画',()=>{
   const db=openStore(':memory:');
   try {
+    removeScheduleColumns(db);
     db.exec(`ALTER TABLE pictures DROP COLUMN preview_html; ALTER TABLE pictures DROP COLUMN animation; ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=5;
       INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('A','lab','codex','a','oauth','A');
       INSERT INTO pictures(picture_id,account_key,captured_at,source,model,effort,width,height,webp)
@@ -85,6 +95,7 @@ test('v5 截图升级后保留原始字节和分组规则，旧图没有动画',
 test('v6 分组升级保持原检测设置，默认启用且开关可持久保存',()=>{
   const db=openStore(':memory:');
   try{
+    removeScheduleColumns(db);
     db.exec(`ALTER TABLE pictures DROP COLUMN preview_html; ALTER TABLE monitor_groups DROP COLUMN enabled; PRAGMA user_version=6;
       INSERT INTO monitor_groups(id,name,probe,candy) VALUES('group','Plus',0,1)`);
     migrate(db,':memory:');
@@ -92,6 +103,42 @@ test('v6 分组升级保持原检测设置，默认启用且开关可持久保�
     db.exec("UPDATE monitor_groups SET enabled=0 WHERE id='group'");
     migrate(db,':memory:');
     expect(db.query('SELECT enabled FROM monitor_groups').get().enabled).toBe(0);
+  }finally{db.close();}
+});
+
+test('v8 已有账号升级时不被当成新导入账号',()=>{
+  const db=openStore(':memory:');
+  try{
+    removeScheduleColumns(db);
+    db.exec(`PRAGMA user_version=8;
+      INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('A','lab','codex','A','oauth','A');`);
+    migrate(db,':memory:');
+    expect(db.query('SELECT import_ready_at,schedule_suspended,schedule_override FROM accounts').get()).toEqual({import_ready_at:null,schedule_suspended:0,schedule_override:0});
+    expect(db.query('SELECT catalog_seen FROM app_state').get().catalog_seen).toBe(1);
+  }finally{db.close();}
+});
+
+test('修复已标记 v9 但缺少账号导入字段的数据库',()=>{
+  const db=openStore(':memory:');
+  try{
+    removeScheduleColumns(db);
+    db.exec('PRAGMA user_version=9');
+    migrate(db,':memory:');
+    expect(db.query('PRAGMA table_info(accounts)').all().map(row=>row.name)).toContain('import_ready_at');
+    expect(db.query('PRAGMA table_info(accounts)').all().map(row=>row.name)).toContain('import_pending');
+    expect(db.query('PRAGMA table_info(app_state)').all().map(row=>row.name)).toContain('catalog_seen');
+    expect(db.query('PRAGMA table_info(route_actions)').all().map(row=>row.name)).toContain('schedule_action');
+  }finally{db.close();}
+});
+
+test('v9 已导入账号升级后维持原调度，不补做入库审核',()=>{
+  const db=openStore(':memory:');
+  try{
+    db.exec(`ALTER TABLE accounts DROP COLUMN import_pending; PRAGMA user_version=9;
+      INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label,observed_on,import_ready_at)
+      VALUES('A','lab','codex','A','oauth','A',1,100);`);
+    migrate(db,':memory:');
+    expect(db.query('SELECT observed_on,import_ready_at,import_pending FROM accounts').get()).toEqual({observed_on:1,import_ready_at:100,import_pending:0});
   }finally{db.close();}
 });
 

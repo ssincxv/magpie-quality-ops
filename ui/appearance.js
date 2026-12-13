@@ -306,7 +306,7 @@ function setupRoundsWheel(input) {
   const track = create("div", "qo-round-track");
   track.setAttribute("aria-hidden", "true");
   wheel.prepend(track);
-  const min = Number(input.min);
+  const minimum = () => Number(input.min);
   const max = input.max ? Number(input.max) : Number.MAX_SAFE_INTEGER;
   input.max = String(max);
   const slots = Array.from({ length: 7 }, () => create("span", "qo-round-option"));
@@ -317,7 +317,7 @@ function setupRoundsWheel(input) {
   const gestures = bindSnapGestures(wheel, motion, {
     axis: "y",
     step: stride,
-    bounds: () => input.disabled ? [value, value] : [min, max],
+    bounds: () => input.disabled ? [value, value] : [minimum(), max],
     select,
   });
 
@@ -329,7 +329,7 @@ function setupRoundsWheel(input) {
       const round = first + index;
       const offset = round - position;
       const distance = Math.abs(offset);
-      slot.hidden = round < min || round > max;
+      slot.hidden = round < minimum() || round > max;
       slot.textContent = String(round);
       slot.style.setProperty("--qo-round-offset", offset);
       slot.style.setProperty("--qo-round-opacity", !moving && round === value ? 0 : Math.max(0, 1 - distance * .39));
@@ -361,14 +361,14 @@ function setupRoundsWheel(input) {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
     gestures.clearWheel();
-    select(clamp(value + (event.key === "ArrowUp" ? 1 : -1), min, max));
+    select(clamp(value + (event.key === "ArrowUp" ? 1 : -1), minimum(), max));
   });
   wheel.addEventListener("click", (event) => {
     if (input.disabled || event.target === input) return;
     const rect = wheel.getBoundingClientRect();
     const row = Math.round((event.clientY - rect.top - rect.height / 2) / stride());
     const next = Math.round(motion.position) + row;
-    if (next < min || next > max) return;
+    if (next < minimum() || next > max) return;
     gestures.clearWheel();
     input.focus({ preventScroll: true });
     select(next);

@@ -6,7 +6,9 @@ export const defaults = Object.freeze({
   enabled:true, ungroupedEnabled:true, dynamicWindow:false, idleMinutes:15, coldStartCount:2, recoveryMinutes:60, minimumRestMinutes:10,
   model:null, effort:null, customModels:[], probe:true, candy:true, qualityMinutes:30, detectionConcurrency:2,
   htmlAuto:true, htmlMinutes:360, htmlConcurrency:2, htmlPrompt:'创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试',
-  restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, trigger5xx:true,repository:defaultRepository,timeZone:'',
+  restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, ...{['trigger'+'5xx']:true},repository:defaultRepository,timeZone:'',
+  importCooldownMinutes:0, accountHoursEnabled:false, accountHoursStart:'09:00', accountHoursEnd:'23:00',
+  secondRestMinutes:180,thirdRestMinutes:720,lastRestMinutes:1440,unknownRetryMinutes:5,
 });
 
 function validTimeZone(value){
@@ -25,12 +27,13 @@ export function validateSettings(patch) {
     else if (field === 'customModels') valid = Array.isArray(value) && value.every(isModel) && new Set(value).size === value.length;
     else if (field === 'htmlPrompt') valid = typeof value === 'string' && !!value.trim() && value.length <= 3000;
     else if (field === 'timeZone') valid = validTimeZone(value);
+    else if (field === 'accountHoursStart' || field === 'accountHoursEnd') valid = typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     else if (field === 'repository') valid = typeof value === 'string' && (value==='' || /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/.test(value));
     else if (field === 'detectionConcurrency' || field === 'htmlConcurrency') valid = Number.isSafeInteger(value) && value >= 1 && value <= maxDetectionConcurrency;
     else if (typeof defaults[field] === 'boolean') valid = typeof value === 'boolean';
     else if (typeof defaults[field] === 'number') {
-      const minimum = field === 'newRule401' ? 0 : 1;
-      const maximum = field === 'newRule401' ? 100 : field==='coldStartCount' ? 10000 : ['restMinutes','idleMinutes','recoveryMinutes','minimumRestMinutes'].includes(field) ? 10080 : 2147483647;
+      const minimum = ['newRule401','importCooldownMinutes'].includes(field) ? 0 : 1;
+      const maximum = field === 'newRule401' ? 100 : field==='coldStartCount' ? 10000 : ['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes','unknownRetryMinutes','idleMinutes','recoveryMinutes','minimumRestMinutes','importCooldownMinutes'].includes(field) ? 10080 : 2147483647;
       valid = Number.isSafeInteger(value) && value >= minimum && value <= maximum;
     }
     if (!valid) throw Error(`invalid_setting:${field}`);

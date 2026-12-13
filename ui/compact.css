@@ -159,8 +159,6 @@
 #quality-ops-plugin .qo-fields { gap: 10px 14px; }
 #quality-ops-plugin .qo-field { gap: 6px; margin-block: 9px 5px; }
 #quality-ops-plugin .qo-field-hint { line-height: 1.6; overflow-wrap: anywhere; }
-#quality-ops-plugin .qo-summaries { gap: 12px; }
-#quality-ops-plugin .qo-summary-card { padding: 10px 12px; gap: 5px; }
 #quality-ops-plugin .qo-run-group { flex-wrap:nowrap;gap:4px; }
 #quality-ops-plugin .qo-run-label { min-inline-size: 0; }
 #quality-ops-plugin .qo-account-link { display:block;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere; }

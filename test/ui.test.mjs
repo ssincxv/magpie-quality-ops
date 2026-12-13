@@ -251,19 +251,47 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     const originalEnd=Number(await rest.getAttribute('data-rest-until'));
     const candyTime=await latest.getAttribute('datetime');
     expect(Date.parse(candyTime)).toBe(originalEnd-20*60000);
+    await page.clock.setFixedTime(originalEnd-30000);
+    await rest.getByText('自动检测剩余不足 1 分钟',{exact:true}).waitFor();
+    await account.locator('[data-manual-run=probe]').click();
+    await page.waitForFunction(previous=>Number(document.querySelector('[data-account="A"] [data-rest-until]')?.dataset.restUntil)>previous,originalEnd);
+    const extendedEnd=Number(await rest.getAttribute('data-rest-until'));
+    const probeTime=await latest.getAttribute('datetime');
+    expect(extendedEnd).toBe(Date.parse(probeTime)+20*60000);
+    expect(Number(await rest.getAttribute('data-rest-since'))).toBe(Date.parse(probeTime));
+    await page.clock.setFixedTime(new Date(probeTime));
+    await rest.getByText('自动检测剩余 20 分钟',{exact:true}).waitFor();
+    expect(await account.locator('.qo-cycle-stage').textContent()).toContain('连续降智 1 次');
     await page.locator('[data-page=settings]').click();
     const restMinutes=page.locator('#qo-rest-minutes');
     const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().method()==='PATCH');
     await restMinutes.fill('35');await restMinutes.blur();
     expect((await saved).ok()).toBe(true);
+    await page.waitForFunction(()=>document.querySelector('#qo-second-rest').min==='35');
+    const thirdRest=page.locator('#qo-third-rest'),lastRest=page.locator('#qo-last-rest');
+    await thirdRest.fill('4400');await thirdRest.blur();
+    await page.waitForFunction(()=>document.querySelector('#qo-last-rest').min==='4400');
+    expect(await lastRest.inputValue()).toBe('4400');
+    for(const invalid of ['4399','10081']){
+      await lastRest.fill(invalid);await lastRest.blur();
+      expect(await lastRest.inputValue()).toBe('4400');
+      expect(await page.locator('[data-feedback]').textContent()).not.toContain('连续第 4 次及以后');
+    }
     await page.locator('[data-page=accounts]').click();
     await rest.getByText('自动检测剩余 35 分钟',{exact:true}).waitFor();
-    expect(Number(await rest.getAttribute('data-rest-until'))).toBe(originalEnd+15*60000);
-    expect(await latest.getAttribute('datetime')).toBe(candyTime);
+    expect(Number(await rest.getAttribute('data-rest-until'))).toBe(extendedEnd+15*60000);
+    expect(await latest.getAttribute('datetime')).toBe(probeTime);
     await account.locator('[data-manual-run=html]').click();
-    await page.waitForFunction(previous=>Date.parse(document.querySelector('[data-account="A"] .qo-last-quality time')?.dateTime)>Date.parse(previous),candyTime);
-    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(candyTime));
+    await page.waitForFunction(previous=>Date.parse(document.querySelector('[data-account="A"] .qo-last-quality time')?.dateTime)>Date.parse(previous),probeTime);
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(probeTime));
     expect(Number(await htmlCountdown.getAttribute('data-next-html-at'))).toBeGreaterThan(htmlAt);
+    host.textReply={outcome:'completed',text:'21'};
+    expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题']);
+    await account.locator('.qo-cell-check input').check();
+    await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').click();
+    await account.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
+    expect(await rest.getAttribute('data-rest-until')).toBe('0');
+    expect(await account.locator('.qo-cycle-due').textContent()).toContain('下次检测');
   }finally{await browser?.close();await service.stop();}
 },45000);
 
@@ -416,6 +444,13 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.getByRole('textbox',{name:'新分组名称'}).fill('Free');
     await page.getByRole('button',{name:'创建',exact:true}).click();
     await accountsPanel.locator('[data-group-dialog]').waitFor({state:'hidden'});
+    await page.locator('[data-page=settings]').click();
+    const testImportCooldown=page.getByLabel('新导入账号冷却（分钟）');
+    const initialCooldownSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===10080);
+    await testImportCooldown.fill('10080');
+    await testImportCooldown.dispatchEvent('change');
+    await initialCooldownSaved;
+    await page.locator('[data-page=accounts]').click();
     const originalAccounts=host.rows;
     host.rows=[...originalAccounts,...Array.from({length:36},(_,index)=>{
       const key=`scroll-${index}`;
@@ -697,7 +732,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-master-label]').filter({hasText:'已开启'}).waitFor();
     await page.locator('[data-page=accounts]').click();
     await page.locator('[data-selected]').filter({hasText:/上次质量检测.*下次质量检测/}).waitFor();
-    await page.waitForFunction(()=>document.querySelector('[data-model-summary]').textContent.includes('gpt-test'));
+    expect(await page.locator('.qo-overview-footer').count()).toBe(0);
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();
     await page.locator('[data-account="A"] .qo-last-quality time').waitFor();
     expect(await page.locator('[data-account="A"] .qo-cell-quality small').count()).toBe(0);
@@ -794,8 +829,25 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await page.locator('#qo-settings').getByLabel('Magpie 网关密钥',{exact:true}).count()).toBe(0);
     expect(await page.locator('#qo-settings').getByText('密钥强度').count()).toBe(0);
     expect(await page.getByRole('button',{name:'保存设置',exact:true}).count()).toBe(0);
+    const qualityChange=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().method()==='PATCH' && response.ok());
     await page.locator('select[name=qualityPeriod]').selectOption('10');
-    await page.waitForFunction(()=>document.querySelector('[data-schedule-summary]').textContent.includes('10 分钟'));
+    expect((await (await qualityChange).json()).settings.qualityMinutes).toBe(10);
+    const importCooldown=page.getByLabel('新导入账号冷却（分钟）');
+    expect(await importCooldown.inputValue()).toBe('10080');
+    expect(await page.locator('[name=qualityPeriod],[name=importCooldownMinutes],[name=detectionConcurrency]').evaluateAll(fields=>fields.map(field=>field.name))).toEqual(['qualityPeriod','importCooldownMinutes','detectionConcurrency']);
+    expect(await page.getByText('从发现新账号开始计时。',{exact:false}).count()).toBe(0);
+    expect(await page.locator('[data-rest-field] input').evaluateAll(fields=>fields.map(field=>Number(field.value)))).toEqual([20,180,720,1440]);
+    expect(await page.locator('[name=unknownRetryMinutes]').inputValue()).toBe('5');
+    const cooldownChange=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===1);
+    await importCooldown.fill('1');
+    await importCooldown.dispatchEvent('change');
+    expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
+    expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
+    expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.4'}}),{times:1});
+    await page.getByRole('link',{name:'检查更新'}).click();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.4 已是最新。'}).waitFor();
+    expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);
     managedKeys.delete(gatewayKey);
@@ -804,7 +856,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
       if(!managedKeys.has(values.get('shared-gateway')))throw Error('gateway_http_401');
       return listAccounts();
     };
-    await page.locator('[data-page=settings]').click();await dialog.waitFor();
+    await dialog.waitFor();
     expect(await pairingField.inputValue()).toBe('');
     expect(values.get('shared-gateway')).toBe(gatewayKey);
     await pairingField.fill(sampleKey);await page.locator('[data-pair-submit]').click();
@@ -825,19 +877,25 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
     await thumbnail.scrollIntoViewIfNeeded();
     await thumbnail.locator('.qo-thumb-animation').waitFor();
-    const animationReply=page.waitForResponse(response=>new URL(response.url()).searchParams.get('animation')==='1');
+    const pictureId=await thumbnail.getAttribute('data-open-gallery');
+    let animationBytes;
+    await page.route(url=>url.pathname===`/api/pictures/${pictureId}` && url.searchParams.get('animation')==='1',async route=>{
+      const response=await route.fetch();
+      animationBytes=await response.body();
+      await route.fulfill({response,body:animationBytes});
+    },{times:1});
     await thumbnail.click();
     const deck=page.locator('[data-gallery]');
     await deck.waitFor();
     expect(await deck.locator('.qo-gallery-dot').count()).toBe(3);
     const animated=deck.locator('.qo-gallery-animation');
     await animated.waitFor();
-    const animationBytes=[...await (await animationReply).body()];
+    expect(animationBytes?.length).toBeGreaterThan(0);
     const frames=await page.evaluate(async bytes=>{
       const decoder=new ImageDecoder({data:new Uint8Array(bytes),type:'image/webp'});
       try{await decoder.tracks.ready;return decoder.tracks.selectedTrack.frameCount;}
       finally{decoder.close();}
-    },animationBytes);
+    },[...animationBytes]);
     expect(frames).toBeGreaterThan(1);
     await deck.getByRole('button',{name:'暂停动画'}).click();
     await animated.waitFor({state:'detached'});
@@ -892,12 +950,13 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();
     await page.waitForFunction(previous=>Number(document.querySelector('[data-account="A"] [data-rest-until]')?.dataset.restUntil)>previous,firstEnd);
     const secondEnd=Number(await rest.getAttribute('data-rest-until'));
-    expect(Date.parse(await latest.getAttribute('datetime'))).toBe(secondEnd-20*60000);
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBe(secondEnd-180*60000);
+    await page.locator('[data-account="A"] .qo-cycle-stage').filter({hasText:'连续降智 2 次 · 第 2 档'}).waitFor();
     await page.getByRole('checkbox',{name:'选择 ChatGPT A 用于批量检测'}).check();
     await accountsPanel.locator('.qo-section-head [data-run="quality"]').click();
     await page.waitForFunction(previous=>Number(document.querySelector('[data-account="A"] [data-rest-until]')?.dataset.restUntil)>previous,secondEnd);
     const restUntil=Number(await rest.getAttribute('data-rest-until'));
-    expect(Date.parse(await latest.getAttribute('datetime'))).toBe(restUntil-20*60000);
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBe(restUntil-720*60000);
     await page.locator('[data-account="A"] [data-open-account]').click();
     await detailRows.locator('.qo-log-name').getByText('探针+糖果题',{exact:true}).waitFor();
     await page.locator('[data-close-account]').click();
@@ -911,7 +970,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"] .qo-cell-rest .qo-mobile-label').waitFor();
     await page.clock.setFixedTime(new Date(restUntil-30000));
     await rest.getByText('自动检测剩余不足 1 分钟',{exact:true}).waitFor();
-    await rest.getByText('已静置 19 分钟',{exact:true}).waitFor();
+    await rest.getByText('已静置 11 小时 59 分钟',{exact:true}).waitFor();
     expect(await latest.evaluate(time=>{
       const label=time.parentElement,resting=label.previousElementSibling;
       const [remaining,elapsed]=resting.children;

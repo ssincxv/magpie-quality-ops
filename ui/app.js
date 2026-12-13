@@ -75,7 +75,7 @@ async function waitFor(path,pending,success) {
   throw Error('任务仍在后台处理，可在历史记录中查看结果。');
 }
 async function run(source,mode,accountKey,accountKeys,onProgress) {
-  await progress.poll().catch(()=>{});
+  if(source!=='manual')await progress.poll().catch(()=>{});
   const {requestId}=await api.write('runs','POST',{source,mode,accountKey,accountKeys});
   await progress.poll();
   let report;
@@ -86,9 +86,6 @@ async function run(source,mode,accountKey,accountKeys,onProgress) {
     await new Promise(resolve=>setTimeout(resolve,800));
   }
   await progress.poll();await refresh();await gallery.refresh();
-  notify([`本轮已记录 ${report.finished-report.stopped} 条，可在测试历史中查看。`,report.skip?`其中 ${report.skip} 条因保护条件跳过。`:'',
-    report.resting?`${report.resting} 个账号仍在静置，本轮已跳过，静置时间未重置。`:'',
-    report.stopped?`${report.stopped} 项已取消或中断。`:''].filter(Boolean).join(' '));
 }
 
 const notices=new Map();

@@ -22,8 +22,24 @@ function legacyCompatible(db,tables){
 
 export function migrate(db,path) {
   const version=db.query('PRAGMA user_version').get().user_version;
-  if(version===8)return;
-  if(![0,1,2,3,4,5,6,7].includes(version))throw Error('unknown_schema');
+  if(version===10)return;
+  if(version===9){
+    const accountColumns=columns(db,'accounts'),stateColumns=columns(db,'app_state'),actionColumns=columns(db,'route_actions');
+    if(path!==':memory:')db.query('VACUUM INTO ?').run(`${path}.pre-v10-${crypto.randomUUID()}.sqlite`);
+    db.transaction(()=>{
+      if(!accountColumns.some(column=>column.startsWith('import_ready_at:'))){
+        db.exec('ALTER TABLE accounts ADD COLUMN import_ready_at INTEGER');
+        if(accountColumns.some(column=>column.startsWith('imported_at:')))db.exec('UPDATE accounts SET import_ready_at=imported_at WHERE import_ready_at IS NULL');
+      }
+      if(!accountColumns.some(column=>column.startsWith('schedule_suspended:')))db.exec('ALTER TABLE accounts ADD COLUMN schedule_suspended INTEGER NOT NULL DEFAULT 0 CHECK(schedule_suspended IN (0,1))');
+      if(!accountColumns.some(column=>column.startsWith('schedule_override:')))db.exec('ALTER TABLE accounts ADD COLUMN schedule_override INTEGER NOT NULL DEFAULT 0 CHECK(schedule_override IN (0,1))');
+      if(!stateColumns.some(column=>column.startsWith('catalog_seen:')))db.exec('ALTER TABLE app_state ADD COLUMN catalog_seen INTEGER NOT NULL DEFAULT 1 CHECK(catalog_seen IN (0,1))');
+      if(!actionColumns.some(column=>column.startsWith('schedule_action:')))db.exec('ALTER TABLE route_actions ADD COLUMN schedule_action INTEGER NOT NULL DEFAULT 0 CHECK(schedule_action IN (0,1))');
+      addImportGate(db);
+    }).immediate();
+    return;
+  }
+  if(![0,1,2,3,4,5,6,7,8].includes(version))throw Error('unknown_schema');
   const tables=tableNames(db);
   if(!tables.length)db.exec(baseline);
   else {
@@ -48,7 +64,19 @@ export function migrate(db,path) {
     }
     if(version<6)db.exec('ALTER TABLE pictures ADD COLUMN animation BLOB CHECK (length(animation) BETWEEN 12 AND 3145728)');
     if(version<7)db.exec('ALTER TABLE monitor_groups ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))');
-    db.exec('ALTER TABLE pictures ADD COLUMN preview_html TEXT CHECK (length(CAST(preview_html AS BLOB)) BETWEEN 1 AND 524288); PRAGMA user_version=8');
+    if(version<8)db.exec('ALTER TABLE pictures ADD COLUMN preview_html TEXT CHECK (length(CAST(preview_html AS BLOB)) BETWEEN 1 AND 524288)');
+    db.exec(`ALTER TABLE app_state ADD COLUMN catalog_seen INTEGER NOT NULL DEFAULT 0 CHECK(catalog_seen IN (0,1));
+      UPDATE app_state SET catalog_seen=1 WHERE EXISTS(SELECT 1 FROM accounts);
+      ALTER TABLE accounts ADD COLUMN import_ready_at INTEGER;
+      ALTER TABLE accounts ADD COLUMN schedule_suspended INTEGER NOT NULL DEFAULT 0 CHECK(schedule_suspended IN (0,1));
+      ALTER TABLE accounts ADD COLUMN schedule_override INTEGER NOT NULL DEFAULT 0 CHECK(schedule_override IN (0,1));
+      ALTER TABLE route_actions ADD COLUMN schedule_action INTEGER NOT NULL DEFAULT 0 CHECK(schedule_action IN (0,1))`);
+    addImportGate(db);
     if(db.query('PRAGMA foreign_key_check').all().length)throw Error('migration_integrity');
   }).immediate();
+}
+
+function addImportGate(db){
+  db.exec(`ALTER TABLE accounts ADD COLUMN import_pending INTEGER NOT NULL DEFAULT 0 CHECK(import_pending IN (0,1));
+    PRAGMA user_version=10`);
 }

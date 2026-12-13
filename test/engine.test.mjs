@@ -176,17 +176,19 @@ test('HTML 请求超时与截图失败分别记入历史',async()=>{
   } finally {await engine.stop();db.close();}
 });
 
-test('A 答错被停用，在禁用中手动答对恢复；未选择的 B 可以单独检测', async()=>{
+test('组合要求下 A 单项通过仍停用，完整复测恢复；未选择的 B 可以单独检测', async()=>{
   const {db,host,run}=await fixture();
   try {
     host.textReply={outcome:'completed',text:'18'};
     await run();
     expect(getAccount(db,'A')).toMatchObject({quality:'degraded',owner:'plugin',observed_on:0});
     host.textReply={outcome:'completed',text:'21'};
-    await run(); await run('probe','B');
+    await run();
+    expect(getAccount(db,'A')).toMatchObject({quality:'degraded',observed_on:0});
+    await run('quality');await run('probe','B');
     expect(host.writes).toEqual([['A',false],['A',true]]);
-    expect(host.calls).toEqual([['A','candy'],['A','candy'],['B','probe']]);
-    expect(listHistory(db).total).toBe(3);
+    expect(host.calls).toEqual([['A','candy'],['A','candy'],['A','probe'],['A','candy'],['B','probe']]);
+    expect(listHistory(db).total).toBe(4);
     expect(db.query("SELECT count(*) AS n FROM rules WHERE account_key='B'").get().n).toBe(0);
   } finally {db.close();}
 });
@@ -232,7 +234,7 @@ test('手动禁用不会因额度恢复就开启，但有效满血复测会开�
     await run();
     expect(host.calls).toHaveLength(0);
     expect(host.writes).toEqual([['A',false]]);
-    host.status.quota.week={state:'ok'}; await run();
+    host.status.quota.week={state:'ok'}; await run('quality');
     expect(host.writes).toEqual([['A',false],['A',true]]);
     expect(getAccount(db,'A').manual).toBe('auto');
   } finally {db.close();}
@@ -319,7 +321,7 @@ test('定时检测不反复排队或记录静置，手动组检仍执行且保�
     const stale=enqueue(db,{key:'A',source:'scheduled',mode:'quality',dedupe:'scheduled:old'},clock.now());
     engine.submit({source:'batch',mode:'quality',accountKeys:['A'],requestId:'group-now'});
     await drain();
-    expect(db.query('SELECT state FROM jobs WHERE job_id=?').get(stale).state).toBe('cancelled');
+    expect(db.query('SELECT state FROM jobs WHERE job_id=?').get(stale).state).toBe('done');
     expect(host.calls).toEqual([['A','probe']]);
     expect(listHistory(db,{source:'batch'}).items[0].category).toBe('pass');
     expect(getRule(db,'A').next_quality).toBe(clock.now()+5*60000);

@@ -15,7 +15,11 @@ function readPageAccess(path){
 
 async function openQualityOps() {
   const retry = document.querySelector('button');
+  const manual = document.querySelector('[data-manual]');
+  const status = document.querySelector('[role=status]');
   retry.hidden = true;
+  manual.hidden = true;
+  status.textContent = '正在连接插件服务…';
   try {
     const theme = await window.magpie.ready;
     const options = await window.magpie.options.get();
@@ -30,18 +34,27 @@ async function openQualityOps() {
     const folder=new URL('./',entry);
     const proxied=['http:','https:'].includes(folder.protocol) && target.href.startsWith(new URL('_magpie/service/',folder).href);
     if(/^\/_magpie\/plugin\/[0-9a-f]{32}\/$/.test(folder.pathname) && (!window.magpie.service || proxied)){
-      for(const delay of [0,350,800,1600,3000]){
-        if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      const started=Date.now();
+      for(const offset of [0,350,1150,2750,5750,8750,12250]){
+        const delay=started+offset-Date.now();
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
         const asset=new URL('.quality-ops/quality-page-access.js',folder);
         asset.search=entry.search;
         asset.searchParams.set('load',String(Date.now()));
         const access=await readPageAccess(`./.quality-ops/quality-page-access.js${asset.search}`);
         if(access){target.hash=`access=${access}`;break;}
       }
+      if(!target.hash && !window.magpie.service){
+        status.textContent=`未收到本机插件的启动凭证。请确认插件已启用、端口 ${port} 未被占用，再重新连接。安装目录只读时可手动连接。`;
+        manual.href=target.href;
+        manual.hidden=false;
+        retry.hidden=false;
+        return;
+      }
     }
     location.replace(target.href);
   } catch {
-    document.querySelector('[role=status]').textContent = '无法连接质量运维，请检查插件是否已启用。';
+    status.textContent = '无法连接质量运维，请检查插件是否已启用。';
     retry.hidden = false;
   }
 }

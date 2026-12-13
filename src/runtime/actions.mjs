@@ -1,14 +1,15 @@
-import { appState, getAccount } from '../db/catalog.mjs';
+import { appState, getAccount,getSettings } from '../db/catalog.mjs';
 import { withWrite } from '../db/open.mjs';
 import { once } from './queue.mjs';
 import { requiredWindows } from '../host/eligibility.mjs';
+import { inAccountHours } from '../domain/account-schedule.mjs';
 
 export const holdsFor = (db,key) => db.query('SELECT reason FROM holds WHERE account_key=? ORDER BY reason').all(key).map(row=>row.reason);
 export const quotaHeldSince = (db,key) => db.query("SELECT since_at FROM holds WHERE account_key=? AND reason='quota'").get(key)?.since_at ?? null;
-export function queueAction(db,{key,jobId=null,ruleId=null,origin,enabled,revision,epoch,requestId=null},now) {
+export function queueAction(db,{key,jobId=null,ruleId=null,origin,enabled,revision,epoch,requestId=null,schedule=false},now) {
   const actionId=crypto.randomUUID();
-  db.query(`INSERT INTO route_actions(action_id,account_key,job_id,rule_id,origin,desired_on,intent_rev,worker_epoch,request_id,status,created_at)
-    VALUES(?,?,?,?,?,?,?,?,?,'queued',?)`).run(actionId,key,jobId,ruleId,origin,Number(enabled),revision,epoch,requestId,now);
+  db.query(`INSERT INTO route_actions(action_id,account_key,job_id,rule_id,origin,desired_on,intent_rev,worker_epoch,request_id,status,created_at,schedule_action)
+    VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?)`).run(actionId,key,jobId,ruleId,origin,Number(enabled),revision,epoch,requestId,now,Number(schedule));
   return actionId;
 }
 
@@ -18,6 +19,7 @@ export function userAction(db,key,enabled,revision,requestId,now) {
     const row=getAccount(db,key);
     if(!row?.present) throw Error('account_unavailable');
     if(row.intent_rev!==revision) throw Error('revision_conflict');
+    if(enabled && row.import_pending)throw Error('import_quality_pending');
     db.query('UPDATE accounts SET intent_rev=intent_rev+1 WHERE account_key=?').run(key);
     db.query("UPDATE route_actions SET status='cancelled' WHERE account_key=? AND status IN ('queued','prepared','uncertain')").run(key);
     const actionId=queueAction(db,{key,enabled,origin:'user',revision:revision+1,epoch:appState(db).worker_epoch,requestId},now);
@@ -37,14 +39,19 @@ function passedDirectQuality(db,action){
     AND (SELECT count(*) FROM attempts WHERE job_id=j.job_id AND result='pass')=json_array_length(j.options_json,'$.items')`).get(action.job_id,action.account_key);
 }
 
-export async function dispatchAction(db,host,action,epoch,signal) {
+export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
   const key=action.account_key;
-  const current=() => {
+  const current=(checkHours=true) => {
     const state=appState(db);
     const account=getAccount(db,key);
     if(signal?.aborted || state.worker_epoch!==epoch || !account?.present || account.intent_rev!==action.intent_rev)return false;
     if(action.origin==='user')return true;
+    if(account.import_pending)return !action.desired_on;
+    const open=inAccountHours(getSettings(db),now());
+    if(action.schedule_action)return !checkHours || (action.desired_on ? open && !!account.schedule_suspended && account.manual!=='manual_off' && !holdsFor(db,key).length
+      : !open && !account.schedule_override && !!db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key));
     if(state.paused)return false;
+    if(action.desired_on && !open && !account.schedule_override)return false;
     const policy=action.job_id ? db.query('SELECT policy_rev,rule_rev,source FROM jobs WHERE job_id=?').get(action.job_id):null;
     if(policy && policy.policy_rev!==state.policy_rev)return false;
     if(action.rule_id){
@@ -88,7 +95,7 @@ export async function dispatchAction(db,host,action,epoch,signal) {
       readback=Number((await host.setRouting(key,!!action.desired_on,current)).observedOn);
     }
     withWrite(db,()=>{
-      if(!current()){settle(db,action,'conflict',readback,'intent_changed');return;}
+      if(!current(!action.schedule_action)){settle(db,action,'conflict',readback,'intent_changed');return;}
       if(readback!==action.desired_on){
         db.query("UPDATE accounts SET observed_on=?,owner='uncertain' WHERE account_key=?").run(readback,key);
         settle(db,action,'conflict',readback,'readback_mismatch');return;
@@ -104,7 +111,10 @@ export async function dispatchAction(db,host,action,epoch,signal) {
         owner=readback ? 'none':'plugin';
         if(readback && passed)manual='auto';
       }
-      db.query('UPDATE accounts SET observed_on=?,manual=?,owner=?,override_risk_rev=? WHERE account_key=?').run(readback,manual,owner,manual==='manual_on' ? account.risk_rev:null,key);
+      const suspended=action.origin==='user' || readback ? 0:action.schedule_action && (wasSent || account.schedule_suspended) ? 1:account.schedule_suspended;
+      const override=action.origin==='user' ? Number(!!readback && !inAccountHours(getSettings(db),now())) : account.schedule_override;
+      db.query('UPDATE accounts SET observed_on=?,manual=?,owner=?,override_risk_rev=?,schedule_suspended=?,schedule_override=? WHERE account_key=?')
+        .run(readback,manual,owner,manual==='manual_on' ? account.risk_rev:null,suspended,override,key);
       settle(db,action,'confirmed',readback);
     });
   } catch(error) {
@@ -115,4 +125,15 @@ export async function dispatchAction(db,host,action,epoch,signal) {
       if(wasSent && !refused) db.query("UPDATE accounts SET owner='uncertain' WHERE account_key=?").run(key);
     });
   }
+}
+
+export function queueImportStops(db,epoch,now){
+  withWrite(db,()=>{
+    const pending=db.query(`SELECT a.account_key,a.intent_rev FROM accounts a
+      WHERE a.present=1 AND a.import_pending=1 AND a.observed_on=1
+      AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key AND (
+        x.status IN ('queued','prepared','sent','uncertain') OR (x.desired_on=0 AND x.intent_rev=a.intent_rev
+        AND x.status IN ('refused','conflict') AND x.created_at>?)))`).all(now-60000);
+    for(const account of pending)queueAction(db,{key:account.account_key,origin:'auto',enabled:false,revision:account.intent_rev,epoch},now);
+  });
 }

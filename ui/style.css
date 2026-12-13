@@ -243,12 +243,6 @@
     }
     #quality-ops-plugin .qo-run-option:active:not(:disabled) .qo-run-icon { transform: scale(.91); }
   }
-  #quality-ops-plugin .qo-overview-footer { padding-top: 13px; }
-  #quality-ops-plugin .qo-summaries { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  #quality-ops-plugin .qo-summary-card { display: grid; align-content: start; gap: 4px; min-width: 0; padding: 9px 11px; border: 1px solid var(--qo-line); border-radius: 11px; background: var(--qo-card); }
-  #quality-ops-plugin .qo-summary-model { background: var(--qo-soft); border-color: transparent; }
-  #quality-ops-plugin .qo-summaries dt { color: var(--qo-muted); font-size: 11px; line-height: 1.3; }
-  #quality-ops-plugin .qo-summaries dd { margin: 0; color: var(--qo-ink); font-size: 12px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   #quality-ops-plugin .qo-back { margin-bottom: 10px; }
   #quality-ops-plugin .qo-detail-table thead th:nth-child(1) { width: 36px; }
   #quality-ops-plugin .qo-detail-table thead th:nth-child(2) { width: 88px; }
@@ -689,7 +683,6 @@
   }
   @container quality-ops (max-width: 545px) {
     #quality-ops-plugin .qo-settings-grid { grid-template-columns: minmax(0, 1fr); }
-    #quality-ops-plugin .qo-summaries { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (pointer: coarse) {
     #quality-ops-plugin :is(.qo-nav button, .qo-button, .qo-filter, .qo-option, .qo-check, .qo-text-button, .qo-thumb, .qo-run-option, .qo-account-link, .qo-route-toggle) { min-height: 44px; }
@@ -878,6 +871,8 @@
 #quality-ops-plugin .qo-rest-elapsed {font-size:inherit}
 #quality-ops-plugin .qo-last-quality {display:block;margin-top:4px;color:var(--qo-muted);font-size:11px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #quality-ops-plugin .qo-cell-rest .qo-last-quality {margin-top:2px;line-height:16px;white-space:nowrap}
+#quality-ops-plugin .qo-cycle-stage, #quality-ops-plugin .qo-cycle-due {display:block;margin-top:2px;font-size:11px;line-height:16px;color:var(--qo-muted);font-variant-numeric:tabular-nums}
+#quality-ops-plugin .qo-cycle-due {white-space:nowrap}
 #quality-ops-plugin .qo-reset-info {font-size:11px;font-variant-numeric:tabular-nums;color:var(--qo-muted);white-space:nowrap}
 #quality-ops-plugin .qo-use-reset {display:inline-flex;align-items:center;gap:5px;min-height:27px;padding:3px 7px;white-space:nowrap;font-size:11px;color:light-dark(#494099,#cbc3ff);border-color:color-mix(in srgb,currentColor 28%,transparent);background:color-mix(in srgb,currentColor 7%,var(--qo-card))}
 #quality-ops-plugin .qo-use-reset:disabled {opacity:.45}
@@ -1014,8 +1009,6 @@
 #quality-ops-plugin .qo-fields { gap: 10px 14px; }
 #quality-ops-plugin .qo-field { gap: 6px; margin-block: 9px 5px; }
 #quality-ops-plugin .qo-field-hint { line-height: 1.6; overflow-wrap: anywhere; }
-#quality-ops-plugin .qo-summaries { gap: 12px; }
-#quality-ops-plugin .qo-summary-card { padding: 10px 12px; gap: 5px; }
 #quality-ops-plugin .qo-run-group { gap: 4px; }
 #quality-ops-plugin .qo-run-label { min-inline-size: 0; }
 #quality-ops-plugin .qo-account-link { display:block;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere; }

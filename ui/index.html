@@ -63,14 +63,6 @@
       </table>
     </div>
 
-    <div class="qo-overview-footer">
-      <dl class="qo-summaries">
-        <div class="qo-summary-card qo-summary-model"><dt>测试模型</dt><dd data-model-summary></dd></div>
-        <div class="qo-summary-card"><dt>质量检测</dt><dd data-method-summary></dd></div>
-        <div class="qo-summary-card"><dt>检测周期</dt><dd data-schedule-summary></dd></div>
-        <div class="qo-summary-card"><dt>降智后复测静置</dt><dd data-rest-summary></dd></div>
-      </dl>
-    </div>
     </div>
 
     <section id="qo-account-detail" data-account-detail aria-labelledby="qo-account-detail-title" hidden>
@@ -185,10 +177,12 @@
     <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-coldStartCount" name="coldStartCount" class="qo-round-input" min="1" max="10000" value="2" required inputmode="numeric"></div></div>
   <div class="qo-setting-line qo-number-row"><label for="qo-idleMinutes"><b>闲置冷却时间（分钟）</b></label>
     <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-idleMinutes" name="idleMinutes" class="qo-round-input" min="1" max="10080" value="15" required inputmode="numeric"></div></div>
-  <div class="qo-setting-line qo-number-row"><label for="qo-recoveryMinutes"><b>低频检测频率（分钟）</b></label>
+  <p class="qo-field-hint">以下两项只用于尚无质量排期的旧隔离记录。已有排期的账号即使缺号也不提前复测。</p>
+  <div class="qo-setting-line qo-number-row"><label for="qo-recoveryMinutes"><b>动态复测频率（分钟）</b></label>
     <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-recoveryMinutes" name="recoveryMinutes" class="qo-round-input" min="1" max="10080" value="60" required inputmode="numeric"></div></div>
-  <div class="qo-setting-line qo-number-row"><label for="qo-minimumRestMinutes"><b>最低静置时长（分钟）</b></label>
-    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-minimumRestMinutes" name="minimumRestMinutes" class="qo-round-input" min="1" max="10080" value="10" required inputmode="numeric"></div></div></div>
+  <div class="qo-setting-line qo-number-row"><label for="qo-minimumRestMinutes"><b>动态最低静置（分钟）</b></label>
+    <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-minimumRestMinutes" name="minimumRestMinutes" class="qo-round-input" min="1" max="10080" value="10" required inputmode="numeric"></div></div>
+  </div>
         <div data-group-rows></div><template data-group-row-template><div class="qo-group-plan"><div class="qo-fields qo-model-fields"><div class="qo-field qo-scope"><span>分组</span><label class="qo-group-auto" title="只控制本组的自动检测和动态检测，不影响手动检测"><input class="qo-toggle" role="switch" type="checkbox" name="groupEnabled" aria-label="自动检测" checked><strong data-group-name-label></strong></label></div>
           <div class="qo-field">
             <label for="qo-model-editor">测试模型</label>
@@ -207,20 +201,39 @@
           <label class="qo-option cursor-interaction"><input type="checkbox" name="probe" checked><b>Codex 门票探针</b></label>
           <label class="qo-option cursor-interaction"><input type="checkbox" name="candy" checked><b>糖果测试</b></label>
         </fieldset></div></template>
+        <h3>质量检测与冷却规则</h3>
         <div class="qo-fields">
-          <label class="qo-field"><span>自动检测频率</span><select name="qualityPeriod" class="qo-input qo-picker cursor-interaction" data-period="quality"></select></label>
+          <label class="qo-field"><span>满血自动检测频率</span><select name="qualityPeriod" class="qo-input qo-picker cursor-interaction" data-period="quality"></select></label>
           <label class="qo-field" data-custom="quality" hidden><span>自定义间隔（分钟）</span><input type="number" name="qualityCustom" class="qo-input" min="1" value="30" required disabled></label>
+        </div>
+        <div class="qo-setting-line qo-number-row">
+          <div><label for="qo-import-cooldown"><b>新导入账号冷却（分钟）</b></label></div>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-import-cooldown" name="importCooldownMinutes" class="qo-round-input" min="0" max="10080" value="0" required inputmode="numeric"></div>
         </div>
         <div class="qo-setting-line qo-number-row"><label for="qo-detectionConcurrency"><b>并发</b></label>
     <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-detectionConcurrency" name="detectionConcurrency" class="qo-round-input" min="1" max="32" value="2" required inputmode="numeric"></div></div>
-<label class="qo-setting-line cursor-interaction"><b>降智后复测静置</b><input type="checkbox" name="restEnabled" class="qo-toggle" checked></label>
-        <div class="qo-setting-line qo-number-row" data-rest-field>
-          <label for="qo-rest-minutes"><b>静置时长（分钟）</b></label>
+        <div class="qo-setting-line qo-number-row"><label for="qo-unknown-retry"><b>无法判断后重试（分钟）</b></label>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-unknown-retry" name="unknownRetryMinutes" class="qo-round-input" min="1" max="10080" value="5" required inputmode="numeric"></div>
+        </div>
+        <label class="qo-setting-line cursor-interaction"><b>降智阶梯冷却</b><input type="checkbox" name="restEnabled" role="switch" class="qo-toggle" checked></label>
+        <div data-rest-field>
+        <div class="qo-setting-line qo-number-row">
+          <label for="qo-rest-minutes"><b>第一次降智（分钟）</b></label>
           <div class="qo-round-wheel" data-round-wheel>
             <input type="number" id="qo-rest-minutes" name="restMinutes" class="qo-round-input" min="1" max="10080" value="20" required inputmode="numeric">
           </div>
         </div>
-        
+          <div class="qo-setting-line qo-number-row"><label for="qo-second-rest"><b>连续第 2 次（分钟）</b></label>
+            <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-second-rest" name="secondRestMinutes" class="qo-round-input" min="1" max="10080" value="180" required inputmode="numeric"></div>
+          </div>
+          <div class="qo-setting-line qo-number-row"><label for="qo-third-rest"><b>连续第 3 次（分钟）</b></label>
+            <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-third-rest" name="thirdRestMinutes" class="qo-round-input" min="1" max="10080" value="720" required inputmode="numeric"></div>
+          </div>
+          <div class="qo-setting-line qo-number-row"><label for="qo-last-rest"><b>连续第 4 次及以后（分钟）</b></label>
+            <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-last-rest" name="lastRestMinutes" class="qo-round-input" min="1" max="10080" value="1440" required inputmode="numeric"></div>
+          </div>
+          <p class="qo-field-hint">后一档不短于前一档。完整复测通过后恢复满血周期。</p>
+        </div>
       </section>
 
       <div class="qo-settings-stack"><section class="qo-settings-panel" aria-labelledby="qo-html-title">
@@ -255,6 +268,14 @@
 
       <section class="qo-settings-panel" aria-labelledby="qo-routing-title">
         <h3 id="qo-routing-title">调度保护</h3>
+        <label class="qo-setting-line"><b>账号启用时段</b><input type="checkbox" role="switch" name="accountHoursEnabled" class="qo-toggle"></label>
+        <div data-account-hours hidden>
+          <div class="qo-fields">
+            <label class="qo-field"><span>启用时间</span><input type="time" name="accountHoursStart" class="qo-input" value="09:00" required></label>
+            <label class="qo-field"><span>停用时间</span><input type="time" name="accountHoursEnd" class="qo-input" value="23:00" required></label>
+          </div>
+          <p class="qo-field-hint">跟随显示时区。启用时间晚于停用时间时跨午夜；两者相同表示全天。时段外关闭纳入监测的账号并暂停检测。手动启用可临时例外。</p>
+        </div>
         <label class="qo-setting-line cursor-interaction"><b>额度用尽时自动禁用测试</b><input type="checkbox" name="quotaProtection" class="qo-toggle" checked></label>
         <div class="qo-setting-line qo-number-row">
           <div>
@@ -286,7 +307,7 @@
         <div class="qo-about-row">
           <div class="qo-about-heading">
             <h3 id="qo-about-title">关于质量运维</h3>
-            <span class="qo-muted qo-version">v0.1.2</span>
+            <span class="qo-muted qo-version">v0.1.4</span>
           </div>
           <div class="qo-actions qo-about-actions">
             <a class="qo-button cursor-interaction" aria-disabled="true" aria-label="检查更新" title="本地开发包暂无发布源" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span><span class="qo-update-label">检查更新</span></a>
@@ -295,6 +316,7 @@
             </a>
           </div>
         </div>
+        <p class="qo-field-hint" data-update-status role="status" hidden></p>
       </section></div>
     </form>
   </section>

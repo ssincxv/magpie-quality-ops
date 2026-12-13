@@ -26,6 +26,16 @@ export function openStore(path) {
       INSERT OR IGNORE INTO recovery_checks(account_key,failed_at)
       SELECT account_key,since_at FROM holds WHERE reason='baseline';`);
     db.exec('CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request_id)');
+    db.exec(`CREATE TABLE IF NOT EXISTS quality_cycles(
+      account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
+      failures INTEGER NOT NULL CHECK(failures>=0), phase TEXT NOT NULL CHECK(phase IN ('healthy','degraded','retry','pending')),
+      finished_at INTEGER NOT NULL,blocker TEXT CHECK(blocker IN ('login','quota','limit')),rest_started_at INTEGER
+    ) STRICT`);
+    if(!db.query('PRAGMA table_info(quality_cycles)').all().some(column=>column.name==='rest_started_at')){
+      db.exec('ALTER TABLE quality_cycles ADD COLUMN rest_started_at INTEGER');
+    }
+    db.exec(`INSERT OR IGNORE INTO quality_cycles(account_key,failures,phase,finished_at)
+      SELECT c.account_key,1,'degraded',c.failed_at FROM recovery_checks c JOIN holds h USING(account_key) WHERE h.reason='quality'`);
     db.exec("DROP INDEX IF EXISTS quality_jobs_completed; CREATE INDEX IF NOT EXISTS jobs_completed ON jobs(account_key,finished_at DESC) WHERE state='done'");
     db.exec("CREATE INDEX IF NOT EXISTS recovery_jobs_pending ON jobs(dedupe_key) WHERE state IN ('queued','running') AND dedupe_key GLOB 'recovery:*'");
     db.exec('CREATE TABLE IF NOT EXISTS retired_provider_rules(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key)) STRICT');

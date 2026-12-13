@@ -1,4 +1,6 @@
 import {validateSettings} from '../domain/settings.mjs';
+import {restoreImportDue} from './catalog.mjs';
+import {recalculateCycles} from './quality-cycle.mjs';
 
 export function listGroups(db) {
   return db.query('SELECT id,name,model,effort,probe,candy,enabled FROM monitor_groups ORDER BY rowid').all()
@@ -69,6 +71,7 @@ export function changeGroup(db,command,settings,now) {
       db.query('DELETE FROM resting_events WHERE account_key=?').run(key);
     }
   }
+  if(affected.length || autoChanged.length){restoreImportDue(db);recalculateCycles(db,settings,now);}
   db.exec('UPDATE app_state SET config_rev=config_rev+1');
   return {groups:listGroups(db)};
 

@@ -1,0 +1,194 @@
+import {test,expect} from 'bun:test';
+import {openStore} from '../src/db/open.mjs';
+import {appState,getAccount,getRule,getSettings,saveSettings,selectAccounts} from '../src/db/catalog.mjs';
+import {Engine} from '../src/runtime/engine.mjs';
+import {reconcileDue} from '../src/runtime/reconcile.mjs';
+import {recoveryCandidate} from '../src/runtime/quality-recovery.mjs';
+import {FakeClock,FakeHost} from './support/fakes.mjs';
+
+const minute=60000;
+
+async function fixture(run,patch={}){
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  const start=()=>new Engine(db,host,{now:clock.now,render:async()=>null});
+  let engine=start();
+  const save=values=>saveSettings(db,appState(db).config_rev,values,clock.now());
+  const tick=async()=>{
+    await engine.tick();
+    while(engine.running.size)await Promise.all(engine.running);
+    await engine.tick();
+  };
+  const check=async(mode='quality')=>{
+    engine.submit({source:'manual',mode,accountKey:'A',requestId:crypto.randomUUID()});
+    await tick();
+  };
+  const cycle=()=>db.query("SELECT * FROM quality_cycles WHERE account_key='A'").get();
+  const due=()=>getRule(db,'A').next_quality;
+  const account=()=>getAccount(db,'A');
+  const restart=async()=>{await engine.stop();engine=start();await engine.reload();};
+  try{
+    const rows=await engine.reload();
+    save({model:'gpt-test',effort:'medium',probe:true,candy:true,htmlAuto:false,qualityMinutes:10,
+      restMinutes:15,secondRestMinutes:30,thirdRestMinutes:60,lastRestMinutes:90,unknownRetryMinutes:5,...patch});
+    selectAccounts(db,appState(db).config_rev,['A'],rows,clock.now());
+    await run({host,clock,check,tick,cycle,due,account,restart,db,save,engine});
+  }finally{await engine.stop();db.close();}
+}
+
+for(const dynamicWindow of [false,true])test(`满血账号手动单项通过后，从完成时重算巡检：动态 ${dynamicWindow}`,()=>fixture(async({host,clock,check,tick,cycle,due,account,engine})=>{
+  clock.advance(10*minute);await tick();
+  const oldDue=due();
+  expect(oldDue).toBe(clock.now()+10*minute);
+  clock.advance(4*minute);
+  const probe=host.probeOnce.bind(host);
+  host.probeOnce=async(...args)=>{clock.advance(minute);return probe(...args);};
+  await check('probe');
+  host.probeOnce=probe;
+  const finished=clock.now(),next=finished+10*minute;
+  expect(cycle()).toMatchObject({phase:'healthy',failures:0,finished_at:finished});
+  expect(account().quality).toBe('healthy');expect(due()).toBe(next);
+  if(dynamicWindow)expect(engine.window.slots.get('A').retryAt).toBe(next);
+  clock.advance(oldDue-clock.now());await tick();expect(host.calls).toHaveLength(3);
+  clock.advance(next-clock.now());await tick();expect(host.calls).toHaveLength(5);
+},{dynamicWindow}));
+
+for(const dynamicWindow of [false,true])test(`短时恢复只接受完整通过，取消旧排期：动态 ${dynamicWindow}`,()=>fixture(async({host,clock,check,tick,cycle,due,account})=>{
+  await check();expect(account().quality).toBe('healthy');
+  clock.advance(minute);host.textReply={outcome:'completed',text:'18'};await check('candy');
+  const failed=clock.now();
+  expect(account()).toMatchObject({quality:'degraded',observed_on:0,rest_until:failed+15*minute});
+  expect(cycle().failures).toBe(1);
+  clock.advance(2*minute);await check('probe');
+  expect(account()).toMatchObject({quality:'degraded',observed_on:0,rest_until:clock.now()+15*minute});
+  expect(cycle().failures).toBe(1);expect(due()).toBe(clock.now()+15*minute);
+  host.textReply={outcome:'completed',text:'21'};await check('candy');
+  expect(account().observed_on).toBe(0);
+  clock.advance(minute);await check();
+  expect(account()).toMatchObject({quality:'healthy',observed_on:1,rest_until:null});
+  expect(cycle().failures).toBe(0);expect(due()).toBe(clock.now()+10*minute);
+  expect(host.writes).toEqual([['A',false],['A',true]]);
+  const count=host.calls.length;
+  clock.advance(10*minute-1);await tick();expect(host.calls).toHaveLength(count);
+  clock.advance(1);await tick();expect(host.calls).toHaveLength(count+2);
+  clock.advance(2*minute);await tick();expect(host.calls).toHaveLength(count+2);
+  host.probeReply={outcome:'fail'};await check('probe');expect(cycle().failures).toBe(1);
+},{dynamicWindow}));
+
+test('手动单项通过延长当前冷却档位，重启和修改时长仍使用新起点',()=>fixture(async({host,clock,check,cycle,due,account,restart,save,db})=>{
+  host.textReply={outcome:'completed',text:'18'};await check('candy');
+  const failed=clock.now();
+  clock.advance(2*minute);await check('probe');
+  const finished=clock.now();
+  expect(cycle().failures).toBe(1);expect(due()).toBe(finished+15*minute);
+  expect(db.query("SELECT failed_at FROM recovery_checks WHERE account_key='A'").get().failed_at).toBe(failed);
+  await restart();expect(due()).toBe(finished+15*minute);
+  save({restMinutes:20});expect(due()).toBe(finished+20*minute);
+  expect(account()).toMatchObject({quality:'degraded',observed_on:0,rest_until:due()});
+}));
+
+test('连续失败逐档延长，末档重复；清理历史、HTML 和重启不重置',()=>fixture(async({host,clock,check,cycle,due,account,restart,db,save})=>{
+  host.textReply={outcome:'completed',text:'18'};
+  for(const [index,minutes] of [15,30,60,90,90].entries()){
+    clock.advance(minute);await check();
+    expect(cycle().failures).toBe(index+1);expect(due()).toBe(clock.now()+minutes*minute);
+    expect(account().rest_until).toBe(due());
+  }
+  const end=due();clock.advance(minute);await check('html');expect(due()).toBe(end);
+  db.exec('DELETE FROM history');await restart();expect(cycle().failures).toBe(5);expect(due()).toBe(end);
+  save({lastRestMinutes:120});expect(due()).toBe(end+30*minute);
+}));
+
+test('未知不升档，不缩短降智保护；按独立间隔重试',()=>fixture(async({host,clock,check,cycle,due,account,tick})=>{
+  host.probeReply={outcome:'fail'};await check();const end=due();
+  clock.advance(minute);host.probeReply={outcome:'unknown',code:'request_timeout'};await check();
+  expect(cycle().failures).toBe(1);expect(due()).toBe(end);expect(account().observed_on).toBe(0);
+  clock.advance(14*minute);await tick();expect(due()).toBe(clock.now()+5*minute);
+  clock.advance(5*minute);host.probeReply={outcome:'pass'};await tick();expect(account().observed_on).toBe(1);
+}));
+
+test('重新登录前不反复检测，恢复后仅执行一轮',()=>fixture(async({host,clock,check,cycle,db,tick})=>{
+  host.status.login='required';await check();
+  expect(cycle().blocker).toBe('login');
+  for(let index=0;index<3;index++){clock.advance(20*minute);await tick();}
+  expect(db.query('SELECT count(*) AS total FROM history').get().total).toBe(1);
+  host.status.login='ok';clock.advance(minute);await tick();await tick();
+  expect(host.calls).toEqual([['A','probe'],['A','candy']]);expect(cycle().blocker).toBeNull();
+}));
+
+test('手动复测遇到限流不缩短已有冷却，等宿主恢复后只测一次',()=>fixture(async({host,clock,check,cycle,account,tick})=>{
+  host.probeReply={outcome:'fail'};await check();const end=account().rest_until;
+  clock.advance(minute);host.status.cooldown='active';host.status.until=clock.now()+minute;await check();
+  expect(cycle()).toMatchObject({blocker:'limit',failures:1});expect(account().rest_until).toBe(end);
+  host.status.cooldown='clear';host.probeReply={outcome:'pass'};clock.advance(2*minute);
+  await tick();expect(host.calls).toHaveLength(2);
+  clock.advance(end-clock.now());await tick();await tick();
+  expect(host.calls).toHaveLength(4);expect(cycle().failures).toBe(0);expect(account().observed_on).toBe(1);
+}));
+
+test('已运行的自动组合和立即复测共用一次结果，完整通过后刷新巡检时间',()=>fixture(async({host,clock,engine,db,cycle,due})=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),probe=host.probeOnce.bind(host);
+  host.probeOnce=async account=>{entered.resolve();await release.promise;return probe(account);};
+  clock.advance(10*minute);engine.schedule(clock.now());engine.fillSlots();await entered.promise;
+  try{
+    const scheduled=db.query("SELECT job_id FROM jobs WHERE state='running'").get();
+    const manual=engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:'join-auto'});
+    expect(manual.jobIds).toEqual([scheduled.job_id]);clock.advance(2000);
+  }finally{release.resolve();await Promise.all(engine.running);}
+  expect(host.calls).toEqual([['A','probe'],['A','candy']]);expect(cycle().failures).toBe(0);
+  expect(due()).toBe(clock.now()+10*minute);
+}));
+
+test('单项分组按该项判定，重启后保留未到期的满血巡检',()=>fixture(async({host,clock,check,due,account,restart,tick})=>{
+  host.textReply={outcome:'completed',text:'18'};await check('candy');expect(account().observed_on).toBe(0);
+  host.textReply={outcome:'completed',text:'21'};clock.advance(minute);await check('candy');
+  expect(account().observed_on).toBe(1);const next=due();clock.advance(minute);await restart();
+  expect(due()).toBe(next);clock.advance(next-clock.now());await tick();expect(host.calls).toHaveLength(3);
+},{probe:false}));
+
+test('动态缺号不能提前复测，冷却结束完整通过后当前会话可继续使用该账号',()=>fixture(async({engine,host,clock,check,tick,due,account})=>{
+  engine.window.sessions.set('active',{key:'A',last:clock.now(),inflight:1});
+  host.probeReply={outcome:'fail'};await check();
+  const end=due();
+  host.probeReply={outcome:'pass'};
+  clock.advance(end-clock.now()-1);await tick();
+  expect(host.calls).toHaveLength(2);expect(account().observed_on).toBe(0);
+  clock.advance(1);await tick();await tick();
+  expect(host.calls).toHaveLength(4);expect(account().observed_on).toBe(1);
+  expect(engine.window.slots.get('A').readyUntil).toBe(due());
+},{dynamicWindow:true,minimumRestMinutes:1,recoveryMinutes:2}));
+
+for(const blocker of ['login','quota','limit'])test(`动态缺号不能绕过宿主等待：${blocker}`,()=>fixture(async({engine,db,host,clock,check,tick,cycle})=>{
+  engine.window.sessions.set('active',{key:'A',last:clock.now(),inflight:1});
+  host.probeReply={outcome:'fail'};await check();
+  if(blocker==='login')host.status.login='required';
+  if(blocker==='quota')host.status.quota.week.state='full';
+  if(blocker==='limit')host.status.cooldown='active';
+  await check();expect(cycle().blocker).toBe(blocker);
+  clock.advance(16*minute);
+  expect(recoveryCandidate(engine,clock.now(),getSettings(db))).toBeNull();
+  await tick();expect(db.query('SELECT count(*) AS total FROM history').get().total).toBe(2);
+},{dynamicWindow:true,minimumRestMinutes:1,recoveryMinutes:2}));
+
+for(const interrupted of ['restart','cancel'])test(`等待解除后恢复任务未执行就中止，仍可重新排期：${interrupted}`,()=>fixture(async({engine,db,host,clock,check,tick,cycle,restart,save,due})=>{
+  host.status.login='required';await check();
+  host.status.login='ok';clock.advance(minute);
+  await reconcileDue(engine,clock.now());
+  expect(db.query("SELECT count(*) AS total FROM jobs WHERE state='queued'").get().total).toBe(1);
+  if(interrupted==='restart')await restart();
+  else{save({ungroupedEnabled:false});save({ungroupedEnabled:true});}
+  clock.advance(minute);await tick();await tick();
+  expect(host.calls).toEqual([['A','probe'],['A','candy']]);
+  expect(cycle()).toMatchObject({blocker:null,phase:'healthy'});
+  expect(due()).toBe(clock.now()+10*minute);
+}));
+
+for(const dynamicWindow of [false,true])test(`限流后复测无法判断，按未知间隔重试，不被限流轮询提前或阻塞：动态 ${dynamicWindow}`,()=>fixture(async({host,clock,check,tick,due,account})=>{
+  host.status.cooldown='active';await check();
+  host.status.cooldown='clear';host.probeReply={outcome:'unknown',code:'request_timeout'};
+  clock.advance(minute);await tick();
+  expect(host.calls).toHaveLength(2);expect(due()).toBe(clock.now()+5*minute);
+  host.probeReply={outcome:'pass'};clock.advance(minute);await tick();
+  expect(host.calls).toHaveLength(2);
+  clock.advance(4*minute);await tick();await tick();
+  expect(host.calls).toHaveLength(4);expect(account().observed_on).toBe(1);
+},{dynamicWindow}));

@@ -82,6 +82,12 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     let {token}=linked;
     expect(token.length).toBe(64);
     let headers={'x-quality-session':token};
+    const openedGitHub=[];
+    app.openGitHubLink=async url=>openedGitHub.push(url);
+    expect((await call('github/open','POST',{target:'project'})).status).toBe(401);
+    expect((await call('github/open','POST',{target:'https://example.test'},headers)).status).toBe(422);
+    expect(await (await call('page-call','POST',{path:'github/open',method:'POST',session:token,body:{target:'project'}},{'content-type':'text/plain'})).json()).toEqual({url:'https://github.com/ssincxv/magpie-quality-ops'});
+    expect(openedGitHub).toEqual(['https://github.com/ssincxv/magpie-quality-ops']);
     const concurrencyWrites=[];
     app.host.setAccountConcurrency=async(key,limit)=>{concurrencyWrites.push([key,limit]);return {used:0,limit:limit??5,override:limit};};
     for(const tooHigh of [1001,-1,2.5,'2',undefined])expect((await call('accounts/A/concurrency','PUT',{limit:tooHigh},headers)).status).toBe(422);
@@ -146,13 +152,13 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect((await call('settings','PATCH',{...mutation,requestId:'stale'},headers)).status).toBe(409);
     app.host.rows[0].observedOn=false;
     await app.engine.reload();
-    const check=await call('runs','POST',{source:'manual',mode:'probe',accountKey:'A',requestId:'manual-history'},headers);
+    const check=await call('runs','POST',{source:'manual',mode:'quality',accountKey:'A',requestId:'manual-history'},headers);
     expect(check.status).toBe(202);
     await Promise.all(app.engine.running);
     app.host.status.quota.week={state:'full'};
     await app.engine.tick();
     const filtered=await (await call('history?source=manual','GET',null,headers)).json();
-    expect(filtered.items).toMatchObject([{account_key:'A',mode:'probe',category:'pass'}]);
+    expect(filtered.items).toMatchObject([{account_key:'A',mode:'probe+candy',category:'pass'}]);
     expect((await (await call('history?source=scheduled','GET',null,headers)).json()).total).toBe(0);
     const refreshed=await (await call('overview','GET',null,headers)).json();
     expect(refreshed.accounts.find(account=>account.accountKey==='A')).toMatchObject({quality:'healthy',observedOn:false,routing:{status:'conflict',reason:'restore_blocked'}});
@@ -188,6 +194,13 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     app.engine.fillSlots();
     try{
       expect(await scheduledAccount()).toMatchObject({htmlAutoState:'running'});
+      const automatic=app.db.query("SELECT job_id FROM jobs WHERE account_key='A' AND mode='html' AND source='scheduled' AND state='running'").get();
+      const attached=await call('runs','POST',{source:'manual',mode:'html',accountKey:'A',requestId:'html-joins-running'},headers);
+      expect(attached.status).toBe(202);
+      expect(await attached.json()).toMatchObject({jobIds:[automatic.job_id]});
+      expect(await scheduledAccount()).toMatchObject({htmlAutoState:'running',activeManualModes:['html']});
+      const joinedProgress=await call('run-progress?requestId=html-joins-running','GET',null,headers);
+      expect(await joinedProgress.json()).toMatchObject({total:1,running:1,queued:0});
       clock.advance(2*60000);
     }
     finally{rendering.resolve(null);await Promise.all(app.engine.running);}
@@ -196,9 +209,12 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     app.engine.schedule(clock.now());
     const queued=app.db.query("SELECT job_id FROM jobs WHERE account_key='A' AND mode='html' AND source='scheduled' AND state='queued'").get();
     expect(queued).not.toBeNull();
-    expect((await call('runs','POST',{source:'manual',mode:'html',accountKey:'A',requestId:'html-replaces-queued'},headers)).status).toBe(202);
+    const promoted=await call('runs','POST',{source:'manual',mode:'html',accountKey:'A',requestId:'html-promotes-queued'},headers);
+    expect(promoted.status).toBe(202);
+    expect(await promoted.json()).toMatchObject({jobIds:[queued.job_id]});
     await Promise.all(app.engine.running);
-    expect(app.db.query('SELECT state FROM jobs WHERE job_id=?').get(queued.job_id)).toEqual({state:'cancelled'});
+    expect(app.db.query('SELECT state,source FROM jobs WHERE job_id=?').get(queued.job_id)).toEqual({state:'done',source:'manual'});
+    expect(app.host.calls.filter(([key,item])=>key==='A' && item==='html')).toHaveLength(2);
     expect(await scheduledAccount()).toMatchObject({htmlAutoState:null,lastTestAt:clock.now(),nextHtmlAt:clock.now()+htmlInterval});
     const lastHtmlB=(await (await call('overview','GET',null,headers)).json()).accounts.find(account=>account.accountKey==='B').lastTestAt;
     expect((await call('settings','PATCH',{requestId:'disable-html',expectedRev:htmlOverview.configRev,patch:{htmlAuto:false}},headers)).status).toBe(200);

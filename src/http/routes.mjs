@@ -2,15 +2,17 @@ import { appState,getSettings,saveSettings } from '../db/catalog.mjs';
 import { clearKind,hideBatch,listHistory,listPictures,prunePictures,storeAccountSpeeds,undoBatch } from '../db/records.mjs';
 import { once,onceWithState } from '../runtime/queue.mjs';
 import { holdsFor,userAction } from '../runtime/actions.mjs';
-import { checkUpdate } from '../host/releases.mjs';
+import { checkUpdate,openGitHubLink,repositoryLink } from '../host/releases.mjs';
 import { changeGroup,listGroups } from '../db/groups.mjs';
 import {readProgress} from '../db/progress.mjs';
 import {maxAccountConcurrency} from '../host/magpie.mjs';
+import {inAccountHours} from '../domain/account-schedule.mjs';
 
 const routes = [
   ['run-progress','GET'],
   ['groups','POST'],
   ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
+  ['github/open','POST'],
   ['ticket-setup','GET'],['ticket-setup/enable','POST'],['ticket-setup/restore','POST'],
   ['accounts/[^/]+/quota','POST'],
   ['accounts/[^/]+/reset','POST'],
@@ -20,7 +22,7 @@ const routes = [
 ].map(([pattern,method])=>[new RegExp(`^/api/${pattern}$`),method]);
 
 const errorStatus = code => code==='pair_limited' ? 429 : code==='gateway_key_rejected' ? 401 : ['gateway_management_required','quota_reset_unauthorized'].includes(code) ? 403 : code==='undo_expired' ? 410
-  : code.endsWith('conflict') || code==='group_paused' ? 409 : code==='not_found' || code==='account_unavailable' ? 404
+  : code.endsWith('conflict') || ['group_paused','outside_account_hours','import_quality_pending'].includes(code) ? 409 : code==='not_found' || code==='account_unavailable' ? 404
   : code.startsWith('invalid_') ? 422 : 503;
 const numeric=(params,field,fallback)=>params.has(field) ? Number(params.get(field)):fallback;
 
@@ -45,6 +47,7 @@ export function apiHandler(app,port,pageAccess) {
   const {db,engine,now}=app;
   const uploads=new Map();
   const resetting=new Set();
+  let lastGitHubOpen=-Infinity;
   return async function handle(request,url) {
     const path=url.pathname;
     const method=routes.find(([regex])=>regex.test(path))?.[1];
@@ -104,6 +107,14 @@ export function apiHandler(app,port,pageAccess) {
         return json(app.sessions.issue());
       }
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
+      if(path==='/api/github/open'){
+        const url=repositoryLink(getSettings(db).repository,body.target??null);
+        const time=now();
+        if(time-lastGitHubOpen<1000)return json({url});
+        lastGitHubOpen=time;
+        await (app.openGitHubLink??openGitHubLink)(url);
+        return json({url});
+      }
       if(path==='/api/groups'){
         const result=command(()=>changeGroup(db,body,getSettings(db),now()));
         engine.cancelStaleJobs();
@@ -138,21 +149,24 @@ export function apiHandler(app,port,pageAccess) {
         const windowRoles=settings.enabled && settings.dynamicWindow ? engine.window.roles() : new Map();
         const roleCounts={active:0,retained:0,reserve:0};
         for(const role of windowRoles.values())roleCounts[role]++;
-        const activeManualModes=new Map(),activeHtml=new Map();
-        for(const {account_key,mode,state,source} of db.query(`SELECT account_key,json_extract(options_json,'$.items[0]') AS mode,state,source
-          FROM jobs WHERE state IN ('queued','running') AND (source='manual' OR source='scheduled' AND mode='html')`).all()){
-          if(source==='scheduled'){
+        const activeManualModes=new Map(),activeHtml=new Map(),activeQuality=new Map();
+        for(const {account_key,mode,state,source,request_id,options_json} of db.query(`SELECT account_key,mode,state,source,request_id,options_json
+          FROM jobs WHERE state IN ('queued','running')`).all()){
+          if(mode==='quality' && (state==='running' || !activeQuality.has(account_key)))activeQuality.set(account_key,state);
+          if(source==='scheduled' && mode==='html'){
             if(state==='running' || !activeHtml.has(account_key))activeHtml.set(account_key,state);
-            continue;
           }
+          if(source!=='manual' && request_id===null)continue;
           if(!activeManualModes.has(account_key))activeManualModes.set(account_key,[]);
-          if(!activeManualModes.get(account_key).includes(mode))activeManualModes.get(account_key).push(mode);
+          for(const item of JSON.parse(options_json).items)if(!activeManualModes.get(account_key).includes(item))activeManualModes.get(account_key).push(item);
         }
-        const accounts=db.query(`SELECT a.*,m.group_id,c.failed_at,r.next_html,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+        const observedAt=now(),hoursOpen=inAccountHours(settings,observedAt);
+        const accounts=db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
             AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
           LEFT JOIN rules r ON r.account_key=a.account_key AND r.selected=1
+          LEFT JOIN quality_cycles cycle ON cycle.account_key=a.account_key
           LEFT JOIN account_speeds s ON s.account_key=a.account_key
           LEFT JOIN recovery_checks c USING(account_key) WHERE present=1 ORDER BY label,account_key`).all().map(account=>{
           const key=account.account_key;
@@ -165,9 +179,14 @@ export function apiHandler(app,port,pageAccess) {
             FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`).get(key);
           return {accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
             owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
-            paidUntil:status?.subscription?.paidUntil??null,restSince:account.failed_at,restUntil:settings.restEnabled?account.rest_until:null,
+            paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
+            nextQualityAt:account.next_quality,qualityFailures:account.failures??0,qualityPhase:account.phase,
+            qualityBlocker:account.blocker,qualityRunState:activeQuality.get(key)??null,
+            scheduleSuspended:!!account.schedule_suspended,outsideAccountHours:!hoursOpen && !account.schedule_override,
+            importReadyAt:account.import_ready_at>observedAt?account.import_ready_at:null,
+            importPending:!!account.import_pending,
             htmlAutoState:settings.htmlAuto?activeHtml.get(key)??null:null,activeManualModes:activeManualModes.get(key)??[],
             concurrency:concurrency?.get(key)??null,activity:activity?.get(key)?.display??null,
             lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},windowRole:windowRoles.get(key)??null,

@@ -7,6 +7,34 @@ import {runInNewContext} from 'node:vm';
 import {startService} from '../src/http/service.mjs';
 import {FakeHost} from './support/fakes.mjs';
 
+test('桌面服务启动较慢时等待，仍未就绪不跳转，重连只使用本次凭证',async()=>{
+  const boot=readFileSync(new URL('../page/boot.js',import.meta.url),'utf8');
+  const ready=Promise.withResolvers(),navigations=[];
+  let reconnect,elapsed=0,available=false;
+  const retry={addEventListener(type,listener){reconnect=listener;},set hidden(value){if(!value)ready.resolve();}};
+  const status={},manual={};
+  const sandbox={URL,Date:{now:()=>elapsed},clearTimeout:timer=>{timer.cancelled=true;},setTimeout:(callback,delay)=>{
+    const timer={cancelled:false};
+    queueMicrotask(()=>{if(!timer.cancelled){elapsed+=delay;callback();}});
+    return timer;
+  },window:{magpie:{ready:Promise.resolve({}),options:{get:async()=>({port:4567})}}},
+  location:{replace:href=>{navigations.push(href);ready.resolve();}}};
+  sandbox.document={baseURI:`https://wails.localhost/_magpie/plugin/${'b'.repeat(32)}/index.html`,
+    querySelector:selector=>selector==='button'?retry:selector==='[role=status]'?status:manual,
+    createElement:()=>({remove(){},setAttribute(){}}),head:{appendChild(script){
+      if(!available)return script.onerror();
+      sandbox.qualityPageAccess='f'.repeat(64);script.onload();
+    }}};
+  runInNewContext(boot,sandbox);
+  await ready.promise;
+  expect(navigations).toEqual([]);expect(elapsed).toBeGreaterThanOrEqual(12000);
+  expect(status.textContent).toContain('4567');expect(manual.hidden).toBe(false);
+  expect(new URL(manual.href).hash).toBe('');
+  available=true;await reconnect();
+  expect(navigations).toHaveLength(1);expect(new URL(navigations[0]).hash).toBe(`#access=${'f'.repeat(64)}`);
+  expect(manual.hidden).toBe(true);
+});
+
 test('桌面引导只读宿主资源，服务重启后沿用已保存密钥且不公开令牌',async()=>{
   const values=new Map();
   const store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};

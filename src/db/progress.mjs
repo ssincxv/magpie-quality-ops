@@ -3,7 +3,7 @@ export function readProgress(db,after,requestId=null){
   return db.transaction(()=>{
     const latest=db.query('SELECT coalesce(max(rowid),0) AS id FROM jobs').get().id;
     const start=after??db.query("SELECT min(rowid)-1 AS id FROM jobs WHERE state IN ('queued','running')").get().id??latest;
-    const where=requestId?'j.request_id=?':'j.rowid>?';
+    const where=requestId?`j.job_id IN (SELECT item.value FROM commands c,json_each(c.reply_json,'$.jobIds') item WHERE c.request_id=?)`:'j.rowid>?';
     const rows=db.query(`SELECT j.state,h.category,json_extract(h.evidence_json,'$[0].code') AS reason,count(*) AS count
       FROM jobs j LEFT JOIN history h ON h.run_id=j.job_id WHERE ${where} GROUP BY j.state,h.category,reason`).all(requestId??start);
     const result={start,latest,total:0,finished:0,queued:0,running:0,stopped:0,skip:0,resting:0};

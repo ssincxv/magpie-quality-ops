@@ -49,7 +49,7 @@ for(const item of ['probe','candy'])test(`手动${item}替代同账号待执行�
   clock.advance(1);await drain();expect(calls()).toEqual([item,'probe','candy']);
 }));
 
-test('窗口外账号手动探针恢复满血后进入预备位，沿用本轮结果',()=>lab(async({db,host,engine,clock,drain})=>{
+test('窗口外账号单项不解禁，完整复测通过进入预备位，沿用本轮结果',()=>lab(async({db,host,engine,clock,drain})=>{
   saveSettings(db,appState(db).config_rev,{probe:true,candy:true},clock.now());
   db.exec("UPDATE accounts SET quality='degraded',owner='plugin',observed_on=0 WHERE account_key='A';INSERT INTO holds VALUES('A','quality',NULL,0)");
   host.rows[0].observedOn=false;
@@ -57,6 +57,11 @@ test('窗口外账号手动探针恢复满血后进入预备位，沿用本轮�
   engine.submit({source:'manual',mode:'probe',accountKey:'A',requestId:'manual-recovery'});
   await drain();await drain();
   expect(host.calls.filter(([key])=>key==='A')).toEqual([['A','probe']]);
+  expect(host.rows[0].observedOn).toBe(false);
+  expect(engine.window.slots.has('A')).toBe(false);
+  engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:'complete-recovery'});
+  await drain();await drain();
+  expect(host.calls.filter(([key])=>key==='A')).toEqual([['A','probe'],['A','probe'],['A','candy']]);
   expect(engine.window.slots.get('A').readyUntil).toBeGreaterThan(clock.now());
   expect(host.rows[0].observedOn).toBe(true);
 }));

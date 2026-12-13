@@ -11,8 +11,11 @@ export function settingsPanel(view,refresh) {
   const renderGroups=groupEditor(view,refresh,persist);
   const form=document.querySelector('#qo-settings-form'), fields=form.elements;
   const wheels=[...form.querySelectorAll('.qo-round-input')].map(setupRoundsWheel);
-  const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto'];
-  const nums={restMinutes:'restMinutes',imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes'};
+  const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto','accountHoursEnabled'];
+  const hourFields=['accountHoursStart','accountHoursEnd'];
+  const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
+  const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes'};
+  for(const name of steps)nums[name]=name;
   const region=regionSettings(form,persist);
   const action=form.querySelector('[data-ticket-action]');
   const restore=form.querySelector('[data-ticket-restore]');
@@ -90,8 +93,20 @@ export function settingsPanel(view,refresh) {
     }
     form.querySelector('[data-rest-field]').hidden=!fields.restEnabled.checked;
     form.querySelector('[data-html-frequency]').hidden=!fields.htmlAuto.checked;
+    form.querySelector('[data-account-hours]').hidden=!fields.accountHoursEnabled.checked;
   };
   const about=form.querySelector('.qo-about'),github=about.querySelector('[data-repository]'),check=about.querySelector('[data-update]');
+  const updateStatus=about.querySelector('[data-update-status]');
+  function showUpdateStatus(message){updateStatus.textContent=message;updateStatus.hidden=!message;}
+  function followGitHub(event,link,target){
+    if(self.origin!=='null')return;
+    event.preventDefault();
+    void api.write('github/open','POST',{target}).catch(()=>{
+      showUpdateStatus('无法启动系统浏览器。请复制此链接：');
+      const address=document.createElement('input');address.className='qo-input';address.readOnly=true;
+      address.value=link.href;address.setAttribute('aria-label','GitHub 链接');updateStatus.append(address);address.focus();address.select();
+    });
+  }
   const repositoryField=document.createElement('input');repositoryField.className='qo-input';repositoryField.placeholder='owner/repository';repositoryField.setAttribute('aria-label','插件 GitHub 仓库');
   const repositoryEditor=document.createElement('label');repositoryEditor.className='qo-field';repositoryEditor.hidden=true;repositoryEditor.append('插件 GitHub 仓库',repositoryField);about.append(repositoryEditor);
   function toggleRepository(){repositoryEditor.hidden=false;repositoryField.focus();}
@@ -100,7 +115,10 @@ export function settingsPanel(view,refresh) {
     github.href=repository?`https://github.com/${repository}`:'#';github.title=repository || '设置插件 GitHub 仓库';github.setAttribute('aria-disabled','false');github.target='_blank';github.rel='noopener noreferrer';
     check.href='#';check.setAttribute('aria-disabled','false');check.title='检查插件更新';
     if(repositoryEditor.hidden)repositoryField.value=repository;
-    github.onclick=event=>{if(!repository || event.shiftKey){event.preventDefault();toggleRepository();}};
+    github.onclick=event=>{
+      if(!repository || event.shiftKey){event.preventDefault();toggleRepository();}
+      else followGitHub(event,github,'project');
+    };
   }
   repositoryField.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();repositoryField.blur();}};
   repositoryField.onblur=invoke(async()=>{
@@ -111,9 +129,17 @@ export function settingsPanel(view,refresh) {
   check.onclick=event=>{event.preventDefault();return invoke(async()=>{
     playRefresh(check);
     if(!view.data.settings.repository){toggleRepository();return;}
-    const result=await api.get('updates');
-    notify(result.status==='no_release'?'项目尚无公开发布。':result.status==='up_to_date'?`当前版本 ${result.installed} 已是最新。`:`发现新版本 ${result.latest}。`);
-    if(result.status==='update_available'){const link=document.createElement('a');link.href=result.releaseUrl;link.textContent='查看发布';link.target='_blank';link.rel='noopener noreferrer';document.querySelector('[data-feedback]').append(' ',link);}
+    if(check.getAttribute('aria-busy')==='true')return;
+    check.setAttribute('aria-busy','true');showUpdateStatus('正在检查更新…');
+    try{
+      const result=await api.get('updates');
+      showUpdateStatus(result.status==='no_release'?'项目尚无公开发布。':result.status==='up_to_date'?`当前版本 ${result.installed} 已是最新。`:`发现新版本 ${result.latest}。`);
+      if(result.status==='update_available'){
+        const link=document.createElement('a');link.href=result.releaseUrl;link.textContent='查看发布';link.target='_blank';link.rel='noopener noreferrer';
+        link.onclick=click=>followGitHub(click,link,'releases');updateStatus.append(' ',link);
+      }
+    }catch(error){showUpdateStatus(error.message);}
+    finally{check.removeAttribute('aria-busy');}
   })();};
   for(const key of ['quality','html']) fields[`${key}Period`].replaceChildren(...periods.map(value=>new Option(formatInterval(value),value)),new Option('自定义','custom'));
   for(const name of ['qualityPeriod','htmlPeriod','restEnabled','htmlAuto']) fields[name].addEventListener('change',sync);
@@ -133,7 +159,9 @@ export function settingsPanel(view,refresh) {
     fields.coldStartCount.value=settings.coldStartCount;
     renderAbout(settings);
     for(const name of flags) fields[name].checked=settings[name];
+    for(const name of hourFields)fields[name].value=settings[name];
     for(const [key,name] of Object.entries(nums)) fields[name].value=settings[key];
+    for(const [index,name] of steps.entries())fields[name].min=String(index?settings[steps[index-1]]:1);
     for(const key of ['quality','html']) {
       const minutes=settings[`${key}Minutes`];fields[`${key}Period`].value=periods.includes(minutes) ? String(minutes):'custom';fields[`${key}Custom`].value=minutes;
     }
@@ -144,7 +172,11 @@ export function settingsPanel(view,refresh) {
   fields.htmlPrompt.addEventListener('blur',savePrompt);
   form.querySelector('[data-reset-html-prompt]').onclick=()=>{fields.htmlPrompt.value=defaultPrompt;savePrompt();};
   form.onsubmit=event=>event.preventDefault();
-  for(const name of flags)fields[name].onchange=invoke(()=>persist({[name]:fields[name].checked}));
+  for(const name of flags)fields[name].onchange=invoke(()=>{sync();return persist({[name]:fields[name].checked});});
+  for(const name of hourFields)fields[name].onchange=invoke(async()=>{
+    if(fields[name].validity.valid)await persist({[name]:fields[name].value});
+    else fields[name].value=view.data.settings[name];
+  });
   function saveNumber(input,name){
     let timer;
     const commit=invoke(async()=>{
@@ -158,10 +190,10 @@ export function settingsPanel(view,refresh) {
   fields.dynamicWindow.onchange=invoke(()=>persist({dynamicWindow:fields.dynamicWindow.checked}));
   saveNumber(fields.idleMinutes,'idleMinutes');
   saveNumber(fields.coldStartCount,'coldStartCount');
-  for(const name of ['detectionConcurrency','htmlConcurrency','minimumRestMinutes','recoveryMinutes'])fields[name].onblur=()=>{
+  for(const name of ['detectionConcurrency','htmlConcurrency','unknownRetryMinutes','importCooldownMinutes','recoveryMinutes','minimumRestMinutes',...steps])fields[name].onblur=()=>{
     if(fields[name].validity.valid)return;
     fields[name].value=view.data.settings[name];wheels.forEach(wheel=>wheel.sync());
-    notify(`${fields[name].labels[0].textContent}须为 1 至 ${fields[name].max} 的整数。`);
+    if(name!=='lastRestMinutes')notify(`${fields[name].labels[0].textContent}须为 ${fields[name].min} 至 ${fields[name].max} 的整数。`);
   };
   for(const mode of ['quality','html']){
     const picker=fields[`${mode}Period`],custom=fields[`${mode}Custom`],name=`${mode}Minutes`;

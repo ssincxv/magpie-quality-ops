@@ -1,8 +1,8 @@
-import { appState, getAccount, getRule, getSettings, syncAccounts } from '../db/catalog.mjs';
+import { appState, getAccount, getRule, getSettings, syncAccounts,restoreImportDue } from '../db/catalog.mjs';
 import { withWrite } from '../db/open.mjs';
 import { appendHistory, savePicture, expireDeletions, prunePictures } from '../db/records.mjs';
-import { enqueue, claim, reserveAttempt, isCurrent, once } from './queue.mjs';
-import { dispatchAction, holdsFor, queueAction, quotaHeldSince } from './actions.mjs';
+import { enqueue, claim, reserveAttempt, isCurrent, once, mergeManualJob } from './queue.mjs';
+import { dispatchAction, holdsFor, queueAction, queueImportStops, quotaHeldSince } from './actions.mjs';
 import { runChecks } from './detect.mjs';
 import { reconcileDue } from './reconcile.mjs';
 import { applyOAuthRound } from '../domain/oauth401.mjs';
@@ -12,6 +12,9 @@ import { UsageWindow } from './usage-window.mjs';
 import {recordRecovery,recoveryCandidate,scheduleRecovery} from './quality-recovery.mjs';
 import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
 import { requiredWindows } from '../host/eligibility.mjs';
+import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
+import { applyAccountHours } from './account-hours.mjs';
+import {recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
 
 export class Engine {
   constructor(db,host,{now=Date.now,render=null,syncProviderPool=null}={}) {
@@ -42,6 +45,8 @@ export class Engine {
       db.query(`UPDATE rules SET next_quality=CASE WHEN account_key IN (SELECT value FROM json_each(?)) THEN ? ELSE NULL END,
         next_html=CASE WHEN coalesce((SELECT g.enabled FROM group_members m JOIN monitor_groups g ON g.id=m.group_id WHERE m.account_key=rules.account_key),?) THEN ? ELSE NULL END
         WHERE selected=1`).run(JSON.stringify(qualityKeys),started+settings.qualityMinutes*60000,+settings.ungroupedEnabled,settings.htmlAuto?started+settings.htmlMinutes*60000:null);
+      restoreImportDue(db);
+      recalculateCycles(db,settings,started,{restart:true});
       if(!settings.enabled)db.exec('UPDATE app_state SET paused=1');
       return appState(db).worker_epoch;
     });
@@ -84,7 +89,7 @@ export class Engine {
     this.catalogRead=protectedRouting;
     const loading=this.host.listAccounts().then(async listed=>{
       if (stopped()) throw Error('job_cancelled');
-      const rows=syncAccounts(this.db,listed,this.host.instance ?? 'lab',protectedRouting);
+      const rows=syncAccounts(this.db,listed,this.host.instance ?? 'lab',protectedRouting,this.now());
       this.syncProviderPool?.(this.db,rows,this.now());
       this.catalog=rows;
       if(this.host.quotaSnapshot && this.now()-this.quotaRead>=15000) {
@@ -104,7 +109,7 @@ export class Engine {
 
   submit({source,mode,accountKey,accountKeys,requestId,groupRun}) {
     if(this.controller.signal.aborted || appState(this.db).paused && mode!=='html')throw Error('plugin_paused');
-    if(!['manual','batch'].includes(source) || (source==='manual' ? !['html','candy','probe'].includes(mode) : !['html','quality'].includes(mode))) throw Error('invalid_mode');
+    if(!['manual','batch'].includes(source) || (source==='manual' ? !['html','candy','probe','quality'].includes(mode) : !['html','quality'].includes(mode))) throw Error('invalid_mode');
     if(groupRun!==undefined && (groupRun!==true || source!=='batch' || mode!=='quality' || !Array.isArray(accountKeys)))throw Error('invalid_group_run');
     return once(this.db,requestId,{source,mode,accountKey,accountKeys,groupRun},this.now(),()=>{
       const available=this.db.query('SELECT account_key FROM rules JOIN accounts USING(account_key) WHERE selected=1 AND present=1').all().map(row=>row.account_key);
@@ -112,6 +117,12 @@ export class Engine {
       const keys=source==='manual' ? [accountKey] : [...new Set(accountKeys??available)];
       if(!keys.length) throw Error('invalid_selection');
       const settings=getSettings(this.db);
+      const now=this.now(),open=inAccountHours(settings,now);
+      for(const key of keys){
+        const account=getAccount(this.db,key);
+        if(!open && !account?.schedule_override)throw Error('outside_account_hours');
+        if(account?.import_pending && !detectionAllowed(account,settings,now,true))throw Error('import_quality_pending');
+      }
       if(!settings.model && this.catalog.length){
         const selected=new Set(this.db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key));
         const targets=selected.size ? this.catalog.filter(account=>selected.has(account.accountKey)) : this.catalog;
@@ -119,33 +130,45 @@ export class Engine {
         if(suggestion.model)this.db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+1 WHERE singleton=1').run(JSON.stringify({...settings,...suggestion}));
       }
       let targets=keys;
-      if(source==='batch' && mode==='quality'){
+      if(mode==='quality'){
         targets=keys.filter(key=>{
           const plan=accountPlan(this.db,key,settings);
           return plan.probe || plan.candy;
         });
         if(!targets.length)throw Error('invalid_methods');
       }
-      if(mode!=='html')this.db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key IN (SELECT value FROM json_each(?))
-        AND state='queued' AND mode='quality' AND source='scheduled'`).run(this.now(),JSON.stringify(targets));
-      return {requestId,jobIds:targets.map(key=>enqueue(this.db,{key,source,mode,requestId,dedupe:`command:${requestId}:${key}`},this.now()))};
+      return {requestId,jobIds:targets.map(key=>{
+        const shared=mergeManualJob(this.db,key,mode,requestId,now,source);
+        if(mode!=='html' || shared)this.db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=?
+          AND state='queued' AND mode=? AND source='scheduled' AND job_id IS NOT ?`).run(now,key,mode==='html'?'html':'quality',shared);
+        return shared??enqueue(this.db,{key,source,mode,requestId,dedupe:`command:${requestId}:${key}`},now);
+      })};
     });
   }
 
   schedule(now,windowKeys=null) {
-    const settings=getSettings(this.db);
+    const settings=getSettings(this.db),open=inAccountHours(settings,now);
     withWrite(this.db,()=>{
       for(const [column,mode,minutes] of [['next_quality','quality',settings.qualityMinutes],['next_html','html',settings.htmlMinutes]]) {
-        if(mode==='quality' && (!settings.enabled || windowKeys))continue;
-        const rows=this.db.query(`SELECT rules.*,accounts.rest_until FROM rules JOIN accounts USING(account_key) WHERE selected=1 AND present=1 AND ${column}<=?
-          AND (? OR NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=accounts.account_key AND h.reason='limit'))`).all(now,+(mode==='html'));
+        if(mode==='quality' && !settings.enabled)continue;
+        const rows=this.db.query(`SELECT rules.*,accounts.rest_until,accounts.import_ready_at,accounts.import_pending,accounts.observed_on,accounts.schedule_override,cycle.phase,cycle.blocker
+          FROM rules JOIN accounts USING(account_key) LEFT JOIN quality_cycles cycle USING(account_key) WHERE selected=1 AND present=1 AND ${column}<=?
+          AND (? OR accounts.schedule_override=1)
+          AND (? OR NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=accounts.account_key AND h.reason='limit'))`).all(now,+open,+(mode==='html'));
         for(const rule of rows) {
           const due=rule[column];
+          if(!detectionAllowed(rule,settings,now))continue;
+          if(mode==='quality' && rule.blocker)continue;
+          const firstImport=windowKeys && rule.import_ready_at!==null && (mode==='quality' && rule.import_pending
+            ? !this.db.query('SELECT 1 FROM recovery_checks WHERE account_key=?').get(rule.account_key)
+            : !this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state='done'`).get(rule.account_key,mode));
+          const followUp=mode==='quality' && ['retry','degraded'].includes(rule.phase);
+          if(windowKeys && !firstImport && !followUp && (mode==='quality' || !windowKeys.has(rule.account_key)))continue;
           const plan=accountPlan(this.db,rule.account_key,settings);
           const enabled=plan.autoEnabled && (mode==='html' ? plan.htmlAuto : plan.probe||plan.candy);
           const resting=mode==='quality' && settings.restEnabled && rule.rest_until>now;
           const pending=this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state IN ('queued','running') LIMIT 1`).get(rule.account_key,mode);
-          if(enabled && !resting && !pending && (!windowKeys || windowKeys.has(rule.account_key))) enqueue(this.db,{key:rule.account_key,source:'scheduled',mode,dedupe:`scheduled:${rule.rule_id}:${rule.rule_rev}:${mode}:${due}`},now);
+          if(enabled && !resting && !pending) enqueue(this.db,{key:rule.account_key,source:'scheduled',mode,dedupe:`scheduled:${rule.rule_id}:${rule.rule_rev}:${mode}:${due}:${this.epoch}`},now);
           this.db.query(`UPDATE rules SET ${column}=? WHERE rule_id=?`).run(enabled ? resting ? rule.rest_until : now+minutes*60000:null,rule.rule_id);
         }
       }
@@ -154,7 +177,7 @@ export class Engine {
 
   async run(job,signal) {
     const db=this.db;
-    const stillCurrent=()=>!signal.aborted && isCurrent(db,job);
+    const stillCurrent=()=>!signal.aborted && isCurrent(db,job,this.now());
     const options=JSON.parse(job.options_json);
     const settings={...accountPlan(db,job.account_key,getSettings(db)),model:options.model,effort:options.effort};
     const original=getAccount(db,job.account_key);
@@ -186,6 +209,9 @@ export class Engine {
       const finished=this.now();
       const state=appState(db);
       const settingsNow=getSettings(db);
+      const currentPlan=accountPlan(db,job.account_key,settingsNow);
+      const cycle=job.mode==='quality' && options.channel!=='bps'
+        ?updateCycle(db,job,currentPlan,result,finished,original):null;
       let changed=false;
       const add=reason=>{changed=!!db.query('INSERT OR IGNORE INTO holds VALUES (?,?,?,?)').run(job.account_key,reason,job.rule_id,finished).changes || changed;};
       const remove=reason=>{changed=!!db.query('DELETE FROM holds WHERE account_key=? AND reason=?').run(job.account_key,reason).changes || changed;};
@@ -196,23 +222,23 @@ export class Engine {
       for(const hold of result.holdsToRelease) remove(hold);
       recordRecovery(db,job.account_key,result,finished);
       if(reason==='known_429') add('limit');
-      if(result.category==='pass' && snapshot?.cooldown==='clear') remove('limit');
+      if(cycle?.passed && snapshot?.cooldown==='clear') remove('limit');
       if(['quota5h_full','quota_week_full','quota_month_full'].includes(reason) && settingsNow.quotaProtection) add('quota');
       const windows=snapshot ? requiredWindows(snapshot.quota) : [];
       if(windows.length && windows.every(window=>['ok','unlimited'].includes(window.state))) remove('quota');
       const holds=holdsFor(db,job.account_key);
-      const directVerdict=job.mode==='quality' && (['pass','fail'].includes(result.category) || result.holdsToAdd.includes('baseline'));
+      const directVerdict=cycle && (cycle.passed || result.category==='fail' || result.holdsToAdd.includes('baseline'));
       const newRisk=changed || directVerdict;
       const manual=original.manual==='manual_on' && newRisk ? 'auto':original.manual;
-      const rest=result.category==='fail' && settingsNow.restEnabled ? finished+settingsNow.restMinutes*60000 : directVerdict ? null:original.rest_until;
+      const rest=cycle?cycle.rest:original.rest_until;
       const nextQuota=Math.min(finished+60_000,...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
       const nextLimit=holds.includes('limit') ? snapshot?.until ?? finished+60_000 : null;
-      db.query('UPDATE accounts SET quality=?,manual=?,risk_rev=risk_rev+?,rest_until=?,quota_check_at=?,limit_check_at=? WHERE account_key=?')
-        .run(result.afterQuality,manual,Number(newRisk),rest,nextQuota,nextLimit,job.account_key);
+      const passed=!!cycle?.passed;
+      db.query('UPDATE accounts SET quality=?,manual=?,risk_rev=risk_rev+?,rest_until=?,quota_check_at=?,limit_check_at=?,import_pending=CASE WHEN ? THEN 0 ELSE import_pending END WHERE account_key=?')
+        .run(result.afterQuality,manual,Number(newRisk),rest,nextQuota,nextLimit,Number(passed),job.account_key);
       const row=getAccount(db,job.account_key);
       const wantsOff=holds.length>0 && manual!=='manual_on';
-      const passed=job.mode==='quality' && result.category==='pass';
-      const canRestore=!holds.length && (passed || manual==='auto' && row.owner==='plugin')
+      const canRestore=!cycle?.partial && !row.import_pending && !holds.length && (inAccountHours(settingsNow,finished) || row.schedule_override) && (passed || manual==='auto' && row.owner==='plugin')
         && snapshot?.login==='ok' && snapshot?.cooldown==='clear' && snapshot?.providerOn===true;
       const change= row.observed_on===1 && wantsOff || row.observed_on===0 && canRestore;
       const pending=db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(job.account_key);
@@ -226,16 +252,14 @@ export class Engine {
       if(result.image && state.image_epoch===job.image_epoch) savePicture(db,job,result.image,options,finished,visible ? job.job_id:null);
       db.query("UPDATE jobs SET state='done',finished_at=?,lease_until=NULL WHERE job_id=?").run(finished,job.job_id);
       applyOAuthRound(db,job,row,result.authSamples,credential,result.evidence.every(item=>['gate_closed','not_sent'].includes(item.outcome)));
-      if((job.source==='manual' || job.source==='batch' || /^(scheduled|limit):/.test(job.dedupe_key)) && job.mode==='quality' && job.rule_id &&
-        settingsNow.enabled && accountPlan(db,job.account_key,settingsNow).autoEnabled && (settings.probe || settings.candy)){
-        db.query('UPDATE rules SET next_quality=? WHERE rule_id=? AND selected=1').run(finished+settingsNow.qualityMinutes*60000,job.rule_id);
-      }
-      if(job.mode==='html' && job.rule_id && settingsNow.htmlAuto && accountPlan(db,job.account_key,settingsNow).autoEnabled &&
+      if(job.mode==='html' && job.rule_id && settingsNow.htmlAuto && currentPlan.autoEnabled &&
         db.query("SELECT 1 FROM attempts WHERE job_id=? AND item='html'").get(job.job_id)){
         db.query('UPDATE rules SET next_html=? WHERE rule_id=? AND selected=1').run(finished+settingsNow.htmlMinutes*60000,job.rule_id);
         db.query("UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='html' AND source='scheduled' AND state='queued'").run(finished,job.account_key);
       }
-      this.window.record(job,result.category,finished,settings.qualityMinutes*60000);
+      if(cycle && (!cycle.partial || cycle.due>finished)){
+        this.window.record(job,cycle.partial?'partial':result.category,finished,(cycle.due??finished+settingsNow.qualityMinutes*60000)-finished);
+      }
     });
   }
 
@@ -284,6 +308,7 @@ export class Engine {
     this.ticking=true;
     try {
       const now=this.now();
+      this.cancelStaleJobs();
       const signal=this.work.signal;
       if(this.syncProviderPool && now-this.poolRead>=30000){
         this.poolRead=now;
@@ -291,6 +316,8 @@ export class Engine {
         if(this.controller.signal.aborted)return;
       }
       const settings=getSettings(this.db);
+      queueImportStops(this.db,this.epoch,now);
+      applyAccountHours(this.db,settings,now,this.epoch);
       if(settings.enabled && settings.dynamicWindow){
         this.window.syncPolicy();
         await this.window.observe(now,settings,signal);
@@ -319,7 +346,7 @@ export class Engine {
         const key=action.account_key;
         this.routingWrites.add(key);
         this.catalogRead?.add(key);
-        try{await dispatchAction(this.db,this.host,action,this.epoch,action.origin==='user'?this.controller.signal:signal);}
+        try{await dispatchAction(this.db,this.host,action,this.epoch,action.origin==='user' || action.schedule_action?this.controller.signal:signal,this.now);}
         finally{this.routingWrites.delete(key);}
       }
       if(settings.dynamicWindow && !signal.aborted && !appState(this.db).paused){
@@ -348,6 +375,6 @@ export class Engine {
   }
 
   cancelStaleJobs(){
-    for(const [job,controller] of this.jobControllers)if(!isCurrent(this.db,job))controller.abort();
+    for(const [job,controller] of this.jobControllers)if(!isCurrent(this.db,job,this.now()))controller.abort();
   }
 }

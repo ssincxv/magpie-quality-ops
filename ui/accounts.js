@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { create,formatInterval,qualityBadge,quotaLine } from './appearance.js';
+import { create,qualityBadge,quotaLine } from './appearance.js';
 import { invoke,localStamp,names,notify,qualitySchedule } from './view.js';
 
 import { playRefresh } from './refresh-v2.js';
@@ -40,6 +40,15 @@ function restDuration(minutes){
   return hours?`${hours} 小时${extra?` ${extra} 分钟`:''}`:`${minutes} 分钟`;
 }
 
+function paintImportCooldown(node,now){
+  const remaining=Number(node.dataset.importReadyAt)-now;
+  node.hidden=remaining<=0;
+  if(remaining>0){
+    const text=`新账号冷却剩余 ${restDuration(Math.ceil(remaining/60000))}`;
+    if(node.textContent!==text)node.textContent=text;
+  }
+}
+
 function paintRestTime(node,now){
   const until=Number(node.dataset.restUntil);
   const [remainingText,elapsedText]=node.children;
@@ -68,6 +77,17 @@ function paintHtmlCountdown(node,now){
   const text='html：'+(state==='running'?'检测中':state==='queued'?'排队中':remaining<=0?'等待调度':
     remaining<60000?'不足1分钟':restDuration(Math.ceil(remaining/60000)).replaceAll(' ',''));
   if(node.textContent!==text)node.textContent=text;
+}
+
+function cycleLabel(account,settings){
+  const failures=account.qualityFailures;
+  const stage=failures?`连续降智 ${failures} 次${settings.restEnabled?` · 第 ${Math.min(4,failures)} 档`:''}`:'';
+  const waiting={login:'等待重新登录',quota:'等待额度恢复',limit:'等待限流解除'}[account.qualityBlocker];
+  const phase=account.importPending && !failures && !account.qualityPhase?'首次检测':
+    {healthy:'满血巡检',retry:'无法判断 · 待复测',pending:'待完整检测'}[account.qualityPhase];
+  const state={running:'检测中',queued:'排队中'}[account.qualityRunState];
+  const text=[stage,state||waiting||phase].filter(Boolean).join(' · ');
+  return text || '常规巡检';
 }
 
 function paintQuotaCountdown(node,now){
@@ -306,6 +326,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
     if(row.owner==='uncertain') return '调度待核对';
+    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':'新账号 · 等待质量检测通过';
+    if(row.outsideAccountHours)return '非账号启用时段';
     if(row.observedOn===false && row.quality==='healthy'){
       if(row.holds.length)return `满血 · ${row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、')}`;
       if(row.routing && ['queued','prepared','sent','refused','conflict'].includes(row.routing.status))
@@ -347,7 +369,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   function syncManualButton(button,account){
     const mode=button.dataset.manualRun;
     const busy=pendingManualRuns.has(`${mode}:${account.accountKey}`) || !!account.activeManualModes?.includes(mode);
-    button.disabled=busy || !view.data.online || mode!=='html' && !view.data.settings.enabled;
+    const cooling=account.importPending && (account.observedOn || account.importReadyAt>Date.now());
+    button.disabled=busy || cooling || account.outsideAccountHours || !view.data.online || mode!=='html' && !view.data.settings.enabled;
     button.setAttribute('aria-busy',String(busy));
   }
   function syncVisibleManualButtons(key){
@@ -372,10 +395,6 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       button.querySelector('span').textContent=active?(descending?' ↓':' ↑'):' ↕';
       button.closest('th').setAttribute('aria-sort',active?(descending?'descending':'ascending'):'none');
     }
-    root.querySelector('[data-model-summary]').textContent=[settings.model??'待选择',settings.effort].filter(Boolean).join(' · ');
-    root.querySelector('[data-method-summary]').textContent=groups.length?'按分组设置':([settings.probe?'门票探针':'',settings.candy?'糖果测试':''].filter(Boolean).join(' + ') || '关闭');
-    root.querySelector('[data-schedule-summary]').textContent=`质量 ${formatInterval(settings.qualityMinutes)} / HTML ${settings.htmlAuto?formatInterval(settings.htmlMinutes):'关闭'}`;
-    root.querySelector('[data-rest-summary]').textContent=settings.restEnabled ? `开启 · ${formatInterval(settings.restMinutes)}`:'关闭';
     const scroller=document.scrollingElement;
     const scrollTop=scroller.scrollTop,scrollLeft=scroller.scrollLeft;
     const focused=document.activeElement;
@@ -476,7 +495,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const quality=create('td','qo-cell-quality');quality.append(qualityBadge(account.quality,account.beforeQuality));
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',`${account.label} 调度`);
-      toggle.append(create('span','qo-route-track'),create('span','',account.observedOn ? '启用':'禁用'));toggle.disabled=!view.data.online || account.observedOn===null;
+      toggle.append(create('span','qo-route-track'),create('span','',account.observedOn ? '启用':'禁用'));toggle.disabled=!view.data.online || account.observedOn===null || account.importPending && !account.observedOn;
       toggle.onclick=invoke(async()=>{toggle.disabled=true;try{const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});await waitAction(result.actionId);}finally{await refresh();}});
       control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
       const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,gallery.thumbnailRevision]);
@@ -486,15 +505,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty','暂无截图'));
       }
       const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
-      for(const [mode,title] of [['html','HTML'],['probe','探针'],['candy','糖果题']]){
+      tests.append(group);
+      const modes=[['html','HTML'],['probe','探针'],['candy','糖果题']];
+      for(const [mode,title] of modes){
         const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
+        button.type='button';
         const runKey=`${mode}:${key}`;
         syncManualButton(button,account);
         const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));button.append(icon,create('span','qo-run-label',title));
         button.setAttribute('aria-label',`${account.label} 手动${title}`);
         button.onclick=invoke(async()=>{
           if(button.disabled || pendingManualRuns.has(runKey))return;
-          pendingManualRuns.add(runKey);syncManualButton(button,account);
+          pendingManualRuns.add(runKey);syncVisibleManualButtons(key);
           try{await run('manual',mode,key);}
           catch(error){await refresh().catch(()=>{});throw error;}
           finally{pendingManualRuns.delete(runKey);syncVisibleManualButtons(key);}
@@ -515,14 +537,25 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         lastTest.replaceChildren('上次检测时间：',timestamp);
       }
       restCell.append(create('span','qo-mobile-label','静置时间'),rest,lastTest);
+      const stage=create('small','qo-cycle-stage',cycleLabel(account,settings));
+      restCell.append(stage);
+      if(Number.isFinite(account.nextQualityAt) && !account.qualityBlocker && !account.qualityRunState){
+        const stamp=localStamp(account.nextQualityAt);
+        const title=account.outsideAccountHours?'时段内最早':settings.dynamicWindow && account.qualityPhase==='healthy'?'最早巡检':'下次检测';
+        const due=create('time','qo-cycle-due',`${title}：${stamp.date} ${stamp.time.slice(0,5)}`);
+        due.dateTime=new Date(account.nextQualityAt).toISOString();restCell.append(due);
+      }
+      if(account.importReadyAt){
+        const cooldown=create('small','qo-last-quality');cooldown.dataset.importReadyAt=String(account.importReadyAt);
+        paintImportCooldown(cooldown,Date.now());restCell.append(cooldown);
+      }
       if(Number.isFinite(account.nextHtmlAt) || account.htmlAutoState){
         const countdown=create('small','qo-last-quality');
         countdown.dataset.nextHtmlAt=String(account.nextHtmlAt??0);
         countdown.dataset.htmlState=account.htmlAutoState??'';
         countdown.title='下次 HTML 自动检测';
-        paintHtmlCountdown(countdown,Date.now());restCell.append(countdown);
+        paintHtmlCountdown(countdown,Date.now());lastTest.after(countdown);
       }
-      tests.append(group);
       for(const [index,cell] of [pick,name,quota,quality,route,pic,restCell,tests].entries()){
         const previous=row.cells[index];
         if(previous===cell)continue;
@@ -587,6 +620,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     let orderChanged=false;
     for(const node of body.querySelectorAll('[data-rest-until]'))if(paintRestTime(node,now))orderChanged=true;
     for(const node of body.querySelectorAll('[data-next-html-at]'))paintHtmlCountdown(node,now);
+    for(const node of body.querySelectorAll('[data-import-ready-at]'))paintImportCooldown(node,now);
     if(orderChanged && sort==='rest')render();
   }
   return {render,updateCountdowns,clearCache:()=>quotaMessages.clear()};

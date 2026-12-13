@@ -1,6 +1,6 @@
 {
   "name": "magpie-quality-ops",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Magpie 内的 ChatGPT 账号质量检测与调度管理",
   "type": "module",
   "license": "MIT",

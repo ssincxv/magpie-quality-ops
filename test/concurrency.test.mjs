@@ -2,7 +2,67 @@ import {expect,test} from 'bun:test';
 import {appState,getSettings,saveSettings,selectAccounts} from '../src/db/catalog.mjs';
 import {openStore} from '../src/db/open.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {enqueue} from '../src/runtime/queue.mjs';
+import {readProgress} from '../src/db/progress.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
+
+for(const item of ['html','probe','candy'])for(const phase of ['queued','running'])test(`手动${item}合并${phase}状态的自动任务，只执行一次`,async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  const image={bytes:Uint8Array.from([82,73,70,70,0,0,0,0,87,69,66,80]),width:960,height:600};
+  const engine=new Engine(db,host,{now:clock.now,render:async()=>image});
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
+  const perform=async method=>{
+    calls.push(method);started.resolve();await release.promise;
+    return method==='probe'?{outcome:'pass'}:{outcome:'completed',text:'21'};
+  };
+  host.runPinned=(_account,_settings,_input,instructions)=>perform(instructions.includes('HTML')?'html':'candy');
+  host.probeOnce=()=>perform('probe');
+  try{
+    const accounts=await engine.reload();
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',probe:item==='probe',candy:item==='candy',htmlAuto:item==='html'},clock.now());
+    selectAccounts(db,2,['A'],accounts,clock.now());
+    const options={key:'A',source:'scheduled',mode:item==='html'?'html':'quality',dedupe:`scheduled:${item}`};
+    const autoId=enqueue(db,options,clock.now());
+    if(phase==='running'){engine.fillSlots();await started.promise;}
+    const submit=requestId=>engine.submit({source:'manual',mode:item,accountKey:'A',requestId});
+    expect(submit('manual-first').jobIds).toEqual([autoId]);
+    expect(submit('manual-repeat').jobIds).toEqual([autoId]);
+    expect(submit('manual-first').jobIds).toEqual([autoId]);
+    expect(readProgress(db,null,'manual-first')).toMatchObject({total:1,[phase]:1,finished:0});
+    expect(readProgress(db,null,'manual-repeat')).toMatchObject({total:1,[phase]:1,finished:0});
+    engine.fillSlots();await started.promise;release.resolve();
+    while(engine.running.size)await Promise.all(engine.running);
+    expect(calls).toEqual([item]);
+    expect(db.query('SELECT state,source FROM jobs WHERE account_key=?').all('A')).toEqual([{state:'done',source:phase==='queued'?'manual':'scheduled'}]);
+    expect(db.query('SELECT count(*) AS count FROM history WHERE account_key=?').get('A').count).toBe(1);
+    expect(readProgress(db,null,'manual-first')).toMatchObject({total:1,finished:1,stopped:0});
+    expect(readProgress(db,null,'manual-repeat')).toMatchObject({total:1,finished:1,stopped:0});
+  }finally{release.resolve();await engine.stop();db.close();}
+});
+
+test('执行中的自动组合覆盖前后两个单项，未包含的手动 HTML 仍可排队',async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  const engine=new Engine(db,host,{now:clock.now});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const probe=host.probeOnce.bind(host);
+  host.probeOnce=async account=>{const result=await probe(account);entered.resolve();await release.promise;return result;};
+  try{
+    const accounts=await engine.reload();
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',probe:true,candy:true},clock.now());
+    selectAccounts(db,2,['A'],accounts,clock.now());
+    const automatic=enqueue(db,{key:'A',source:'scheduled',mode:'quality',dedupe:'scheduled:combined'},clock.now());
+    engine.fillSlots();await entered.promise;
+    const submit=item=>engine.submit({source:'manual',mode:item,accountKey:'A',requestId:`manual-${item}`});
+    expect(submit('probe').jobIds).toEqual([automatic]);
+    expect(submit('candy').jobIds).toEqual([automatic]);
+    expect(submit('html').jobIds[0]).not.toBe(automatic);
+    expect(readProgress(db,null,'manual-candy')).toMatchObject({total:1,running:1,stage:{item:'probe',items:2}});
+    expect(readProgress(db,null,'manual-html')).toMatchObject({total:1,queued:1});
+    release.resolve();while(engine.running.size)await Promise.all(engine.running);
+    expect(host.calls).toEqual([['A','probe'],['A','candy']]);
+    expect(db.query("SELECT mode FROM history WHERE mode<>'html'").all()).toEqual([{mode:'probe+candy'}]);
+  }finally{release.resolve();await engine.stop();db.close();}
+});
 
 test('质量并发 1 与 HTML 并发 3 分别补位，同一账号跨类型串行',async()=>{
   const db=openStore(':memory:'),host=new FakeHost(),engine=new Engine(db,host,{render:async()=>null});

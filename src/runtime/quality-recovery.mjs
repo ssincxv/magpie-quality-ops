@@ -3,13 +3,15 @@ import {withWrite} from '../db/open.mjs';
 import {enqueue} from './queue.mjs';
 import {preflight,requiredWindows} from '../host/eligibility.mjs';
 import {qualityAccountKeys} from '../db/groups.mjs';
+import {detectionAllowed} from '../domain/account-schedule.mjs';
 
 const minute=60000;
 
 export function recordRecovery(db,key,result,finished){
   if(result.holdsToAdd.some(reason=>reason==='quality' || reason==='baseline')){
     db.query(`INSERT INTO recovery_checks(account_key,failed_at) VALUES(?,?) ON CONFLICT(account_key)
-      DO UPDATE SET failed_at=excluded.failed_at,checked_at=NULL`).run(key,finished);
+      DO UPDATE SET failed_at=excluded.failed_at,checked_at=NULL
+      WHERE ? OR NOT EXISTS(SELECT 1 FROM holds WHERE account_key=excluded.account_key AND reason='quality')`).run(key,finished,Number(result.holdsToAdd.includes('quality')));
   }else if(result.holdsToRelease.includes('quality')){
     db.query('DELETE FROM recovery_checks WHERE account_key=?').run(key);
   }
@@ -46,9 +48,10 @@ function reserveShortage(engine,now,enabled){
 
 export function recoveryCandidate(engine,now,settings){
   if(!settings.enabled || !settings.dynamicWindow)return null;
-  const rows=engine.db.query(`SELECT a.account_key AS key,c.failed_at,c.checked_at,a.rest_until
+  const rows=engine.db.query(`SELECT a.account_key AS key,c.failed_at,c.checked_at,a.rest_until,a.import_ready_at,a.import_pending,a.observed_on,a.schedule_override
     FROM recovery_checks c JOIN accounts a USING(account_key) JOIN rules USING(account_key)
     WHERE a.present=1 AND selected=1 AND a.observed_on IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM quality_cycles cycle WHERE cycle.account_key=a.account_key)
     AND EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key AND h.reason IN ('quality','baseline'))
     AND c.failed_at<=? ORDER BY c.failed_at,a.account_key`).all(now-settings.minimumRestMinutes*minute);
   if(!rows.length)return null;
@@ -58,7 +61,7 @@ export function recoveryCandidate(engine,now,settings){
     AND dedupe_key NOT GLOB 'recovery:*'`).all().map(row=>row.account_key));
   let ordinary=null;
   for(const row of rows){
-    if(!enabled.has(row.key) || pending.has(row.key))continue;
+    if(!enabled.has(row.key) || pending.has(row.key) || !detectionAllowed(row,settings,now))continue;
     const last=row.checked_at??row.failed_at;
     const supportsDemand=!models.size || engine.catalog.find(account=>account.accountKey===row.key)?.models.some(model=>models.has(model.id));
     if(urgent && supportsDemand && (row.checked_at===null || now-last>=Math.min(settings.qualityMinutes,settings.recoveryMinutes)*minute)){

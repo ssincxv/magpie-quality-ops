@@ -12,6 +12,7 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
     'ui/refresh-v2.svg','ui/refresh-v2.js','ui/UseAnimations-LICENSE.txt'];
   files.push('ui/run-progress.js','ui/monitor-glyphs.png','ui/progress-fill.png','src/db/progress.mjs','src/runtime/quality-recovery.mjs','src/render/animated-webp.mjs','ui/region-settings.js','ui/zone.tab');
   files.push('ui/reset-motion.js','ui/reset-card-foil.png','ui/seat-tune.png','ui/history-delete-icon.png');
+  files.push('src/db/quality-cycle.mjs','src/domain/account-schedule.mjs','src/runtime/account-hours.mjs','ui/accounts.js','ui/settings.js','page/boot.js');
   files.push('node_modules/playwright-core/LICENSE','node_modules/playwright-core/NOTICE');
   for(const file of files) assert.ok(existsSync(join(directory,file)),`交付文件缺失 ${file}`);
   for(const file of ['src/db/002.sql','src/db/003.sql','src/host/ticket-probe.mjs','ui/account-list.js','ui/group-settings.js','ui/group-actions.js'])assert.ok(existsSync(join(directory,file)),`交付文件缺失 ${file}`);
