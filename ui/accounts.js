@@ -431,6 +431,26 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         limitButton.onclick=()=>editConcurrency(limitButton,account,concurrencyMax);usage.append(limitButton);
       }else usage.append(String(maximum));
       metrics.append(usage);
+      if(account.observation)metrics.append(create('span','qo-model-activity',`观察中 · ${account.observation.failures} 个失败桶`));
+      if(account.usageCap && account.quota?.five?.state!=='not_applicable'){
+        const cap=account.usageCap;
+        const usedPercent=account.quota?.five?.used;
+        const usageText=Number.isFinite(usedPercent)?`${usedPercent}%`:'未知';
+        const button=create('button','qo-seat-limit',`5 小时 ${usageText} / ${cap.percent}%`);
+        button.type='button';
+        button.title=`${{default:'默认',manual:'手动',auto:cap.reason==='stable_exposure'?'自动：实载窗口稳定':'自动：相近用量反复异常后恢复'}[cap.source]} · 仅限制插件代理的新业务请求`;
+        button.onclick=async()=>{
+          const input=window.prompt('5 小时用量上限（1～100）',String(cap.percent));
+          if(input===null)return;
+          try{
+            const updated=await api.write(`accounts/${account.accountKey}/usage-cap`,'PUT',{cap:Number(input)});
+            account.usageCap={percent:updated.cap,source:updated.source,reason:updated.reason};
+            button.textContent=`5 小时 ${usageText} / ${updated.cap}%`;
+            button.title='手动 · 仅限制插件代理的新业务请求';
+          }catch{notify('保存上限失败，请输入 1～100 的整数。');}
+        };
+        metrics.append(button);
+      }
       if(account.windowRole){
         const role=create('span','qo-window-role',roleLabels[account.windowRole]);
         role.dataset.role=account.windowRole;role.prepend(create('i','qo-monitor-glyph'));metrics.append(role);

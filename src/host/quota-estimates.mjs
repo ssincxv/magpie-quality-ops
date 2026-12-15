@@ -53,9 +53,14 @@ export function quotaEstimates(read,now){
       const estimates=eligible.flatMap(({label,resetAt,used})=>{
         const start=resetAt-windows[label];
         if(start<=ledger.after || eligible.filter(window=>window.label===label).length!==1)return [];
-        const observed=rows.filter(row=>row.at>=start && row.at<=readAt);
-        if(observed.some(row=>row.cost===null))return [];
-        const usd=observed.reduce((sum,row)=>sum+row.cost,0)*100/used;
+        let cost=0;
+        for(const row of rows){
+          if(row.at>readAt)continue;
+          if(row.at<start)break;
+          if(row.cost===null)return [];
+          cost+=row.cost;
+        }
+        const usd=cost*100/used;
         return Number.isFinite(usd) && usd>0?[{label,resetAt,used,readAt,usd}]:[];
       });
       if(estimates.length)result.set(key,estimates);

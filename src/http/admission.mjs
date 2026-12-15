@@ -37,8 +37,9 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
       async pull(controller) {
         try {
           const part=await reader.read();
-          if(part.done){release();controller.close();}else {lease.touch();controller.enqueue(part.value);}
-        } catch(error){release();controller.error(error);}
+          signal.throwIfAborted();
+          if(part.done){if(reply.ok)lease.noteSuccess?.();release();controller.close();}else {lease.touch();controller.enqueue(part.value);}
+        } catch(error){release();void reader.cancel().catch(()=>{});controller.error(error);}
       },
       async cancel(){try{await reader.cancel();}finally{release();}},
     });

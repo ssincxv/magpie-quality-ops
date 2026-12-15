@@ -29,11 +29,45 @@ async function fixture(run,patch={}){
   try{
     const rows=await engine.reload();
     save({model:'gpt-test',effort:'medium',probe:true,candy:true,htmlAuto:false,qualityMinutes:10,
-      restMinutes:15,secondRestMinutes:30,thirdRestMinutes:60,lastRestMinutes:90,unknownRetryMinutes:5,...patch});
+      restMinutes:15,secondRestMinutes:30,thirdRestMinutes:60,lastRestMinutes:90,unknownRetryMinutes:5,observationFailureBuckets:1,...patch});
     selectAccounts(db,appState(db).config_rev,['A'],rows,clock.now());
     await run({host,clock,check,tick,cycle,due,account,restart,db,save,engine});
   }finally{await engine.stop();db.close();}
 }
+
+test('首败立即停用，同桶失败只计一次，重启后完整通过解除观察',()=>fixture(async({host,clock,check,account,restart,db})=>{
+  const observation=()=>db.query('SELECT * FROM quality_observations WHERE account_key=?').get('A');
+  await check();
+  host.probeReply={outcome:'fail'};
+  await check();
+  expect(account()).toMatchObject({observed_on:0,rest_until:null});
+  expect(observation()?.failures).toBe(1);
+  clock.advance(minute);
+  await check();
+  expect(observation()?.failures).toBe(1);
+  await restart();
+  expect(observation()?.failures).toBe(1);
+  host.probeReply={outcome:'unknown',code:'request_timeout'};
+  await check('probe');
+  expect(observation()?.failures).toBe(1);
+  host.probeReply={outcome:'pass'};
+  await check('probe');
+  expect(observation()?.failures).toBe(1);
+  await check();
+  expect(observation()).toBeNull();
+  expect(account().observed_on).toBe(1);
+},{observationFailureBuckets:2}));
+
+test('第二个独立失败桶只触发一次正式降智',()=>fixture(async({host,clock,check,account,cycle,db})=>{
+  await check();
+  host.probeReply={outcome:'fail'};
+  await check();
+  clock.advance(10*minute);
+  await check();
+  expect(db.query('SELECT * FROM quality_observations').all()).toEqual([]);
+  expect(cycle()?.failures).toBe(1);
+  expect(account()).toMatchObject({quality:'degraded',observed_on:0,rest_until:clock.now()+15*minute});
+},{observationFailureBuckets:2}));
 
 for(const dynamicWindow of [false,true])test(`满血账号手动单项通过后，从完成时重算巡检：动态 ${dynamicWindow}`,()=>fixture(async({host,clock,check,tick,cycle,due,account,engine})=>{
   clock.advance(10*minute);await tick();
@@ -74,15 +108,18 @@ for(const dynamicWindow of [false,true])test(`短时恢复只接受完整通过�
   host.probeReply={outcome:'fail'};await check('probe');expect(cycle().failures).toBe(1);
 },{dynamicWindow}));
 
-test('手动单项通过延长当前冷却档位，重启和修改时长仍使用新起点',()=>fixture(async({host,clock,check,cycle,due,account,restart,save,db})=>{
-  host.textReply={outcome:'completed',text:'18'};await check('candy');
+for(const failedRounds of [1,2,4,5])test(`第 ${failedRounds} 档手动复测保留故障数，重启和改配置均使用新起点`,()=>fixture(async({host,clock,check,cycle,due,account,restart,save,db})=>{
+  host.textReply={outcome:'completed',text:'18'};
+  for(let round=0;round<failedRounds;round++){clock.advance(minute);await check('candy');}
   const failed=clock.now();
   clock.advance(2*minute);await check('probe');
   const finished=clock.now();
-  expect(cycle().failures).toBe(1);expect(due()).toBe(finished+15*minute);
+  const step=Math.min(failedRounds,4)-1;
+  expect(cycle().failures).toBe(failedRounds);expect(due()).toBe(finished+[15,30,60,90][step]*minute);
   expect(db.query("SELECT failed_at FROM recovery_checks WHERE account_key='A'").get().failed_at).toBe(failed);
-  await restart();expect(due()).toBe(finished+15*minute);
-  save({restMinutes:20});expect(due()).toBe(finished+20*minute);
+  await restart();expect(due()).toBe(finished+[15,30,60,90][step]*minute);
+  save({restMinutes:20,secondRestMinutes:35,thirdRestMinutes:65,lastRestMinutes:95});
+  expect(due()).toBe(finished+[20,35,65,95][step]*minute);
   expect(account()).toMatchObject({quality:'degraded',observed_on:0,rest_until:due()});
 }));
 

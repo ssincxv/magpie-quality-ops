@@ -9,6 +9,7 @@ export const defaults = Object.freeze({
   restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, ...{['trigger'+'5xx']:true},repository:defaultRepository,timeZone:'',
   importCooldownMinutes:0, accountHoursEnabled:false, accountHoursStart:'09:00', accountHoursEnd:'23:00',
   secondRestMinutes:180,thirdRestMinutes:720,lastRestMinutes:1440,unknownRetryMinutes:5,
+  observationMinutes:1, observationFailureBuckets:2,
 });
 
 function validTimeZone(value){
@@ -30,6 +31,7 @@ export function validateSettings(patch) {
     else if (field === 'accountHoursStart' || field === 'accountHoursEnd') valid = typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     else if (field === 'repository') valid = typeof value === 'string' && (value==='' || /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/.test(value));
     else if (field === 'detectionConcurrency' || field === 'htmlConcurrency') valid = Number.isSafeInteger(value) && value >= 1 && value <= maxDetectionConcurrency;
+    else if (field === 'observationMinutes' || field === 'observationFailureBuckets') valid = Number.isSafeInteger(value) && value >= 1 && value <= 60;
     else if (typeof defaults[field] === 'boolean') valid = typeof value === 'boolean';
     else if (typeof defaults[field] === 'number') {
       const minimum = ['newRule401','importCooldownMinutes'].includes(field) ? 0 : 1;

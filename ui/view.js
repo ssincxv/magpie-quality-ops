@@ -57,7 +57,7 @@ export function evidenceText(samples) {
       return reason?`探针 无法判定 · ${reason}`:'探针 无法判定';
     }
     return `${names[sample.item] ?? sample.item} ${sample.answer ? `${sample.answer}${sample.outcome==='fail' ? ' ≠ 21':''}` : names[sample.code] ?? names[sample.outcome] ?? sample.code ?? sample.outcome}`;
-  }).join(' · ');
+  }).map((text,index)=>samples[index].reviewRequired?`${text} · 在途业务待复核`:text).join(' · ');
 }
 export function notify(message) {
   const node=document.querySelector('[data-feedback]'); node.textContent=message;node.hidden=!message;

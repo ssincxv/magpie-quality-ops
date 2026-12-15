@@ -66,7 +66,7 @@ async function fixture() {
   const host=new FakeHost(), clock=new FakeClock();
   const engine=new Engine(db,host,{now:clock.now});
   const rows=await engine.reload();
-  saveSettings(db,1,{model:'gpt-test',effort:'medium'});
+  saveSettings(db,1,{model:'gpt-test',effort:'medium',observationFailureBuckets:1});
   selectAccounts(db,2,['A'],rows,clock.now());
   async function drain() {
     await engine.tick();

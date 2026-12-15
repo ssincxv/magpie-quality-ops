@@ -6,6 +6,7 @@ import { FakeHost,FakeClock } from './support/fakes.mjs';
 import { userAction } from '../src/runtime/actions.mjs';
 import { checkUpdate,projectSlug } from '../src/host/releases.mjs';
 import {readQuota} from '../src/host/eligibility.mjs';
+import manifest from '../package.json';
 
 async function lab(action) {
   const db=openStore(':memory:'),clock=new FakeClock(),host=new FakeHost();
@@ -172,8 +173,8 @@ test('配置真实发行源后才比较版本和生成该仓库的链接',async(
   const calls=[];
   const result=await checkUpdate('example/ops',async url=>{calls.push(url);return Response.json({tag_name:'v0.2.0'});});
   expect(calls).toEqual(['https://api.github.com/repos/example/ops/releases/latest']);
-  expect(result).toMatchObject({status:'update_available',installed:'0.1.5',releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
-  for(const tag of ['v0.1.0-alpha.68','v0.1.1','v0.1.2','v0.1.3','v0.1.4','v0.1.5']){
+  expect(result).toMatchObject({status:'update_available',installed:manifest.version,releaseUrl:'https://github.com/example/ops/releases/tag/v0.2.0'});
+  for(const tag of ['v0.1.0-alpha.68','v0.1.1','v0.1.2','v0.1.3','v0.1.4','v0.1.5',`v${manifest.version}`]){
     expect((await checkUpdate('example/ops',async()=>Response.json({tag_name:tag}))).status).toBe('up_to_date');
   }
 });

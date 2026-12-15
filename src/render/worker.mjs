@@ -95,8 +95,8 @@ try {
       for(const [outputWidth,outputHeight,quality] of [[width,height,.68],[480,300,.62]]){
         const encoded=await encode(images,outputWidth,outputHeight,[quality]);
         if(encoded.length!==frames.length)continue;
-        const candidate=animatedWebp(encoded,outputWidth,outputHeight,durations);
-        if(candidate.length>3*1024*1024)continue;
+        const candidate=animatedWebp(encoded,outputWidth,outputHeight,durations,3*1024*1024);
+        if(!candidate)continue;
         animation=candidate;break;
       }
     } catch {}
@@ -104,5 +104,7 @@ try {
   const sizeHeader=Buffer.alloc(8);
   sizeHeader.writeUInt32LE(thumbnail.length);
   sizeHeader.writeUInt32LE(animation.length,4);
-  await Bun.write(Bun.stdout,Buffer.concat([sizeHeader,thumbnail,animation,preview]));
+  for(const part of [sizeHeader,thumbnail,animation,preview]){
+    if(part.length)await new Promise((resolve,reject)=>process.stdout.write(part,error=>error?reject(error):resolve()));
+  }
 } finally {clearTimeout(timeout);await browser?.close();}

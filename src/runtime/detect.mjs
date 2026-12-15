@@ -68,6 +68,7 @@ export async function runChecks({host, account, settings, items, before, context
     }
     if (sample.wireRequestCount > (item==='probe' ? host.capabilities.probe.maxWire ?? 2 : 1) || sample.gatewayRequestCount>2) {sample.outcome='unknown';sample.code='budget_violation';image=null;}
     stopped=['limit','model_unavailable'].includes(sample.outcome) || ['budget_violation','probe_http_429'].includes(sample.code);
+    if(channel==='direct' && item!=='html' && sample.outcome==='fail' && settings.observationFailureBuckets>1)stopped=true;
     if(item==='probe' && !['pass','fail','limit'].includes(sample.outcome))sample.outcome='unknown';
     finishAttempt(item,sample);
     evidence.push({item,...sample});

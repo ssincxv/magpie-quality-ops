@@ -1,11 +1,11 @@
 {
   "name": "magpie-quality-ops",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Magpie 内的 ChatGPT 账号质量检测与调度管理",
   "type": "module",
   "license": "MIT",
   "main": "./index.mjs",
-  "files": ["LICENSE", "THIRD-PARTY-NOTICES.md", "index.mjs", "src", "page/index.html", "page/boot.js", "page/q-short-tail.png", "ui", "!ui/history-refresh.png", "!ui/quota-check.png", "!ui/reset-card-sunburst.png", "scripts", "bun.lock"],
+  "files": ["LICENSE", "THIRD-PARTY-NOTICES.md", "STABILITY.md", "index.mjs", "src", "page/index.html", "page/boot.js", "page/q-short-tail.png", "ui", "!ui/history-refresh.png", "!ui/quota-check.png", "!ui/reset-card-sunburst.png", "scripts", "bun.lock"],
   "scripts": {
     "test": "bun test"
   },

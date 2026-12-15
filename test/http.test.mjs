@@ -4,7 +4,41 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openApplication } from '../src/http/application.mjs';
 import { apiHandler } from '../src/http/routes.mjs';
+import { openStore } from '../src/db/open.mjs';
+import { syncAccounts } from '../src/db/catalog.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
+
+test('总览用当前修订中最新的启用动作，同毫秒按插入顺序，缺失观察和上限时保留默认值',async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),now=new FakeClock().now;
+  try{
+    const catalog=host.rows.map(account=>({...account,observedOn:false}));
+    syncAccounts(db,catalog,'lab');
+    const route=apiHandler({db,host,now,sessions:{has:()=>true},engine:{catalog,reload:async()=>{},statusByKey:new Map(),window:{waiters:new Set()}}},3468);
+    const url=new URL('http://127.0.0.1:3468/api/overview');
+    const add=db.query(`INSERT INTO route_actions(action_id,account_key,origin,desired_on,intent_rev,worker_epoch,status,created_at,reason_code)
+      VALUES (?,'A','auto',?,?,1,'refused',?,?)`);
+    db.exec(`INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at) VALUES ('A',10,60000,0,1,60010);
+      INSERT INTO stability_caps VALUES ('A',70,'manual',10,NULL,'manual');`);
+    const cases=[{on:0,rev:0,time:3},{on:1,rev:1,time:3},{on:1,rev:0,time:1},{on:1,rev:0,time:2},{on:1,rev:0,time:2}];
+    for(let seed=0;seed<cases.length;seed++){
+      db.exec('DELETE FROM route_actions');
+      const sequence=cases.slice(seed).concat(cases.slice(0,seed));
+      for(const [index,{on,rev,time}] of sequence.entries())add.run(String(index),on,rev,time,String(index));
+      for(const rev of [0,1,2])for(const on of [0,1,null]){
+        db.query("UPDATE accounts SET observed_on=?,intent_rev=? WHERE account_key='A'").run(on,rev);
+        const expected=sequence.map((action,index)=>({...action,index})).filter(action=>action.on===1 && action.rev===rev)
+          .sort((left,right)=>right.time-left.time || right.index-left.index)[0];
+        const response=await route(new Request(url),url);
+        expect(response.status).toBe(200);
+        expect((await response.json()).accounts).toMatchObject([
+          {accountKey:'A',routing:on===0 && expected?{status:'refused',reason:String(expected.index)}:null,
+            observation:{failures:1,next_at:60010},nextQualityAt:60010,usageCap:{percent:70,source:'manual',reason:'manual'}},
+          {accountKey:'B',routing:null,observation:null,usageCap:{percent:100,source:'default',reason:null}},
+        ]);
+      }
+    }
+  }finally{db.close();}
+});
 
 test('账号 TPS 仅用更新的有效测量覆盖，路由追踪为空和服务重启后仍可回读',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'quality-tps-')),host=new FakeHost(),clock=new FakeClock();

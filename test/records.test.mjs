@@ -5,8 +5,34 @@ import { getSettings,saveSettings,selectAccounts } from '../src/db/catalog.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
 import { Engine } from '../src/runtime/engine.mjs';
 import { claim,enqueue,reserveAttempt } from '../src/runtime/queue.mjs';
+import { readProgress } from '../src/db/progress.mjs';
 
 const image={bytes:Uint8Array.from([82,73,70,70,0,0,0,0,87,69,66,80]),width:960,height:600};
+
+test('进度计数守恒，已结束不等于有检测记录',async()=>{
+  const {db,engine,clock}=await fixture();
+  try{
+    const states=['queued','running','done','cancelled','interrupted'];
+    const setState=db.query('UPDATE jobs SET state=? WHERE job_id=?');
+    const first=db.query('SELECT min(rowid) AS cursor FROM jobs');
+    for(const stateA of states)for(const stateB of states){
+      db.exec('DELETE FROM jobs');
+      for(const [key,state] of [['A',stateA],['B',stateB]]){
+        const job=enqueue(db,{key,source:'manual',mode:'candy',dedupe:`progress-${key}`},clock.now());
+        setState.run(state,job);
+        if(state==='done')appendHistory(db,{job_id:job,account_key:key,source:'manual'},
+          {ruleId:null,label:key,started:clock.now(),finished:clock.now(),category:'pass',beforeQuality:'pending',afterQuality:'healthy',beforeOn:1,actionStatus:'none',evidence:[]},{items:['candy']});
+      }
+      const {total,queued,running,finished,stopped}=readProgress(db,first.get().cursor-1);
+      expect(total).toBe(2);
+      expect(total).toBe(queued+running+finished);
+      expect(stopped).toBe([stateA,stateB].filter(state=>state==='cancelled' || state==='interrupted').length);
+      expect(finished).toBe(stopped+listHistory(db).total);
+      db.exec('DELETE FROM history');
+    }
+  }finally{await engine.stop();db.close();}
+});
+
 async function fixture(){
   const db=openStore(':memory:'),clock=new FakeClock(),host=new FakeHost(),engine=new Engine(db,host,{now:clock.now});
   const accounts=await engine.reload();saveSettings(db,1,{model:'gpt-test',effort:'medium',imageLimit:2});

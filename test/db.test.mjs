@@ -131,14 +131,23 @@ test('修复已标记 v9 但缺少账号导入字段的数据库',()=>{
   }finally{db.close();}
 });
 
-test('v9 已导入账号升级后维持原调度，不补做入库审核',()=>{
+test('v9 账号升级或再次迁移均保留调度与导入时间，不补做入库审核',()=>{
   const db=openStore(':memory:');
   try{
-    db.exec(`ALTER TABLE accounts DROP COLUMN import_pending; PRAGMA user_version=9;
-      INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label,observed_on,import_ready_at)
-      VALUES('A','lab','codex','A','oauth','A',1,100);`);
-    migrate(db,':memory:');
-    expect(db.query('SELECT observed_on,import_ready_at,import_pending FROM accounts').get()).toEqual({observed_on:1,import_ready_at:100,import_pending:0});
+    db.exec('ALTER TABLE accounts DROP COLUMN import_pending; PRAGMA user_version=9');
+    const insert=db.query(`INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label,observed_on,import_ready_at,schedule_suspended,schedule_override)
+      VALUES(?,'lab','codex',?,'oauth',?,?,?,?,?)`);
+    const expected=[];
+    for(const observed_on of [null,0,1])for(const import_ready_at of [null,0,100])for(const [schedule_suspended,schedule_override] of [[0,0],[0,1],[1,0]]){
+      const key=`A${String(expected.length).padStart(2,'0')}`;
+      insert.run(key,key,key,observed_on,import_ready_at,schedule_suspended,schedule_override);
+      expected.push({account_key:key,observed_on,import_ready_at,schedule_suspended,schedule_override,import_pending:0});
+    }
+    for(const version of [9,10]){
+      expect(db.query('PRAGMA user_version').get().user_version).toBe(version);
+      migrate(db,':memory:');
+      expect(db.query('SELECT account_key,observed_on,import_ready_at,schedule_suspended,schedule_override,import_pending FROM accounts ORDER BY account_key').all()).toEqual(expected);
+    }
   }finally{db.close();}
 });
 

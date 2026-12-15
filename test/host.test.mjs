@@ -6,6 +6,7 @@ import { scoreCandy } from '../src/domain/candy.mjs';
 import { editableModels, resolveEffort, validateSettings } from '../src/domain/settings.mjs';
 import {detectionHeaders} from '../src/host/detection-session.mjs';
 import {quotaEstimates} from '../src/host/quota-estimates.mjs';
+import {readHtmlStream} from '../src/host/html-stream.mjs';
 
 const now = Date.UTC(2026,11,3);
 const row = {id:'test',provider:'codex',pin:'codex/test',on:false,kind:'account',user:'test@example.test',models:[{id:'codex/demo',reasoning_levels:['high']}]};
@@ -43,6 +44,23 @@ test('账本达到页数上限时，只估算已覆盖完整时间范围的额�
   },()=>now);
   estimates([account],status);await Bun.sleep(0);
   expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt:now,usd:244}]);
+});
+
+test('额度估算只计窗口闭区间内已定价的同账号成功请求',async()=>{
+  const hour=3600000,start=now-4*hour,readAt=now-1000,resetAt=start+5*hour;
+  const window={label:'5 小时',resetAt,used:50};
+  for(const edge of [start,readAt])for(const distance of [-1,0,1])for(const variant of ['priced','unpriced','other','429']){
+    const at=edge+distance;
+    const usage=(time,extra={})=>({t:new Date(time).toISOString(),provider:'codex',providerAccount:account.user.toUpperCase(),status:200,priced:true,cost:2,...extra});
+    const extra={cost:4,...(variant==='unpriced'?{priced:false}:variant==='other'?{providerAccount:'other@example.test'}:variant==='429'?{status:429}:{})};
+    const rows=[usage(now-hour),usage(at,extra)].sort((first,second)=>Date.parse(second.t)-Date.parse(first.t));
+    const estimates=quotaEstimates(async()=>({rows,offset:0,total:rows.length}),()=>now);
+    const status=new Map([[account.accountKey,{quota:{report:{readAt,windows:[window]}}}]]);
+    estimates([account],status);await Bun.sleep(0);
+    const inside=at>=start && at<=readAt;
+    const expected=inside && variant==='unpriced'?undefined:[{...window,readAt,usd:inside && variant==='priced'?12:4}];
+    expect(estimates([account],status).get(account.accountKey)).toEqual(expected);
+  }
 });
 
 test('单账号网关并发使用宿主管理 API，空闲时也能回读覆盖值和继承设置',async()=>{
@@ -377,6 +395,23 @@ test('HTML 流开始后取消会终止读取，不返回已收到的片段',asyn
   const pending=host.runPinned(account,{model:'demo',effort:'high'},'test','HTML',controller.signal,{mode:'html'});
   await Bun.sleep(5);controller.abort(new Error('fixture_cancelled'));
   await expect(pending).rejects.toThrow('fixture_cancelled');
+});
+test('HTML 流在任意单一字节切分处等价，未收到完整终止帧不提交',async()=>{
+  const text='<html>鹈鹕🪶</html>';
+  for(const line of ['\n','\r\n']){
+    const event=value=>`data: ${JSON.stringify(value)}${line}${line}`;
+    const bytes=new TextEncoder().encode(event({type:'response.output_text.delta',delta:text})+
+      event({type:'response.completed',response:{status:'completed'}}));
+    const stream=(...chunks)=>new ReadableStream({start(controller){
+      for(const chunk of chunks)controller.enqueue(chunk);
+      controller.close();
+    }});
+    for(let offset=0;offset<bytes.length;offset++){
+      const prefix=bytes.subarray(0,offset);
+      expect(await readHtmlStream(stream(prefix,bytes.subarray(offset)))).toEqual({outcome:'completed',text});
+      expect(await readHtmlStream(stream(prefix))).toEqual({outcome:'unknown',code:'incomplete_response'});
+    }
+  }
 });
 test('糖果题只认完整最终答案', () => {
   for (const answer of ['21','最终答案：二十一颗糖果。','The answer is ２１ candies.']) expect(scoreCandy(answer).outcome).toBe('pass');

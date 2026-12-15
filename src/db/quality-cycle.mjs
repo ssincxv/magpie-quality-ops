@@ -1,4 +1,36 @@
-export const cycleSettings=['restEnabled','restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes','unknownRetryMinutes','qualityMinutes'];
+export const cycleSettings=['restEnabled','restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes','unknownRetryMinutes','qualityMinutes','observationMinutes','observationFailureBuckets'];
+
+export function observeCycle(db,key,plan,result,finished,original){
+  const active=db.query('SELECT * FROM quality_observations WHERE account_key=?').get(key);
+  const required=['probe','candy'].filter(item=>plan[item]);
+  const complete=result.category==='pass' && required.length && required.every(item=>result.evidence.some(sample=>sample.item===item && sample.outcome==='pass'));
+  if(complete && active){
+    db.query('DELETE FROM quality_observations WHERE account_key=?').run(key);
+    return null;
+  }
+  const failed=result.category==='fail';
+  if(!active && !failed)return null;
+  if(!active && original.quality==='degraded')return null;
+  const started=active?.started_at??finished;
+  const width=active?.bucket_ms??plan.qualityMinutes*60000;
+  const bucket=Math.max(0,Math.floor((finished-started)/width));
+  const buckets=active?.bucket_state?JSON.parse(active.bucket_state):{through:active?.last_bucket??0,seen:[]};
+  const added=failed && bucket>buckets.through && !buckets.seen.includes(bucket);
+  if(added)buckets.seen.push(bucket);
+  const failures=active ? active.failures+Number(added):1;
+  if(failed && failures>=plan.observationFailureBuckets){
+    db.query('DELETE FROM quality_observations WHERE account_key=?').run(key);
+    return null;
+  }
+  const due=active?.next_at>finished?active.next_at:finished+plan.observationMinutes*60000;
+  db.query(`INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at,bucket_state)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET
+    last_bucket=excluded.last_bucket,failures=excluded.failures,next_at=excluded.next_at,bucket_state=excluded.bucket_state`)
+    .run(key,started,width,Math.max(active?.last_bucket??0,failed?bucket:0),failures,due,JSON.stringify(buckets));
+  result.afterQuality=original.quality;
+  result.holdsToRelease=[];
+  return {passed:false,partial:false,rest:original.rest_until,due,observing:true,first:!active};
+}
 
 export function restSteps(settings){
   const steps=[settings.restMinutes,settings.secondRestMinutes,settings.thirdRestMinutes,settings.lastRestMinutes];

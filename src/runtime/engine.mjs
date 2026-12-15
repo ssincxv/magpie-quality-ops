@@ -14,7 +14,8 @@ import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
 import { requiredWindows } from '../host/eligibility.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 import { applyAccountHours } from './account-hours.mjs';
-import {recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
+import {observeCycle,recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
+import {noteStability} from '../db/stability.mjs';
 
 export class Engine {
   constructor(db,host,{now=Date.now,render=null,syncProviderPool=null}={}) {
@@ -47,6 +48,7 @@ export class Engine {
         WHERE selected=1`).run(JSON.stringify(qualityKeys),started+settings.qualityMinutes*60000,+settings.ungroupedEnabled,settings.htmlAuto?started+settings.htmlMinutes*60000:null);
       if(settings.importCooldownMinutes===0)clearImportCooldown(db,started);
       restoreImportDue(db);
+      db.query('UPDATE quality_observations SET next_at=? WHERE next_at<=?').run(started+settings.observationMinutes*60000,started);
       recalculateCycles(db,settings,started,{restart:true});
       if(!settings.enabled)db.exec('UPDATE app_state SET paused=1');
       return appState(db).worker_epoch;
@@ -151,25 +153,30 @@ export class Engine {
     withWrite(this.db,()=>{
       for(const [column,mode,minutes] of [['next_quality','quality',settings.qualityMinutes],['next_html','html',settings.htmlMinutes]]) {
         if(mode==='quality' && !settings.enabled)continue;
-        const rows=this.db.query(`SELECT rules.*,accounts.rest_until,accounts.import_ready_at,accounts.import_pending,accounts.observed_on,accounts.schedule_override,cycle.phase,cycle.blocker
-          FROM rules JOIN accounts USING(account_key) LEFT JOIN quality_cycles cycle USING(account_key) WHERE selected=1 AND present=1 AND ${column}<=?
+        const dueColumn=mode==='quality'?'coalesce(observation.next_at,rules.next_quality)':'rules.next_html';
+        const rows=this.db.query(`SELECT rules.*,accounts.rest_until,accounts.import_ready_at,accounts.import_pending,accounts.observed_on,accounts.schedule_override,cycle.phase,cycle.blocker,observation.next_at AS observation_due,${dueColumn} AS due
+          FROM rules JOIN accounts USING(account_key) LEFT JOIN quality_cycles cycle USING(account_key)
+          LEFT JOIN quality_observations observation USING(account_key) WHERE selected=1 AND present=1 AND ${dueColumn}<=?
           AND (? OR accounts.schedule_override=1)
-          AND (? OR NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=accounts.account_key AND h.reason='limit'))`).all(now,+open,+(mode==='html'));
+          AND (? OR observation.next_at IS NOT NULL OR NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=accounts.account_key AND h.reason='limit'))`).all(now,+open,+(mode==='html'));
         for(const rule of rows) {
-          const due=rule[column];
+          const due=rule.due;
+          const observing=mode==='quality' && rule.observation_due!==null;
           if(!detectionAllowed(rule,settings,now))continue;
-          if(mode==='quality' && rule.blocker)continue;
+          if(mode==='quality' && rule.blocker && !observing)continue;
           const firstImport=windowKeys && rule.import_ready_at!==null && (mode==='quality' && rule.import_pending
             ? !this.db.query('SELECT 1 FROM recovery_checks WHERE account_key=?').get(rule.account_key)
             : !this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state='done'`).get(rule.account_key,mode));
-          const followUp=mode==='quality' && ['retry','degraded'].includes(rule.phase);
+          const followUp=mode==='quality' && (observing || ['retry','degraded'].includes(rule.phase));
           if(windowKeys && !firstImport && !followUp && (mode==='quality' || !windowKeys.has(rule.account_key)))continue;
           const plan=accountPlan(this.db,rule.account_key,settings);
           const enabled=plan.autoEnabled && (mode==='html' ? plan.htmlAuto : plan.probe||plan.candy);
-          const resting=mode==='quality' && settings.restEnabled && rule.rest_until>now;
+          const resting=mode==='quality' && !observing && settings.restEnabled && rule.rest_until>now;
           const pending=this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state IN ('queued','running') LIMIT 1`).get(rule.account_key,mode);
           if(enabled && !resting && !pending) enqueue(this.db,{key:rule.account_key,source:'scheduled',mode,dedupe:`scheduled:${rule.rule_id}:${rule.rule_rev}:${mode}:${due}:${this.epoch}`},now);
-          this.db.query(`UPDATE rules SET ${column}=? WHERE rule_id=?`).run(enabled ? resting ? rule.rest_until : now+minutes*60000:null,rule.rule_id);
+          if(observing){
+            if(enabled && !pending)this.db.query('UPDATE quality_observations SET next_at=? WHERE account_key=?').run(now+plan.observationMinutes*60000,rule.account_key);
+          }else this.db.query(`UPDATE rules SET ${column}=? WHERE rule_id=?`).run(enabled ? resting ? rule.rest_until : now+minutes*60000:null,rule.rule_id);
         }
       }
     });
@@ -184,6 +191,9 @@ export class Engine {
     const account=(await this.reload()).find(row=>row.accountKey===job.account_key);
     if(!account || !stillCurrent()) throw Error('job_cancelled');
     const started=this.now();
+    const priorQuota=this.statusByKey.get(job.account_key)?.quota;
+    const priorObservation=db.query('SELECT started_at FROM quality_observations WHERE account_key=?').get(job.account_key);
+    const load=[...this.window.sessions.values()].filter(lease=>lease.key===job.account_key && !lease.native).reduce((sum,lease)=>sum+lease.inflight,0);
     let earlyRecovery=false;
     if(options.recovery){
       const candidate=recoveryCandidate(this,started,getSettings(db));
@@ -211,7 +221,17 @@ export class Engine {
       const settingsNow=getSettings(db);
       const currentPlan=accountPlan(db,job.account_key,settingsNow);
       const cycle=job.mode==='quality' && options.channel!=='bps'
-        ?updateCycle(db,job,currentPlan,result,finished,original):null;
+         ?observeCycle(db,job.account_key,currentPlan,result,finished,original)??updateCycle(db,job,currentPlan,result,finished,original):null;
+      if(cycle?.first && load>0){
+        for(const sample of result.evidence)if(sample.outcome==='fail')sample.reviewRequired=true;
+      }
+      if(cycle)noteStability(db,job.account_key,priorQuota,cycle.first || !priorObservation && result.category==='fail'?'first_failure':
+        priorObservation && cycle.passed?'recovered':cycle.passed?'healthy':result.category==='fail'?'failure':'censored',{
+        source:job.source,model:options.model,effort:options.effort,methods:options.items,load,
+        timeZone:settingsNow.timeZone,accountHours:inAccountHours(settingsNow,started),
+        recoveryMs:priorObservation && cycle.passed?finished-priorObservation.started_at:null,
+        reviewRequired:!!cycle.first && load>0,
+      },started,finished);
       let changed=false;
       const add=reason=>{changed=!!db.query('INSERT OR IGNORE INTO holds VALUES (?,?,?,?)').run(job.account_key,reason,job.rule_id,finished).changes || changed;};
       const remove=reason=>{changed=!!db.query('DELETE FROM holds WHERE account_key=? AND reason=?').run(job.account_key,reason).changes || changed;};
@@ -220,7 +240,7 @@ export class Engine {
       if(snapshot)this.updateAccountStatus(job.account_key,snapshot);
       for(const hold of result.holdsToAdd) add(hold);
       for(const hold of result.holdsToRelease) remove(hold);
-      recordRecovery(db,job.account_key,result,finished);
+      if(!cycle?.observing)recordRecovery(db,job.account_key,result,finished);
       if(reason==='known_429') add('limit');
       if(cycle?.passed && snapshot?.cooldown==='clear') remove('limit');
       if(['quota5h_full','quota_week_full','quota_month_full'].includes(reason) && settingsNow.quotaProtection) add('quota');
@@ -244,7 +264,7 @@ export class Engine {
       const pending=db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(job.account_key);
       let actionStatus='none';
       const manualImportPass=original.import_pending && passed && ['manual','batch'].includes(job.source);
-      if((settingsNow.enabled || manualImportPass) && change && !pending) {
+      if((settingsNow.enabled || manualImportPass || cycle?.observing && wantsOff) && change && !pending) {
         queueAction(db,{key:job.account_key,jobId:job.job_id,ruleId:job.rule_id,enabled:!wantsOff,origin:'auto',revision:row.intent_rev,epoch:this.epoch},finished);
         actionStatus='queued';
       }
@@ -261,6 +281,7 @@ export class Engine {
       if(cycle && (!cycle.partial || cycle.due>finished)){
         this.window.record(job,cycle.partial?'partial':result.category,finished,(cycle.due??finished+settingsNow.qualityMinutes*60000)-finished);
       }
+      if(cycle && result.category==='fail')for(const lease of this.window.sessions.values())if(lease.key===job.account_key)lease.controller?.abort();
     });
   }
 
@@ -347,7 +368,8 @@ export class Engine {
         const key=action.account_key;
         this.routingWrites.add(key);
         this.catalogRead?.add(key);
-        try{await dispatchAction(this.db,this.host,action,this.epoch,action.origin==='user' || action.schedule_action?this.controller.signal:signal,this.now);}
+        const observing=this.db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
+        try{await dispatchAction(this.db,this.host,action,this.epoch,action.origin==='user' || action.schedule_action || observing?this.controller.signal:signal,this.now);}
         finally{this.routingWrites.delete(key);}
       }
       if(settings.dynamicWindow && !signal.aborted && !appState(this.db).paused){

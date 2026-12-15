@@ -7,6 +7,7 @@ import { changeGroup,listGroups } from '../db/groups.mjs';
 import {readProgress} from '../db/progress.mjs';
 import {maxAccountConcurrency} from '../host/magpie.mjs';
 import {inAccountHours} from '../domain/account-schedule.mjs';
+import {setCap} from '../db/stability.mjs';
 
 const routes = [
   ['run-progress','GET'],
@@ -17,6 +18,7 @@ const routes = [
   ['accounts/[^/]+/quota','POST'],
   ['accounts/[^/]+/reset','POST'],
   ['accounts/[^/]+/concurrency','PUT'],
+  ['accounts/[^/]+/usage-cap','PUT'],
   ['pictures','GET'],['deletions','POST'],['clear','POST'],['jobs/[^/]+','GET'],['actions/[^/]+','GET'],
   ['accounts/[^/]+/routing','POST'],['pictures/[^/]+','GET'],['deletions/[^/]+/undo','POST'],['selection-uploads/[\\w-]+/\\d+','PUT'],
 ].map(([pattern,method])=>[new RegExp(`^/api/${pattern}$`),method]);
@@ -151,7 +153,7 @@ export function apiHandler(app,port,pageAccess) {
         for(const role of windowRoles.values())roleCounts[role]++;
         const activeManualModes=new Map(),activeHtml=new Map(),activeQuality=new Map();
         for(const {account_key,mode,state,source,request_id,options_json} of db.query(`SELECT account_key,mode,state,source,request_id,options_json
-          FROM jobs WHERE state IN ('queued','running')`).all()){
+          FROM jobs WHERE state IN ('queued','running')`).iterate()){
           if(mode==='quality' && (state==='running' || !activeQuality.has(account_key)))activeQuality.set(account_key,state);
           if(source==='scheduled' && mode==='html'){
             if(state==='running' || !activeHtml.has(account_key))activeHtml.set(account_key,state);
@@ -161,28 +163,38 @@ export function apiHandler(app,port,pageAccess) {
           for(const item of JSON.parse(options_json).items)if(!activeManualModes.get(account_key).includes(item))activeManualModes.get(account_key).push(item);
         }
         const observedAt=now(),hoursOpen=inAccountHours(settings,observedAt);
-        const accounts=db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+        const catalogByKey=new Map();
+        for(const entry of engine.catalog)if(!catalogByKey.has(entry.accountKey))catalogByKey.set(entry.accountKey,entry);
+        const latestEnable=db.query(`SELECT status,reason_code AS reason FROM route_actions WHERE account_key=? AND desired_on=1
+          AND intent_rev=? ORDER BY created_at DESC,rowid DESC LIMIT 1`);
+        const evidence=db.query("SELECT before_quality,evidence_json FROM history WHERE account_key=? AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1");
+        const picture=db.query(`SELECT picture_id,captured_at,preview_html IS NOT NULL AS native,animation IS NOT NULL AS animated
+          FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`);
+        const accounts=[];
+        for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+          o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
             AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
           LEFT JOIN rules r ON r.account_key=a.account_key AND r.selected=1
           LEFT JOIN quality_cycles cycle ON cycle.account_key=a.account_key
           LEFT JOIN account_speeds s ON s.account_key=a.account_key
-          LEFT JOIN recovery_checks c USING(account_key) WHERE present=1 ORDER BY label,account_key`).all().map(account=>{
+          LEFT JOIN recovery_checks c USING(account_key)
+          LEFT JOIN quality_observations o USING(account_key)
+          LEFT JOIN stability_caps cap USING(account_key) WHERE present=1 ORDER BY label,account_key`).iterate()){
           const key=account.account_key;
-          const raw=engine.catalog.find(item=>item.accountKey===key);
+          const raw=catalogByKey.get(key);
           const status=engine.statusByKey.get(key);
-          const routing=account.observed_on===0 ? db.query(`SELECT status,reason_code AS reason FROM route_actions WHERE account_key=? AND desired_on=1
-            AND intent_rev=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(key,account.intent_rev):null;
-          const last=db.query('SELECT before_quality,after_quality,evidence_json FROM history WHERE account_key=? AND mode<>\'html\' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1').get(key);
-          const latestPicture=db.query(`SELECT picture_id,captured_at,preview_html IS NOT NULL AS native,animation IS NOT NULL AS animated
-            FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`).get(key);
-          return {accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
+          const observation=account.observation_failures===null?null:{failures:account.observation_failures,next_at:account.observation_next};
+          const routing=account.observed_on===0?latestEnable.get(key,account.intent_rev):null;
+          const last=evidence.get(key),latestPicture=picture.get(key);
+          accounts.push({accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
             owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
-            nextQualityAt:account.next_quality,qualityFailures:account.failures??0,qualityPhase:account.phase,
+            nextQualityAt:observation?.next_at??account.next_quality,qualityFailures:account.failures??0,qualityPhase:account.phase,
+            observation,usageCap:{percent:account.cap??100,source:account.cap_source??'default',reason:account.cap_reason},
             qualityBlocker:account.blocker,qualityRunState:activeQuality.get(key)??null,
             scheduleSuspended:!!account.schedule_suspended,outsideAccountHours:!hoursOpen && !account.schedule_override,
             importReadyAt:account.import_ready_at>observedAt?account.import_ready_at:null,
@@ -193,8 +205,8 @@ export function apiHandler(app,port,pageAccess) {
             latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
             quota:status?.quota ?? null,resetCredits:status?.resetCredits??null,login:status?.login ?? 'unknown',
             latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null,
-            latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated};
-        });
+            latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated});
+        }
         let nextQualityAt=null;
         if(settings.dynamicWindow){
           const observedAt=now();
@@ -275,6 +287,7 @@ export function apiHandler(app,port,pageAccess) {
           save({code});return fail(code,errorStatus(code));
         } finally {resetting.delete(key);}
       }
+      if(segments[2]==='accounts' && segments[4]==='usage-cap')return json(command(()=>setCap(db,segments[3],body.cap,now())));
       if(segments[2]==='accounts' && segments[4]==='concurrency') {
         if(!app.host.setAccountConcurrency)throw Error('account_concurrency_unavailable');
         const {limit}=body;

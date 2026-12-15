@@ -1,11 +1,24 @@
 import {test,expect} from 'bun:test';
 import {openStore} from '../src/db/open.mjs';
 import {appState,getAccount,getRule,getSettings,saveSettings,syncProviderRules} from '../src/db/catalog.mjs';
-import {inAccountHours} from '../src/domain/account-schedule.mjs';
+import {detectionAllowed,inAccountHours} from '../src/domain/account-schedule.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
 import {userAction} from '../src/runtime/actions.mjs';
 import {enqueue} from '../src/runtime/queue.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
+
+test('手动检测只绕过导入冷却，不绕过账号时段或隔离前的首检限制',()=>{
+  const now=Date.UTC(2026,11,3,12),window={accountHoursEnabled:true,timeZone:'UTC',accountHoursStart:'11:00'};
+  for(const open of [false,true])for(const override of [0,1])for(const pending of [0,1])for(const observed of [0,1,null]){
+    const settings={...window,accountHoursEnd:open?'13:00':'12:00'};
+    for(const ready of [null,now-1,now,now+1]){
+      const account={schedule_override:override,import_pending:pending,observed_on:observed,import_ready_at:ready};
+      const safe=Boolean((open || override) && (!pending || observed===0));
+      expect(detectionAllowed(account,settings,now,true)).toBe(safe);
+      expect(detectionAllowed(account,settings,now,false)).toBe(safe && (ready===null || ready<=now));
+    }
+  }
+});
 
 async function fixture(run,patch={}){
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
@@ -17,7 +30,7 @@ async function fixture(run,patch={}){
     await engine.reload();
   };
   try{
-    save({model:'gpt-test',effort:'medium',probe:false,candy:true,qualityMinutes:20,htmlAuto:false,timeZone:'Asia/Singapore',...patch});
+    save({model:'gpt-test',effort:'medium',probe:false,candy:true,qualityMinutes:20,htmlAuto:false,timeZone:'Asia/Singapore',observationFailureBuckets:1,...patch});
     await engine.reload();await run({db,host,clock,engine,save,tick,add});
   }finally{await engine.stop();db.close();}
 }
@@ -40,7 +53,7 @@ for(const dynamicWindow of [false,true])test(`新导入账号先禁用，冷却�
   expect(getRule(db,'C').next_quality).toBe(ready+20*60000);
 }, {importCooldownMinutes:5,dynamicWindow}));
 
-for(const dynamicWindow of [false,true])test(`未检测的新账号可直接启用，保留首检并按结果隔离：动态 ${dynamicWindow}`,()=>fixture(async({db,host,clock,tick,add})=>{
+for(const dynamicWindow of [false,true])for(const passes of [false,true])test(`首检前手动启用只改变路由：动态 ${dynamicWindow}，首检通过 ${passes}`,()=>fixture(async({db,host,clock,tick,add})=>{
   await add('C');await tick();
   const account=getAccount(db,'C');
   expect(account.observed_on).toBe(0);
@@ -50,10 +63,10 @@ for(const dynamicWindow of [false,true])test(`未检测的新账号可直接启�
   expect(getRule(db,'C').next_quality).toBe(account.import_ready_at);
   clock.advance(5*60000-1);await tick();
   expect(host.calls.filter(([key])=>key==='C')).toEqual([]);
-  host.textReply={outcome:'completed',text:'18'};
+  host.textReply={outcome:'completed',text:passes?'21':'18'};
   clock.advance(1);await tick();await tick();
   expect(host.calls.filter(([key])=>key==='C')).toEqual([['C','candy']]);
-  expect(getAccount(db,'C')).toMatchObject({quality:'degraded',observed_on:0});
+  expect(getAccount(db,'C')).toMatchObject({quality:passes?'healthy':'degraded',observed_on:passes?1:0});
 },{importCooldownMinutes:5,dynamicWindow}));
 
 for(const dynamicWindow of [false,true])test(`冷却期间可手动归类，自动检测仍等待冷却：动态 ${dynamicWindow}`,()=>fixture(async({db,host,clock,tick,add,engine})=>{

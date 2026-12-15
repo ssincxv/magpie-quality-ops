@@ -19,6 +19,7 @@ export function userAction(db,key,enabled,revision,requestId,now) {
     const row=getAccount(db,key);
     if(!row?.present) throw Error('account_unavailable');
     if(row.intent_rev!==revision) throw Error('revision_conflict');
+    if(enabled && db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key))throw Error('observation_conflict');
     if(enabled && row.import_pending && holdsFor(db,key).length)throw Error('import_quality_pending');
     db.query('UPDATE accounts SET intent_rev=intent_rev+1 WHERE account_key=?').run(key);
     db.query("UPDATE route_actions SET status='cancelled' WHERE account_key=? AND status IN ('queued','prepared','uncertain')").run(key);
@@ -45,6 +46,8 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
     const state=appState(db);
     const account=getAccount(db,key);
     if(signal?.aborted || state.worker_epoch!==epoch || !account?.present || account.intent_rev!==action.intent_rev)return false;
+    const observing=!!db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
+    if(observing && action.desired_on)return false;
     if(action.origin==='user')return true;
     if(account.import_pending)return !action.desired_on;
     const open=inAccountHours(getSettings(db),now());
@@ -52,7 +55,7 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
       : !open && !account.schedule_override && !!db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key));
     if(action.desired_on && !open && !account.schedule_override)return false;
     const policy=action.job_id ? db.query('SELECT policy_rev,rule_rev,source FROM jobs WHERE job_id=?').get(action.job_id):null;
-    if(state.paused && !(action.desired_on && ['manual','batch'].includes(policy?.source) && passedDirectQuality(db,action)))return false;
+    if(state.paused && !(!action.desired_on && observing) && !(action.desired_on && ['manual','batch'].includes(policy?.source) && passedDirectQuality(db,action)))return false;
     if(policy && policy.policy_rev!==state.policy_rev)return false;
     if(action.rule_id){
       const rule=db.query('SELECT selected,rule_rev FROM rules WHERE rule_id=? AND account_key=?').get(action.rule_id,key);

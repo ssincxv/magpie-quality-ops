@@ -14,7 +14,7 @@ export function settingsPanel(view,refresh) {
   const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto','accountHoursEnabled'];
   const hourFields=['accountHoursStart','accountHoursEnd'];
   const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
-  const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes'};
+  const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};
   for(const name of steps)nums[name]=name;
   const region=regionSettings(form,persist);
   const action=form.querySelector('[data-ticket-action]');

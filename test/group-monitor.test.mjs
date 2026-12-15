@@ -67,6 +67,10 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
       }),`quota and reset layout at ${width}px`).toBe(true);
     }
     await page.locator('[data-page=settings]').click();
+    expect(await page.getByRole('spinbutton',{name:'确认降智所需独立失败桶'}).inputValue()).toBe('2');
+    const observationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationMinutes===2);
+    await page.getByRole('spinbutton',{name:'观察复测间隔（分钟）'}).press('ArrowUp');
+    expect((await (await observationSaved).json()).settings.observationMinutes).toBe(2);
     const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.detectionConcurrency===1);
     await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'并发'}).press('ArrowDown');
     expect((await (await saved).json()).settings.detectionConcurrency).toBe(1);

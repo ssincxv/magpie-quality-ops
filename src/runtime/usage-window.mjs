@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {noteExposure,readCap} from '../db/stability.mjs';
 import { appState, getSettings } from '../db/catalog.mjs';
 import { enqueue } from './queue.mjs';
 import { preflight } from '../host/eligibility.mjs';
@@ -86,7 +87,7 @@ export class UsageWindow {
       .filter(row=>enabled.has(row.key));
     const byKey=new Map(candidates.map(row=>[row.key,row]));
     for(const [session,lease] of this.sessions){
-      if(!byKey.has(lease.key) || (lease.native || !lease.inflight) && now-lease.last>=idle){
+      if(lease.controller?.signal.aborted || !byKey.has(lease.key) || (lease.native || !lease.inflight) && now-lease.last>=idle){
         lease.controller?.abort();
         this.sessions.delete(session);
         this.expired.set(session,lease.key);
@@ -192,7 +193,7 @@ export class UsageWindow {
     const checks=this.checks;
     if(!checks.has(id)){
       const check=this.engine.host.eligibility(target,model,{refresh:true})
-        .then(snapshot=>snapshot.providerOn===true && !preflight(snapshot))
+        .then(snapshot=>snapshot.providerOn===true && !preflight(snapshot)?snapshot:null)
         .catch(()=>false).finally(()=>checks.delete(id));
       checks.set(id,check);
     }
@@ -239,11 +240,14 @@ export class UsageWindow {
               AND rule_rev=? AND observed_on=1 AND manual<>'manual_off' AND quality='healthy' AND NOT EXISTS(SELECT 1 FROM holds WHERE account_key=?)`).get(key,slot.ruleRev,key);
             const current=getSettings(db);
             if(!allowed || !detectionAllowed(allowed,current,this.engine.now()) || !accountPlan(db,key,current).autoEnabled)continue;
+            const cap=readCap(db,key)?.cap;
+            const five=eligible.quota?.five;
+            if(cap!==undefined && five?.state!=='not_applicable' && (!Number.isFinite(five?.used) || five.used>=cap))continue;
             this.cold=false;this.expired.delete(session);
             const lease=assigned()??{key,inflight:0,last:0};lease.native=false;lease.inflight++;lease.last=this.engine.now();this.sessions.set(session,lease);
             lease.controller??=new AbortController();
             let live=true;
-            return {target,signal:lease.controller.signal,touch:()=>{if(live)lease.last=this.engine.now();},
+            return {target,signal:lease.controller.signal,noteSuccess:()=>noteExposure(db,key,eligible.quota,this.engine.now()),touch:()=>{if(live)lease.last=this.engine.now();},
               release:()=>{if(live){live=false;lease.inflight--;lease.last=this.engine.now();}}};
           }
         await Bun.sleep(100);

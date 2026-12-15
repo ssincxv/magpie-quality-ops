@@ -62,14 +62,15 @@ export async function reconcileDue(engine,time,windowKeys=null) {
         else if(snapshot.cooldown==='clear' && resting)nextLimit=actual.rest_until;
         else nextLimit=retryAt>time ? retryAt : time+60000;
       }
-      const manual=changed && actual.manual==='manual_on' ? 'auto':actual.manual;
+      const observing=!!db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
+      const manual=(changed || observing) && actual.manual==='manual_on' ? 'auto':actual.manual;
       db.query('UPDATE accounts SET quota_check_at=?,limit_check_at=?,manual=?,risk_rev=risk_rev+? WHERE account_key=?').run(nextQuota,nextLimit,manual,Number(changed),key);
       const lateLimit=row.limit_check_at==null || row.limit_check_at<=time;
       const ready=snapshot.cooldown==='clear' && available && snapshot.login==='ok' && snapshot.providerOn===true;
       const upstreamWait=!!cycle?.blocker;
       const retryLimit=holds.includes('limit') && (followUp ? retryAt!==null && retryAt<=time :
         lateLimit && (!windowKeys || windowKeys.has(key) && !holds.includes('quality')));
-      if(detectionAllowed(actual,plan,engine.now()) && !resting && (retryLimit || upstreamWait) &&
+      if(!observing && detectionAllowed(actual,plan,engine.now()) && !resting && (retryLimit || upstreamWait) &&
         ready && (plan.probe||plan.candy) && plan.autoEnabled) {
         const pending=db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state IN ('queued','running')").get(key);
         if(!pending){

@@ -42,14 +42,15 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     expect(await nativeThumb.getAttribute('sandbox')).toBe('');
     expect(await thumbCircle.evaluate(element=>element.getAnimations().some(animation=>animation.playState==='running'))).toBe(true);
     await thumbCircle.evaluate(element=>{element.dataset.existingAnimation='true';});
-    const timeBeforeRefresh=await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime);
-    measurement={model:'gpt-test',at:Date.now(),tps:41};
-    await page.getByText('TPS：gpt-test · 41 TPS',{exact:true}).waitFor();
-    expect(await thumbCircle.getAttribute('data-existing-animation')).toBe('true');
-    expect(await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime)).toBeGreaterThan(timeBeforeRefresh);
     const nameSort=page.locator('[data-account-sort=name]');
-    await nameSort.click();
-    await nameSort.click();
+    for(const tps of [41,43,47]){
+      const timeBeforeRefresh=await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime);
+      measurement={model:'gpt-test',at:Date.now(),tps};
+      await page.getByText(`TPS：gpt-test · ${tps} TPS`,{exact:true}).waitFor();
+      await nameSort.click();await nameSort.click();
+      expect(await thumbCircle.getAttribute('data-existing-animation')).toBe('true');
+      expect(await thumbCircle.evaluate(element=>element.getAnimations()[0].currentTime)).toBeGreaterThan(timeBeforeRefresh);
+    }
     expect(await page.locator('[data-accounts] [data-account]').first().getAttribute('data-account')).toBe('B');
     expect(await thumbCircle.getAttribute('data-existing-animation')).toBe('true');
     await page.emulateMedia({reducedMotion:'reduce'});
@@ -91,7 +92,7 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     expect(await thumbCircle.getAttribute('data-existing-animation')).toBeNull();
     expect(externalRequests).toEqual([]);
   }finally{await browser?.close();await service.stop();}
-},35000);
+},45000);
 
 test('暂停自动检测时，新账号可直接启用、手动单测和清零冷却',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'ops-import-controls-'));
@@ -166,6 +167,10 @@ test('HTML、探针和糖果题单测在列表重绘和页面重载后仍锁定�
       expect(await button.isDisabled(),`${mode} during submission after redraw`).toBe(true);
       await search.fill('');await other.waitFor();
       submit.resolve();await started.promise;
+      const nameSort=page.locator('[data-account-sort=name]');
+      await nameSort.click();await nameSort.click();
+      expect(await button.isDisabled(),`${mode} while running after sorting`).toBe(true);
+      expect(await other.isEnabled()).toBe(true);
       await page.reload();await pair();
       expect(await button.isDisabled(),`${mode} while running after reload`).toBe(true);
       expect(await button.getAttribute('aria-busy')).toBe('true');
@@ -190,6 +195,7 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
   host.eligibility=async account=>account.accountKey==='A'?{...host.status,quota}:host.status;
   host.verifyManagementKey=async()=>{};
   syncAccounts(db,host.rows,'lab');
+  saveSettings(db,1,{observationFailureBuckets:1},now);
   for(const account of host.rows)appendHistory(db,{job_id:`history-${account.accountKey}`,account_key:account.accountKey,source:'manual'},
     {ruleId:null,label:account.label,started:now,finished:now,category:'pass',beforeQuality:'healthy',afterQuality:'healthy',beforeOn:1,actionStatus:'none',evidence:[]},
     {items:['probe'],model:'gpt-test',effort:'medium'});
@@ -358,13 +364,16 @@ test('到期重置卡不显示为可用，剩余卡继续倒计时，确认时�
     expect(await secondAccount.locator('[data-use-reset]').isDisabled()).toBe(true);
     const use=firstAccount.locator('[data-use-reset]');
     await use.locator('.qo-reset-count').getByText('2',{exact:true}).waitFor();
-    await page.clock.setFixedTime(first+1000);
-    await page.locator('[data-page=accounts]').click();
-    await use.locator('.qo-reset-count').getByText('1',{exact:true}).waitFor();
-    expect(await firstAccount.locator('.qo-reset-info').getAttribute('data-reset-until')).toBe(String(last));
+    for(const instant of [first-1,first,first+1,last-1]){
+      const remaining=[first,last].filter(expiry=>expiry>instant);
+      await page.clock.setFixedTime(instant);
+      await page.locator('[data-page=accounts]').click();
+      await use.locator('.qo-reset-count').getByText(String(remaining.length),{exact:true}).waitFor();
+      expect(await firstAccount.locator('.qo-reset-info').getAttribute('data-reset-until')).toBe(String(remaining[0]));
+    }
     await use.click();
     const confirm=page.locator('[data-reset-submit]');await confirm.waitFor();
-    await page.clock.setFixedTime(last+1000);await confirm.click();
+    await page.clock.setFixedTime(last);await confirm.click();
     await page.locator('[data-feedback]').getByText(/未使用重置卡/).waitFor();
     expect(used).toEqual([]);
     expect(await use.isDisabled()).toBe(true);
@@ -973,6 +982,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await clean('image');await page.locator('[data-page=accounts]').click();
     await page.locator('[data-account="A"] [data-open-gallery]').waitFor({state:'detached'});
     await page.locator('[data-page=history]').click();await captured.first().waitFor();expect(await captured.count()).toBe(3);
+    await page.locator('[data-page=settings]').click();
+    const confirmationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationFailureBuckets===1);
+    await page.getByRole('spinbutton',{name:'确认降智所需独立失败桶'}).press('ArrowDown');
+    expect((await confirmationSaved).ok()).toBe(true);
     await page.locator('[data-page=accounts]').click();
     host.textReply={outcome:'completed',text:'18'};
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();

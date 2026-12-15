@@ -83,12 +83,19 @@ test('桌面引导只读宿主资源，服务重启后沿用已保存密钥且�
     const connection=await post('connect',{pageAccess:access});
     expect(connection.status).toBe(200);
     expect((await connection.json()).token).toMatch(/^[0-9a-f]{64}$/);
-    acceptedKey='replacement-gateway-key';
-    const denied=await post('connect',{pageAccess:access});
-    expect(denied.status).toBe(401);
-    expect(await denied.json()).toMatchObject({error:{code:'gateway_key_rejected'}});
-    expect((await post('pair',{gatewayKey:acceptedKey})).status).toBe(200);
-    expect((await post('connect',{pageAccess:access})).status).toBe(200);
+    for(const key of ['replacement-gateway-key','third-gateway-key','saved-gateway-key']){
+      const oldKey=acceptedKey;
+      acceptedKey=key;
+      for(const pageAccess of [previous,access]){
+        const denied=await post('connect',{pageAccess});
+        expect(denied.status).toBe(401);
+        if(pageAccess===access)expect(await denied.json()).toMatchObject({error:{code:'gateway_key_rejected'}});
+      }
+      expect((await post('pair',{gatewayKey:oldKey})).status).toBe(401);
+      expect((await post('pair',{gatewayKey:acceptedKey})).status).toBe(200);
+      expect((await post('connect',{pageAccess:access})).status).toBe(200);
+      expect((await post('connect',{pageAccess:previous})).status).toBe(401);
+    }
     values.delete('shared-gateway');
     expect((await post('connect',{pageAccess:access})).status).toBe(401);
   } finally {await service?.stop();}
