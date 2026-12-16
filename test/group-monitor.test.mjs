@@ -51,6 +51,15 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     const quotaCell=page.locator('[data-account="A"] .qo-cell-quota');
     for(const width of [320,1280]){
       await page.setViewportSize({width,height:780});
+      expect(await page.locator('[data-account="A"]').evaluate(row=>{
+        const detail=row.querySelector('.qo-route-detail');
+        const original=detail.textContent;
+        const center=selector=>{const bounds=row.querySelector(selector).getBoundingClientRect();return bounds.top+bounds.height/2;};
+        try{
+          detail.textContent='调度说明\n第二行';detail.style.whiteSpace='pre-line';
+          return Math.abs(center('.qo-cell-quality .qo-status-image')-center('.qo-route-toggle'));
+        }finally{detail.textContent=original;detail.style.removeProperty('white-space');}
+      }),`routing and quality centers at ${width}px`).toBeLessThan(1);
       expect(await quotaCell.evaluate(cell=>{
         const [five,week]=cell.querySelectorAll('.qo-quota-line');
         if(five?.firstElementChild.textContent!=='5 小时' || week?.firstElementChild.textContent!=='周额度')return false;
@@ -66,8 +75,29 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
           Math.abs(center(reset)-center(use))<1 && use.getBoundingClientRect().right<=cell.getBoundingClientRect().right;
       }),`quota and reset layout at ${width}px`).toBe(true);
     }
+    const capButton=page.locator('[data-account="A"]').getByRole('button',{name:/5 小时用量上限：100%/});
+    await capButton.click();
+    const capEditor=page.locator('[data-account="A"]').getByRole('textbox',{name:/5 小时用量上限/});
+    await capEditor.fill('85');
+    const capSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/accounts/A/usage-cap' && response.request().method()==='PUT');
+    await capEditor.press('Enter');
+    expect((await (await capSaved).json()).cap).toBe(85);
+    await page.locator('[data-account="A"]').getByRole('button',{name:/5 小时用量上限：85%/}).waitFor();
     await page.locator('[data-page=settings]').click();
-    expect(await page.getByRole('spinbutton',{name:'确认降智所需独立失败桶'}).inputValue()).toBe('2');
+    expect(await page.getByRole('region',{name:'账号 5 小时动态限额'}).isVisible()).toBe(true);
+    const autoCap=page.getByRole('region',{name:'账号 5 小时动态限额'}).getByRole('switch',{name:'自动调整 5 小时上限'});
+    expect(await autoCap.isChecked()).toBe(true);
+    for(const [setting,label,initial] of [['usageCapDecreaseWindows','自动降额所需 5 小时窗口数',3],['usageCapIncreaseWindows','自动升额所需 5 小时窗口数',5]]){
+      const field=page.getByRole('region',{name:'账号 5 小时动态限额'}).getByRole('spinbutton',{name:label});
+      expect(await field.inputValue()).toBe(String(initial));
+      const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.[setting]===initial+1);
+      await field.press('ArrowUp');
+      expect((await (await saved).json()).settings[setting]).toBe(initial+1);
+    }
+    const autoCapSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.autoUsageCap===false);
+    await autoCap.click();
+    expect((await (await autoCapSaved).json()).settings.autoUsageCap).toBe(false);
+    expect(await page.getByRole('spinbutton',{name:'几个时段检测失败后确认降智'}).inputValue()).toBe('2');
     const observationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationMinutes===2);
     await page.getByRole('spinbutton',{name:'观察复测间隔（分钟）'}).press('ArrowUp');
     expect((await (await observationSaved).json()).settings.observationMinutes).toBe(2);

@@ -432,10 +432,14 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await page.locator('[data-account="A"] .qo-reset-info').isVisible()).toBe(false);
     expect(await page.locator('[data-account="A"] [data-use-reset]').isDisabled()).toBe(true);
     const unlimited=page.getByRole('button',{name:'ChatGPT A 网关并发上限：不限'});
-    const pill=page.locator('[data-account="A"] .qo-seat-load');
+    const pill=page.locator('[data-account="A"] .qo-seat-load').filter({hasText:'网关并发'});
     await page.locator('[data-account="A"] .qo-subscription-term').waitFor();
     const usageModel=page.locator('[data-account="A"] .qo-model-activity');
     expect(await usageModel.count()).toBe(0);
+    host.accountConcurrency=async()=>new Map([['A',{used:2,limit:0,override:null}]]);
+    await page.locator('[data-account="A"] .qo-seat-load').getByText('网关并发 2 /').waitFor();
+    host.accountConcurrency=async()=>new Map([['A',{used:3,limit:0,override:null}]]);
+    await page.locator('[data-account="A"] .qo-seat-load').getByText('网关并发 3 /').waitFor();
     activity={...activity,running:false,tps:64.2};
     await page.locator('[data-page=accounts]').click();
     await usageModel.getByText('TPS：gpt-test · 64.2 TPS',{exact:true}).waitFor();
@@ -866,7 +870,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
         }
         if(section==='settings'){
           const gaps=await page.locator('.qo-settings-stack > section').evaluateAll(cards=>cards.slice(1).map((card,index)=>card.getBoundingClientRect().top-cards[index].getBoundingClientRect().bottom));
-          expect(gaps.length).toBe(3);
+          expect(gaps.length).toBe(4);
           for(const gap of gaps){expect(gap).toBeGreaterThanOrEqual(8);expect(gap).toBeLessThanOrEqual(24);}
         }
         if(previewDirectory && width===1440){
@@ -894,9 +898,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.5'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.7'}}),{times:1});
     await page.getByRole('link',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.5 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.7 已是最新。'}).waitFor();
     expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);
@@ -984,7 +988,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-page=history]').click();await captured.first().waitFor();expect(await captured.count()).toBe(3);
     await page.locator('[data-page=settings]').click();
     const confirmationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationFailureBuckets===1);
-    await page.getByRole('spinbutton',{name:'确认降智所需独立失败桶'}).press('ArrowDown');
+    await page.getByRole('spinbutton',{name:'几个时段检测失败后确认降智'}).press('ArrowDown');
     expect((await confirmationSaved).ok()).toBe(true);
     await page.locator('[data-page=accounts]').click();
     host.textReply={outcome:'completed',text:'18'};

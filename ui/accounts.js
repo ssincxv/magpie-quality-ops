@@ -190,12 +190,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   function flushRows(){
     if(deferredRows)setTimeout(()=>{if(deferredRows)render();},0);
   }
-  function editConcurrency(button,account,maximum){
-    const key=account.accountKey,initial=account.concurrency?.override??null;
+  function editAccountLimit(button,account,maximum,usageCap=false){
+    const key=account.accountKey,initial=usageCap?account.usageCap.percent:account.concurrency?.override??null;
+    const label=usageCap?'5 小时用量上限':'网关并发上限';
     const field=create('input','qo-seat-limit qo-seat-limit-input');
-    field.inputMode='numeric';field.value=initial??'';field.placeholder='继承';
-    field.title=`网关并发上限：0 表示不限，留空继承，最大 ${maximum}。Esc 取消。`;
-    field.setAttribute('aria-label',`${account.label} 网关并发上限`);
+    field.inputMode='numeric';field.value=initial??'';field.placeholder=usageCap?'':'继承';
+    field.title=usageCap?'输入 1～100 的整数，Enter 保存，Esc 取消。':`网关并发上限：0 表示不限，留空继承，最大 ${maximum}。Esc 取消。`;
+    field.setAttribute('aria-label',`${account.label} ${label}`);
     seatEditors.add(key);
     button.replaceWith(field);field.focus({preventScroll:true});field.select();
     let cancelled=false,restoreFocus=false;
@@ -208,17 +209,23 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const raw=field.value.trim(),limit=raw===''?null:Number(raw);
       try{
         if(cancelled)return;
-        if(raw && (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit>maximum)){
+        if(usageCap && (!/^\d+$/.test(raw) || limit<1 || limit>100)){
+          notify('5 小时用量上限请输入 1～100 的整数。');return;
+        }
+        if(!usageCap && raw && (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit>maximum)){
           notify(`网关并发请输入 0 至 ${maximum} 的整数，或留空继承。`);return;
         }
         if(limit===initial)return;
         field.readOnly=true;field.setAttribute('aria-busy','true');
-        const result=await api.write(`accounts/${key}/concurrency`,'PUT',{limit});
+        const result=await api.write(`accounts/${key}/${usageCap?'usage-cap':'concurrency'}`,'PUT',usageCap?{cap:limit}:{limit});
         const current=view.data.accounts.find(row=>row.accountKey===key);
-        if(current)current.concurrency=result;
-        account.concurrency=result;
-        const saved=result.limit===0?'不限':result.limit??'待确认';
-        button.textContent=saved;button.setAttribute('aria-label',`${account.label} 网关并发上限：${saved}`);
+        const property=usageCap?'usageCap':'concurrency';
+        const value=usageCap?{percent:result.cap,source:result.source,reason:result.reason}:result;
+        if(current)current[property]=value;
+        account[property]=value;
+        const saved=usageCap?`${result.cap}%`:result.limit===0?'不限':result.limit??'待确认';
+        if(usageCap)button.title='手动 · 仅限制插件代理的新业务请求';
+        button.textContent=saved;button.setAttribute('aria-label',`${account.label} ${label}：${saved}`);
         void refresh().catch(()=>{});
       }catch(error){notify(error.message);}
       finally{
@@ -326,7 +333,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
     if(row.owner==='uncertain') return '调度待核对';
-    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':row.holds.length?'新账号 · 等待质量检测通过':'新账号 · 可手动启用';
+    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':row.holds.length?'新账号 · 等待质量检测通过':'新账号';
     if(row.outsideAccountHours)return '非账号启用时段';
     if(row.observedOn===false && row.quality==='healthy'){
       if(row.holds.length)return `满血 · ${row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、')}`;
@@ -428,7 +435,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const limitButton=create('button','qo-seat-limit',String(maximum));limitButton.type='button';
         limitButton.disabled=!view.data.online;
         limitButton.setAttribute('aria-label',`${account.label} 网关并发上限：${maximum}`);
-        limitButton.onclick=()=>editConcurrency(limitButton,account,concurrencyMax);usage.append(limitButton);
+        limitButton.onclick=()=>editAccountLimit(limitButton,account,concurrencyMax);usage.append(limitButton);
       }else usage.append(String(maximum));
       metrics.append(usage);
       if(account.observation)metrics.append(create('span','qo-model-activity',`观察中 · ${account.observation.failures} 个失败桶`));
@@ -436,20 +443,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const cap=account.usageCap;
         const usedPercent=account.quota?.five?.used;
         const usageText=Number.isFinite(usedPercent)?`${usedPercent}%`:'未知';
-        const button=create('button','qo-seat-limit',`5 小时 ${usageText} / ${cap.percent}%`);
+        const limit=create('span','qo-seat-load',`5 小时 ${usageText} / `);
+        const button=create('button','qo-seat-limit',`${cap.percent}%`);
         button.type='button';
+        button.setAttribute('aria-label',`${account.label} 5 小时用量上限：${cap.percent}%`);
         button.title=`${{default:'默认',manual:'手动',auto:cap.reason==='stable_exposure'?'自动：实载窗口稳定':'自动：相近用量反复异常后恢复'}[cap.source]} · 仅限制插件代理的新业务请求`;
-        button.onclick=async()=>{
-          const input=window.prompt('5 小时用量上限（1～100）',String(cap.percent));
-          if(input===null)return;
-          try{
-            const updated=await api.write(`accounts/${account.accountKey}/usage-cap`,'PUT',{cap:Number(input)});
-            account.usageCap={percent:updated.cap,source:updated.source,reason:updated.reason};
-            button.textContent=`5 小时 ${usageText} / ${updated.cap}%`;
-            button.title='手动 · 仅限制插件代理的新业务请求';
-          }catch{notify('保存上限失败，请输入 1～100 的整数。');}
-        };
-        metrics.append(button);
+        button.onclick=()=>editAccountLimit(button,account,100,true);
+        limit.append(button);metrics.append(limit);
       }
       if(account.windowRole){
         const role=create('span','qo-window-role',roleLabels[account.windowRole]);
@@ -511,7 +511,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       quotaControls.append(query,values,resetRefresh,resetRow);
       quota.append(quotaControls,quotaStatus);
       syncQuota(quota,account);
-      const quality=create('td','qo-cell-quality');quality.append(qualityBadge(account.quality,account.beforeQuality));
+      const quality=create('td','qo-cell-quality'),qualityControl=create('div','qo-quality-control');
+      qualityControl.append(qualityBadge(account.quality,account.beforeQuality));quality.append(qualityControl);
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',`${account.label} 调度`);
       const needsCheck=account.importPending && account.observedOn===false && account.holds.length>0;
@@ -651,5 +652,21 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     for(const node of body.querySelectorAll('[data-import-ready-at]'))paintImportCooldown(node,now);
     if(orderChanged && sort==='rest')render();
   }
-  return {render,updateCountdowns,clearCache:()=>quotaMessages.clear()};
+  function updateConcurrency(readings){
+    const values=new Map((readings??[]).map(reading=>[reading.accountKey,reading]));
+    for(const account of view.data.accounts){
+      const next=values.get(account.accountKey);
+      if(!next || JSON.stringify(next)===JSON.stringify(account.concurrency))continue;
+      account.concurrency=next;
+      const row=body.querySelector(`[data-account="${CSS.escape(account.accountKey)}"]`);
+      const usage=[...row?.querySelectorAll('.qo-seat-load')??[]].find(node=>node.title?.startsWith('Magpie 网关当前占用'));
+      if(!usage)continue;
+      const maximum=next.limit===0?'不限':next.limit??'待确认';
+      usage.firstChild.textContent=`网关并发 ${next.used??'—'} / `;
+      usage.title=`Magpie 网关当前占用 ${next.used??'待查询'}，账号上限 ${maximum}；与质量检测并发分开统计`;
+      const button=usage.querySelector('.qo-seat-limit:not(.qo-seat-limit-input)');
+      if(button){button.textContent=maximum;button.setAttribute('aria-label',`${account.label} 网关并发上限：${maximum}`);}
+    }
+  }
+  return {render,updateCountdowns,updateConcurrency,clearCache:()=>quotaMessages.clear()};
 }

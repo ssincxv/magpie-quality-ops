@@ -15,6 +15,13 @@ function quotaOrder(left,right){
   return remaining(right.quota?.five)-remaining(left.quota?.five) || rightWeek-leftWeek;
 }
 
+function qualityOrder(account){
+  const full=account.quota?.five?.state==='full' || account.quota?.five?.used>=100;
+  if(account.quality==='healthy')return full?1:0;
+  if(account.quality==='degraded')return 2;
+  return 3;
+}
+
 export function listedAccounts(accounts,query,sort,reverse,now=Date.now()){
   const needle=query.trim().toLowerCase();
   const visible=accounts.filter(account=>!needle || [account.label,account.user,account.plan]
@@ -22,6 +29,9 @@ export function listedAccounts(accounts,query,sort,reverse,now=Date.now()){
   const direction=reverse?-1:1;
   return visible.sort((left,right)=>{
     if(sort==='quota')return direction*(quotaOrder(left,right) || nameOrder(left,right));
+    if(sort==='quality'){
+      return direction*(qualityOrder(left)-qualityOrder(right)) || nameOrder(left,right);
+    }
     if(sort==='routing'){
       const rank=account=>account.observedOn===null?2:Number(account.observedOn===reverse);
       return rank(left)-rank(right) || nameOrder(left,right);

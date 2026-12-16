@@ -1,3 +1,5 @@
+import {defaults} from '../domain/settings.mjs';
+
 const day=86400000;
 export const readCap=(db,key)=>db.query('SELECT * FROM stability_caps WHERE account_key=?').get(key);
 
@@ -16,7 +18,7 @@ export function noteExposure(db,key,quota,now){
     DO UPDATE SET last_at=excluded.last_at,requests=requests+1`).run(key,end,now);
 }
 
-export function noteStability(db,key,quota,outcome,context,started,finished){
+export function noteStability(db,key,quota,outcome,context,started,finished,{autoUsageCap=true,usageCapDecreaseWindows=defaults.usageCapDecreaseWindows,usageCapIncreaseWindows=defaults.usageCapIncreaseWindows}=defaults){
   const five=quota?.five;
   const readAt=quota?.report?.readAt;
   const usable=Number.isFinite(five?.used) && five.resetAt>started && readAt<=started && started-readAt<=60000;
@@ -26,7 +28,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished){
   const cutoff=finished-30*day;
   db.query('DELETE FROM stability_samples WHERE account_key=? AND observed_at<?').run(key,cutoff);
   db.query('DELETE FROM stability_exposure WHERE account_key=? AND window_end<?').run(key,cutoff);
-  if(!usable || !['healthy','recovered'].includes(outcome) || !exposure || exposure.last_at>started)return;
+  if(!autoUsageCap || !usable || !['healthy','recovered'].includes(outcome) || !exposure || exposure.last_at>started)return;
   const current=readCap(db,key);
   if(current?.adjusted_window===five.resetAt || started<=(current?.manual_at??0))return;
   const samples=db.query(`SELECT observed_at,window_end,used,outcome,context_json FROM stability_samples
@@ -47,7 +49,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished){
       count++;support+=2**(-(finished-observed_at)/(14*day));maximum=Math.max(maximum,used);
     }
     const cap=Math.min(current.cap+1,Math.floor(maximum));
-    if(count>=5 && support>=4 && cap>current.cap){
+    if(count>=usageCapIncreaseWindows && support>=usageCapIncreaseWindows*4/5 && cap>current.cap){
       db.query("UPDATE stability_caps SET cap=?,adjusted_window=?,reason='stable_exposure' WHERE account_key=?").run(cap,five.resetAt,key);
     }
     return;
@@ -71,7 +73,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished){
       detail.model!==latest.detail.model || !(Math.abs(sample.used-latest.sample.used)<=5))continue;
     count++;support+=2**(-(finished-sample.observed_at)/(14*day));minimum=Math.min(minimum,sample.used);
   }
-  if(count<3 || support<2)return;
+  if(count<usageCapDecreaseWindows || support<usageCapDecreaseWindows*2/3)return;
   const cap=Math.max(1,Math.floor(minimum-2));
   if(cap>=(current?.cap??100))return;
   db.query(`INSERT INTO stability_caps VALUES (?,?,'auto',0,?,'recurrent_recovery') ON CONFLICT(account_key) DO UPDATE SET

@@ -231,7 +231,7 @@ export class Engine {
         timeZone:settingsNow.timeZone,accountHours:inAccountHours(settingsNow,started),
         recoveryMs:priorObservation && cycle.passed?finished-priorObservation.started_at:null,
         reviewRequired:!!cycle.first && load>0,
-      },started,finished);
+      },started,finished,settingsNow);
       let changed=false;
       const add=reason=>{changed=!!db.query('INSERT OR IGNORE INTO holds VALUES (?,?,?,?)').run(job.account_key,reason,job.rule_id,finished).changes || changed;};
       const remove=reason=>{changed=!!db.query('DELETE FROM holds WHERE account_key=? AND reason=?').run(job.account_key,reason).changes || changed;};

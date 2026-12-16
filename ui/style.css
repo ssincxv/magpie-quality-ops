@@ -142,6 +142,9 @@
     justify-items: start;
     gap: 2px;
   }
+  #quality-ops-plugin .qo-accounts-table { --qo-route-control-height: 31px; }
+  #quality-ops-plugin .qo-accounts-table :is(.qo-cell-quality,.qo-cell-route) { vertical-align: top; }
+  #quality-ops-plugin .qo-quality-control { display: flex; align-items: center; min-height: var(--qo-route-control-height); }
   #quality-ops-plugin .qo-route-detail {
     color: var(--qo-muted);
     font-size: 11px;
@@ -156,7 +159,7 @@
     place-content: center;
     align-items: center;
     gap: 6px;
-    min-height: 31px;
+    min-height: var(--qo-route-control-height);
     padding: 0 3px;
     border: 0;
     border-radius: 999px;
@@ -685,6 +688,7 @@
     #quality-ops-plugin .qo-settings-grid { grid-template-columns: minmax(0, 1fr); }
   }
   @media (pointer: coarse) {
+    #quality-ops-plugin .qo-accounts-table { --qo-route-control-height: 44px; }
     #quality-ops-plugin :is(.qo-nav button, .qo-button, .qo-filter, .qo-option, .qo-check, .qo-text-button, .qo-thumb, .qo-run-option, .qo-account-link, .qo-route-toggle) { min-height: 44px; }
     #quality-ops-plugin .qo-delete { width: 44px; min-height: 44px; }
     #quality-ops-plugin .qo-history-table tbody tr .qo-log-delete { min-width: 44px; }
@@ -1021,7 +1025,7 @@
   #quality-ops-plugin .qo-icon-refresh { min-height: 25px; padding: 0; }
   #quality-ops-plugin .qo-run-option { min-height: 28px; font-size: 11.5px; }
   #quality-ops-plugin .qo-run-icon { width: 22px; height: 22px; }
-  #quality-ops-plugin .qo-route-toggle { min-height: 28px; }
+  #quality-ops-plugin .qo-accounts-table { --qo-route-control-height: 28px; }
   #quality-ops-plugin .qo-input:not(.qo-model-control):not(.qo-round-input):not(.qo-picker) { padding-block: 3px; }
   #quality-ops-plugin .qo-secret-field { min-height: 33px; padding-inline: 9px 3px; border-radius: 8px; }
   #quality-ops-plugin .qo-secret-field input { height: 31px; }

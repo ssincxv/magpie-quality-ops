@@ -120,6 +120,14 @@ async function openHistory(key){
   await detail.reset();
 }
 const accounts=accountPanel(view,refresh,openHistory,run,id=>waitFor(`actions/${id}`,['queued','prepared','sent'],['confirmed']),gallery);
+let concurrencyPending=false;
+async function refreshConcurrency(){
+  if(!api.connected || view.page!=='accounts' || view.detail || concurrencyPending)return;
+  concurrencyPending=true;
+  try{const result=await api.get('concurrency');accounts.updateConcurrency(result.accounts);}
+  catch{}
+  finally{concurrencyPending=false;}
+}
 back.onclick=()=>{
   view.detail=null;accountDetail.hidden=true;overview.hidden=false;
   if(!listPosition)return;
@@ -153,3 +161,4 @@ dialog.querySelector('[value=confirm]').onclick=invoke(async()=>{
 window.addEventListener('keydown',()=>root.setAttribute('data-keyboard',''));window.addEventListener('pointerdown',()=>root.removeAttribute('data-keyboard'));
 void invoke(connectSaved)();
 setInterval(()=>{if(api.connected && !document.hidden)void refresh().catch(error=>notify(error.message));},5000);
+setInterval(()=>{void refreshConcurrency();},1000);

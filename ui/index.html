@@ -44,7 +44,7 @@
   <button type="button" class="qo-button" data-new-group>新建分组</button>
   <div class="qo-run-progress" data-run-progress data-state="idle"><i class="qo-monitor-glyph" aria-hidden="true"></i><span data-progress-label>待检测</span><b data-progress-value>0%</b><div role="progressbar" aria-label="检测进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div></div>
   <button type="button" class="qo-text-button" data-move-selected hidden>移动所选账号</button>
-  <label class="qo-mobile-sort">排序 <select data-mobile-sort class="qo-input"><option value="name">账号升序</option><option value="-name">账号降序</option><option value="quota">额度从多到少</option><option value="-quota">额度从少到多</option><option value="routing">启用优先</option><option value="-routing">禁用优先</option><option value="rest">静置剩余从短到长</option><option value="-rest">静置剩余从长到短</option></select></label>
+  <label class="qo-mobile-sort">排序 <select data-mobile-sort class="qo-input"><option value="name">账号升序</option><option value="-name">账号降序</option><option value="quota">额度从多到少</option><option value="-quota">额度从少到多</option><option value="quality">满血优先</option><option value="-quality">降智优先</option><option value="routing">启用优先</option><option value="-routing">禁用优先</option><option value="rest">静置剩余从短到长</option><option value="-rest">静置剩余从长到短</option></select></label>
   </div><dialog class="qo-dialog qo-group-dialog" data-group-dialog aria-labelledby="qo-group-dialog-title">
     <h3 id="qo-group-dialog-title"></h3><input class="qo-input" data-group-name aria-label="新分组名称" maxlength="64" autocomplete="off" required>
     <p data-group-message role="status"></p><div class="qo-actions"><button type="button" class="qo-button" data-group-cancel>取消</button><button type="button" class="qo-button qo-primary" data-group-submit></button></div>
@@ -56,7 +56,7 @@
         <thead>
           <tr>
             <th scope="col"><span class="qo-sr">选择账号</span></th>
-            <th scope="col"><button type="button" class="qo-column-sort" data-account-sort="name">订阅 / 账号<span aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="quota">额度<span aria-hidden="true"></span></button></th><th scope="col">账号质量</th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="routing">调度<span aria-hidden="true"></span></button></th><th scope="col">HTML 截图</th><th scope="col" class="qo-rest-heading"><button type="button" class="qo-column-sort" data-account-sort="rest" title="按静置剩余时长排序">静置时间<span aria-hidden="true"></span></button></th><th scope="col">手动检测</th>
+            <th scope="col"><button type="button" class="qo-column-sort" data-account-sort="name">订阅 / 账号<span aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="quota">额度<span aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="quality">账号质量<span aria-hidden="true"></span></button></th><th scope="col"><button type="button" class="qo-column-sort" data-account-sort="routing">调度<span aria-hidden="true"></span></button></th><th scope="col">HTML 截图</th><th scope="col" class="qo-rest-heading"><button type="button" class="qo-column-sort" data-account-sort="rest" title="按静置剩余时长排序">静置时间<span aria-hidden="true"></span></button></th><th scope="col">手动检测</th>
           </tr>
         </thead>
         <tbody data-accounts></tbody>
@@ -201,7 +201,7 @@
           <label class="qo-option cursor-interaction"><input type="checkbox" name="probe" checked><b>Codex 门票探针</b></label>
           <label class="qo-option cursor-interaction"><input type="checkbox" name="candy" checked><b>糖果测试</b></label>
         </fieldset></div></template>
-        <h3>质量检测与冷却规则</h3>
+        <h3>满血监测与冷却规则</h3>
         <div class="qo-fields">
           <label class="qo-field"><span>满血自动检测频率</span><select name="qualityPeriod" class="qo-input qo-picker cursor-interaction" data-period="quality"></select></label>
           <label class="qo-field" data-custom="quality" hidden><span>自定义间隔（分钟）</span><input type="number" name="qualityCustom" class="qo-input" min="1" value="30" required disabled></label>
@@ -218,8 +218,8 @@
         <div class="qo-setting-line qo-number-row"><label for="qo-observation-minutes"><b>观察复测间隔（分钟）</b></label>
           <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-observation-minutes" name="observationMinutes" class="qo-round-input" min="1" max="60" value="1" required></div>
         </div>
-        <div class="qo-setting-line qo-number-row"><label for="qo-observation-buckets"><b>确认降智所需独立失败桶</b></label>
-          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-observation-buckets" name="observationFailureBuckets" class="qo-round-input" min="1" max="60" value="2" required></div>
+        <div class="qo-setting-line qo-number-row"><div><label for="qo-observation-buckets"><b>几个时段检测失败后确认降智</b></label><p class="qo-field-hint" id="qo-observation-help">从首次明确失败起，按当时的满血检测间隔划分时段。同一时段内，手动和自动检测失败合计只算一次。例如间隔 5 分钟，前后两个时段各失败一次，才算 2 次。</p></div>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-observation-buckets" name="observationFailureBuckets" class="qo-round-input" min="1" max="60" value="2" aria-describedby="qo-observation-help" required></div>
         </div>
         <label class="qo-setting-line cursor-interaction"><b>降智阶梯冷却</b><input type="checkbox" name="restEnabled" role="switch" class="qo-toggle" checked></label>
         <div data-rest-field>
@@ -238,11 +238,25 @@
           <div class="qo-setting-line qo-number-row"><label for="qo-last-rest"><b>连续第 4 次及以后（分钟）</b></label>
             <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-last-rest" name="lastRestMinutes" class="qo-round-input" min="1" max="10080" value="1440" required inputmode="numeric"></div>
           </div>
-          <p class="qo-field-hint">后一档不短于前一档。完整复测通过后恢复满血周期。</p>
         </div>
       </section>
 
-      <div class="qo-settings-stack"><section class="qo-settings-panel" aria-labelledby="qo-html-title">
+      <div class="qo-settings-stack">
+      <section class="qo-settings-panel" aria-labelledby="qo-usage-cap-title">
+        <h3 id="qo-usage-cap-title">账号 5 小时动态限额</h3>
+        <label class="qo-setting-line cursor-interaction"><b>自动调整 5 小时上限</b><input type="checkbox" name="autoUsageCap" role="switch" class="qo-toggle" checked aria-describedby="qo-auto-cap-help"></label>
+        <div class="qo-setting-line qo-number-row"><label for="qo-cap-decrease"><b>自动降额所需 5 小时窗口数</b></label>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-cap-decrease" name="usageCapDecreaseWindows" class="qo-round-input" min="1" max="60" value="3" required></div>
+        </div>
+        <div class="qo-setting-line qo-number-row"><label for="qo-cap-increase"><b>自动升额所需 5 小时窗口数</b></label>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-cap-increase" name="usageCapIncreaseWindows" class="qo-round-input" min="1" max="60" value="5" required></div>
+        </div>
+        <p class="qo-field-hint">同一个额度窗口只算一次。降额看相近用量下异常后快速恢复的窗口；升额看已结束且实际承载业务的稳定窗口。</p>
+        <p class="qo-field-hint" id="qo-auto-cap-help">关闭后不再自动升降上限，现有上限继续生效，仍可手动修改。账号检测不受影响。</p>
+        <p class="qo-field-hint">上限按账号单独设置。在「账号监测」中点击斜杠右侧的百分比，输入 1 到 100，按 Enter 保存或按 Esc 取消。左侧用量未知时也能编辑。</p>
+        <p class="qo-field-hint">开启自动调整时，插件根据实际负载谨慎调整上限。达到上限只限制插件代理的新请求，不改变账号路由顺序。</p>
+      </section>
+      <section class="qo-settings-panel" aria-labelledby="qo-html-title">
         <h3 id="qo-html-title">HTML 检测</h3>
         <div class="qo-field">
           <div class="qo-field-heading"><label for="qo-html-prompt">HTML 提示词</label><button type="button" class="qo-text-button cursor-interaction" data-reset-html-prompt>恢复鹈鹕题</button></div>
@@ -313,7 +327,7 @@
         <div class="qo-about-row">
           <div class="qo-about-heading">
             <h3 id="qo-about-title">关于质量运维</h3>
-            <span class="qo-muted qo-version">v0.1.6</span>
+            <span class="qo-muted qo-version">v0.1.7</span>
           </div>
           <div class="qo-actions qo-about-actions">
             <a class="qo-button cursor-interaction" aria-disabled="true" aria-label="检查更新" title="本地开发包暂无发布源" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span><span class="qo-update-label">检查更新</span></a>

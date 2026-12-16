@@ -11,7 +11,7 @@ export function settingsPanel(view,refresh) {
   const renderGroups=groupEditor(view,refresh,persist);
   const form=document.querySelector('#qo-settings-form'), fields=form.elements;
   const wheels=[...form.querySelectorAll('.qo-round-input')].map(setupRoundsWheel);
-  const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto','accountHoursEnabled'];
+  const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto','accountHoursEnabled','autoUsageCap'];
   const hourFields=['accountHoursStart','accountHoursEnd'];
   const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
   const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};
@@ -161,6 +161,7 @@ export function settingsPanel(view,refresh) {
     for(const name of flags) fields[name].checked=settings[name];
     for(const name of hourFields)fields[name].value=settings[name];
     for(const [key,name] of Object.entries(nums)) fields[name].value=settings[key];
+    for(const name of ['usageCapDecreaseWindows','usageCapIncreaseWindows'])fields[name].value=settings[name];
     for(const [index,name] of steps.entries())fields[name].min=String(index?settings[steps[index-1]]:1);
     for(const key of ['quality','html']) {
       const minutes=settings[`${key}Minutes`];fields[`${key}Period`].value=periods.includes(minutes) ? String(minutes):'custom';fields[`${key}Custom`].value=minutes;
@@ -187,6 +188,7 @@ export function settingsPanel(view,refresh) {
     input.addEventListener('change',commit);
   }
   for(const [setting,name] of Object.entries(nums))saveNumber(fields[name],setting);
+  for(const name of ['usageCapDecreaseWindows','usageCapIncreaseWindows'])saveNumber(fields[name],name);
   fields.dynamicWindow.onchange=invoke(()=>persist({dynamicWindow:fields.dynamicWindow.checked}));
   saveNumber(fields.idleMinutes,'idleMinutes');
   saveNumber(fields.coldStartCount,'coldStartCount');

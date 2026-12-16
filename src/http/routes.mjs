@@ -12,7 +12,7 @@ import {setCap} from '../db/stability.mjs';
 const routes = [
   ['run-progress','GET'],
   ['groups','POST'],
-  ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
+  ['pair','POST'],['connect','POST'], ['overview','GET'],['concurrency','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
   ['github/open','POST'],
   ['ticket-setup','GET'],['ticket-setup/enable','POST'],['ticket-setup/restore','POST'],
   ['accounts/[^/]+/quota','POST'],
@@ -109,6 +109,11 @@ export function apiHandler(app,port,pageAccess) {
         return json(app.sessions.issue());
       }
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
+      if(path==='/api/concurrency') {
+        if(!engine.catalog.length)await engine.reload();
+        const readings=await app.host.accountConcurrency?.(engine.catalog) ?? new Map();
+        return json({accounts:[...readings].map(([accountKey,reading])=>({accountKey,...reading}))});
+      }
       if(path==='/api/github/open'){
         const url=repositoryLink(getSettings(db).repository,body.target??null);
         const time=now();

@@ -9,21 +9,25 @@ test('只用有实载的独立窗口降额，手动改值后不复用旧证据',
   try{
     syncAccounts(db,new FakeHost().rows,'lab');
     const base=Date.UTC(2026,0,1),hour=3600000;
-    const incident=(index,exposed=true)=>{
+    const incident=(index,exposed=true,autoUsageCap=true,usageCapDecreaseWindows=3)=>{
       const started=base+index*5*hour,windowEnd=started+hour;
       const quota={five:{used:75,resetAt:windowEnd},report:{readAt:started-1000}};
       if(exposed)noteExposure(db,'A',quota,started-1);
       const context={load:1,model:'gpt-test'};
-      noteStability(db,'A',quota,'first_failure',context,started,started+1000);
-      noteStability(db,'A',quota,'recovered',context,started+2000,started+3000);
+      noteStability(db,'A',quota,'first_failure',context,started,started+1000,{autoUsageCap,usageCapDecreaseWindows});
+      noteStability(db,'A',quota,'recovered',context,started+2000,started+3000,{autoUsageCap,usageCapDecreaseWindows});
     };
     incident(0,false);incident(1);incident(2);
     expect(readCap(db,'A')).toBeNull();
     incident(3);
     expect(readCap(db,'A')).toMatchObject({cap:73,source:'auto'});
     setCap(db,'A',85,base+16*hour);
-    incident(4);
+    incident(4,false);incident(5,true,false);incident(6,true,false);incident(7,true,false);
     expect(readCap(db,'A')).toMatchObject({cap:85,source:'manual'});
+    incident(8,true,true,5);
+    expect(readCap(db,'A')).toMatchObject({cap:85,source:'manual'});
+    incident(9,true,true,5);
+    expect(readCap(db,'A')).toMatchObject({cap:73,source:'auto'});
   }finally{db.close();}
 });
 
