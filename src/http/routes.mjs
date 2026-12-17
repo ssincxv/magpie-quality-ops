@@ -10,9 +10,9 @@ import {inAccountHours} from '../domain/account-schedule.mjs';
 import {setCap} from '../db/stability.mjs';
 
 const routes = [
-  ['run-progress','GET'],
+  ['run-progress','GET'],['gateway-load','GET'],
   ['groups','POST'],
-  ['pair','POST'],['connect','POST'], ['overview','GET'],['concurrency','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
+  ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
   ['github/open','POST'],
   ['ticket-setup','GET'],['ticket-setup/enable','POST'],['ticket-setup/restore','POST'],
   ['accounts/[^/]+/quota','POST'],
@@ -49,6 +49,7 @@ export function apiHandler(app,port,pageAccess) {
   const {db,engine,now}=app;
   const uploads=new Map();
   const resetting=new Set();
+  let pendingLoad;
   let lastGitHubOpen=-Infinity;
   return async function handle(request,url) {
     const path=url.pathname;
@@ -108,12 +109,12 @@ export function apiHandler(app,port,pageAccess) {
         await app.host.verifyManagementKey(key);
         return json(app.sessions.issue());
       }
-      if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
-      if(path==='/api/concurrency') {
-        if(!engine.catalog.length)await engine.reload();
-        const readings=await app.host.accountConcurrency?.(engine.catalog) ?? new Map();
-        return json({accounts:[...readings].map(([accountKey,reading])=>({accountKey,...reading}))});
+      if(path==='/api/gateway-load'){
+        if(!engine.catalog.length || !app.host.gatewayLoad)return json({});
+        pendingLoad??=app.host.gatewayLoad(engine.catalog).finally(()=>{pendingLoad=null;});
+        return json(await pendingLoad);
       }
+      if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
       if(path==='/api/github/open'){
         const url=repositoryLink(getSettings(db).repository,body.target??null);
         const time=now();

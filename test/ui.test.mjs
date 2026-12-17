@@ -388,9 +388,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
   host.rows[0].plan='plus';
   let activity={model:'gpt-test',running:true,at:Date.now(),tps:null};
   host.accountActivity=async()=>activity?new Map([['A',{display:activity,measurement:activity.tps?{model:activity.model,at:activity.at,tps:activity.tps}:null}]]):new Map();
-  let concurrencyLimit=null;
+  let concurrencyLimit=null,busy=0;
   const concurrencyForAccount=()=>({used:0,limit:concurrencyLimit??0,override:concurrencyLimit});
   host.accountConcurrency=async()=>new Map([['A',concurrencyForAccount()]]);
+  host.gatewayLoad=async()=>({A:busy,B:0});
   host.setAccountConcurrency=async(key,limit)=>{expect(key).toBe('A');concurrencyLimit=limit;return concurrencyForAccount();};
   const paidUntil=Date.now()+2*3600000;
   const firstResetExpiry=Date.now()+5*86400000+3*3600000,secondResetExpiry=firstResetExpiry+7*86400000;
@@ -432,14 +433,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await page.locator('[data-account="A"] .qo-reset-info').isVisible()).toBe(false);
     expect(await page.locator('[data-account="A"] [data-use-reset]').isDisabled()).toBe(true);
     const unlimited=page.getByRole('button',{name:'ChatGPT A 网关并发上限：不限'});
-    const pill=page.locator('[data-account="A"] .qo-seat-load').filter({hasText:'网关并发'});
+    const pill=page.locator('[data-account="A"] [data-gateway-load]');
     await page.locator('[data-account="A"] .qo-subscription-term').waitFor();
     const usageModel=page.locator('[data-account="A"] .qo-model-activity');
     expect(await usageModel.count()).toBe(0);
-    host.accountConcurrency=async()=>new Map([['A',{used:2,limit:0,override:null}]]);
-    await page.locator('[data-account="A"] .qo-seat-load').getByText('网关并发 2 /').waitFor();
-    host.accountConcurrency=async()=>new Map([['A',{used:3,limit:0,override:null}]]);
-    await page.locator('[data-account="A"] .qo-seat-load').getByText('网关并发 3 /').waitFor();
     activity={...activity,running:false,tps:64.2};
     await page.locator('[data-page=accounts]').click();
     await usageModel.getByText('TPS：gpt-test · 64.2 TPS',{exact:true}).waitFor();
@@ -476,6 +473,12 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect((await seatLimit.boundingBox()).width).toBe(displayWidth);
     expect(await seatLimit.evaluate(node=>getComputedStyle(node).borderWidth)).toBe('0px');
     await seatLimit.fill('3');
+    for(const value of [2,null,0]){
+      busy=value;
+      await pill.filter({hasText:`网关并发 ${value??'—'} /`}).waitFor({timeout:3000});
+      expect(await seatLimit.inputValue()).toBe('3');
+      expect(await seatLimit.evaluate(node=>node===document.activeElement)).toBe(true);
+    }
     expect(concurrencyLimit).toBeNull();
     await page.getByRole('searchbox',{name:'搜索账号'}).click();
     const updatedLimit=page.getByRole('button',{name:'ChatGPT A 网关并发上限：3'});

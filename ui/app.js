@@ -58,7 +58,10 @@ async function refresh() {
   if(zoneChanged){displayTimeZone=data.settings.timeZone;setDisplayTimeZone(displayTimeZone);}
   view.data=data;settings.render();
   root.querySelector('[data-host-status]').textContent=data.online?'':'网关未连接';
-  const digest=JSON.stringify([data.configRev,data.accounts,data.online,data.nextQualityAt,data.lastScheduled,data.windowStatus]);
+  const stableRows=data.accounts.map(({concurrency,...account})=>({
+    ...account,limit:concurrency?.limit,override:concurrency?.override
+  }));
+  const digest=JSON.stringify([data.configRev,stableRows,data.online,data.nextQualityAt,data.lastScheduled,data.windowStatus]);
   if(digest!==lastAccountState){accounts.render();lastAccountState=digest;}
   else if(view.page==='accounts' && !view.detail)accounts.updateCountdowns();
   if(view.page==='history') await history.render();
@@ -120,16 +123,21 @@ async function openHistory(key){
   await detail.reset();
 }
 const accounts=accountPanel(view,refresh,openHistory,run,id=>waitFor(`actions/${id}`,['queued','prepared','sent'],['confirmed']),gallery);
-let concurrencyPending=false;
-async function refreshConcurrency(){
-  if(!api.connected || view.page!=='accounts' || view.detail || concurrencyPending)return;
-  concurrencyPending=true;
-  try{const result=await api.get('concurrency');accounts.updateConcurrency(result.accounts);}
-  catch{}
-  finally{concurrencyPending=false;}
+const monitoring=()=>api.connected && view.data?.online && view.page==='accounts' && !view.detail && !document.hidden;
+let readingLoad=false;
+async function pollGateway(){
+  if(readingLoad || !monitoring() || !view.data.accounts.length)return;
+  readingLoad=true;
+  try{
+    const snapshot=await api.get('gateway-load').catch(()=>Object.create(null));
+    if(monitoring())accounts.showLoad(snapshot);
+  }finally{
+    readingLoad=false;
+  }
 }
 back.onclick=()=>{
   view.detail=null;accountDetail.hidden=true;overview.hidden=false;
+  void pollGateway();
   if(!listPosition)return;
   const {left,top,key}=listPosition;listPosition=null;
   overview.querySelector(`[data-account="${CSS.escape(key)}"] [data-open-account]`)?.focus({preventScroll:true});
@@ -137,6 +145,7 @@ back.onclick=()=>{
 };
 for(const button of root.querySelectorAll('[data-page]')) button.onclick=invoke(async()=>{
   view.page=button.dataset.page;
+  void pollGateway();
   for(const panel of root.querySelectorAll('[data-panel]'))panel.hidden=panel.dataset.panel!==view.page;
   for(const tab of root.querySelectorAll('[data-page]')){if(tab===button)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');}
   if(view.page==='settings') await settings.load();
@@ -161,4 +170,5 @@ dialog.querySelector('[value=confirm]').onclick=invoke(async()=>{
 window.addEventListener('keydown',()=>root.setAttribute('data-keyboard',''));window.addEventListener('pointerdown',()=>root.removeAttribute('data-keyboard'));
 void invoke(connectSaved)();
 setInterval(()=>{if(api.connected && !document.hidden)void refresh().catch(error=>notify(error.message));},5000);
-setInterval(()=>{void refreshConcurrency();},1000);
+setInterval(pollGateway,1000);
+document.addEventListener('visibilitychange',pollGateway);

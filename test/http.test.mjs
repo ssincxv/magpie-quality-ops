@@ -40,24 +40,6 @@ test('总览用当前修订中最新的启用动作，同毫秒按插入顺序�
   }finally{db.close();}
 });
 
-test('轻量并发接口返回网关实时读数，不要求重新加载总览',async()=>{
-  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock(),catalog=host.rows;
-  syncAccounts(db,catalog,'lab');
-  const readings=new Map([['A',{used:2,limit:4,override:null}],['B',{used:0,limit:0,override:0}]]);
-  host.accountConcurrency=async()=>readings;
-  let reloads=0;
-  const route=apiHandler({db,host,now:clock.now,sessions:{has:()=>true},engine:{catalog,reload:async()=>{reloads++;},statusByKey:new Map(),window:{waiters:new Set()}}},3468);
-  try{
-    const url=new URL('http://127.0.0.1:3468/api/concurrency');
-    const first=await route(new Request(url),url);
-    expect(first.status).toBe(200);expect(await first.json()).toEqual({accounts:[{accountKey:'A',used:2,limit:4,override:null},{accountKey:'B',used:0,limit:0,override:0}]});
-    readings.set('A',{used:3,limit:4,override:null});
-    const second=await route(new Request(url),url);
-    expect(await second.json()).toEqual({accounts:[{accountKey:'A',used:3,limit:4,override:null},{accountKey:'B',used:0,limit:0,override:0}]});
-    expect(reloads).toBe(0);
-  }finally{db.close();}
-});
-
 test('账号 TPS 仅用更新的有效测量覆盖，路由追踪为空和服务重启后仍可回读',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'quality-tps-')),host=new FakeHost(),clock=new FakeClock();
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value)};
@@ -108,6 +90,7 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
       return route(request,url);
     }
     expect((await call('overview')).status).toBe(401);
+    expect((await call('gateway-load')).status).toBe(401);
     expect((await call('ticket-setup/enable','POST',{confirmed:true})).status).toBe(401);
     expect((await call('ticket-setup/restore','POST',{confirmed:true})).status).toBe(401);
     expect((await call('accounts/A/concurrency','PUT',{limit:2})).status).toBe(401);
@@ -198,6 +181,15 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(JSON.stringify(overview)).not.toContain(replacementKey);
     expect(overview.accounts).toHaveLength(2);
     expect(overview.selectedKeys.sort()).toEqual(['A','B']);
+    const snapshot=Promise.withResolvers();
+    let reads=0;
+    app.host.gatewayLoad=async()=>{reads++;return snapshot.promise;};
+    const requests=[call('gateway-load','GET',null,headers),call('gateway-load','GET',null,headers)];
+    snapshot.resolve({A:3,B:0});
+    for(const reply of await Promise.all(requests))expect(await reply.json()).toEqual({A:3,B:0});
+    expect(reads).toBe(1);
+    app.host.gatewayLoad=async()=>({A:0,B:null});
+    expect(await (await call('gateway-load','GET',null,headers)).json()).toEqual({A:0,B:null});
     const mutation={requestId:'save',expectedRev:overview.configRev,patch:{qualityMinutes:2,htmlAuto:true,htmlMinutes:45}};
     expect((await call('settings','PATCH',mutation,headers)).status).toBe(200);
     expect((await call('settings','PATCH',mutation,headers)).status).toBe(200);

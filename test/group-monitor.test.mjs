@@ -257,5 +257,12 @@ test('账号并发匹配供应商和账号，区分最大值、无限制和查�
   };
   const values=await host.accountConcurrency(accounts);
   expect(values.get('A')).toEqual({used:2,limit:0,override:null});expect(values.get('B')).toEqual({used:0,limit:5,override:null});
-  available=false;expect((await host.accountConcurrency(accounts)).get('A')).toEqual({used:null,limit:5,override:null});
+  const paths=[];
+  const request=host.json;
+  host.json=async path=>{paths.push(path);return request(path);};
+  expect(await host.gatewayLoad(accounts)).toEqual({A:2,B:0});
+  expect(paths).toEqual(['/v1/magpie/concurrency']);
+  available=false;
+  expect(await host.gatewayLoad(accounts)).toEqual({A:null,B:null});
+  expect((await host.accountConcurrency(accounts)).get('A')).toEqual({used:null,limit:5,override:null});
 });

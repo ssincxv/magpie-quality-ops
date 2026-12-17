@@ -186,6 +186,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const resetSubmit=resetDialog.querySelector('[data-reset-submit]');
   const resetCancel=resetDialog.querySelector('[data-reset-cancel]');
   const seatEditors=new Set();
+  const loadCells=new Map();
+  let readings={};
+  function paintLoad(node,used,maximum){
+    const text=`网关并发 ${used??'—'} / `;
+    if(node.firstChild.data===text)return;
+    node.firstChild.data=text;
+    node.title=`Magpie 网关当前占用 ${used??'待查询'}，账号上限 ${maximum}；与质量检测并发分开统计`;
+  }
+  function showLoad(snapshot){
+    readings=snapshot;
+    for(const [key,{node,maximum}] of loadCells)paintLoad(node,snapshot[key],maximum);
+  }
   let deferredRows=false,resetMotion=null,resetTargets=[],usingReset=false;
   function flushRows(){
     if(deferredRows)setTimeout(()=>{if(deferredRows)render();},0);
@@ -390,6 +402,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   function render(){
     if(seatEditors.size || resetMotion || pendingQuota.size){deferredRows=true;syncVisibleManualButtons();return;}
     deferredRows=false;
+    loadCells.clear();
+    if(!view.data.online)readings={};
     const {accounts,settings,groups=[]}=view.data;
     const present=new Set(accounts.map(account=>account.accountKey));
     for(const key of selected)if(!present.has(key))selected.delete(key);
@@ -428,8 +442,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       }
       const {used=null,limit=null}=account.concurrency??{};
       const maximum=limit===0?'不限':limit??'待确认';
-      const usage=create('span','qo-seat-load',`网关并发 ${used??'—'} / `);
-      usage.title=`Magpie 网关当前占用 ${used??'待查询'}，账号上限 ${maximum}；与质量检测并发分开统计`;
+      const usage=create('span','qo-seat-load');
+      usage.dataset.gatewayLoad='';
+      usage.append(document.createTextNode(''));
+      loadCells.set(key,{node:usage,maximum});
+      paintLoad(usage,Object.hasOwn(readings,key)?readings[key]:used,maximum);
       const concurrencyMax=view.data.capabilities?.accountConcurrencyMax;
       if(concurrencyMax){
         const limitButton=create('button','qo-seat-limit',String(maximum));limitButton.type='button';
@@ -485,7 +502,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
             syncSubscriptionTerm(row.querySelector('.qo-seat-metrics'),current);
             syncQuota(cell,current);
           }
-          if(sort==='quota' || search.value.trim())render();
+          if(sort==='quota' || sort==='routing' || search.value.trim())render();
           else flushRows();
         }
       });
@@ -652,21 +669,5 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     for(const node of body.querySelectorAll('[data-import-ready-at]'))paintImportCooldown(node,now);
     if(orderChanged && sort==='rest')render();
   }
-  function updateConcurrency(readings){
-    const values=new Map((readings??[]).map(reading=>[reading.accountKey,reading]));
-    for(const account of view.data.accounts){
-      const next=values.get(account.accountKey);
-      if(!next || JSON.stringify(next)===JSON.stringify(account.concurrency))continue;
-      account.concurrency=next;
-      const row=body.querySelector(`[data-account="${CSS.escape(account.accountKey)}"]`);
-      const usage=[...row?.querySelectorAll('.qo-seat-load')??[]].find(node=>node.title?.startsWith('Magpie 网关当前占用'));
-      if(!usage)continue;
-      const maximum=next.limit===0?'不限':next.limit??'待确认';
-      usage.firstChild.textContent=`网关并发 ${next.used??'—'} / `;
-      usage.title=`Magpie 网关当前占用 ${next.used??'待查询'}，账号上限 ${maximum}；与质量检测并发分开统计`;
-      const button=usage.querySelector('.qo-seat-limit:not(.qo-seat-limit-input)');
-      if(button){button.textContent=maximum;button.setAttribute('aria-label',`${account.label} 网关并发上限：${maximum}`);}
-    }
-  }
-  return {render,updateCountdowns,updateConcurrency,clearCache:()=>quotaMessages.clear()};
+  return {render,updateCountdowns,showLoad,clearCache:()=>quotaMessages.clear()};
 }

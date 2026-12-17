@@ -11,6 +11,16 @@ import { accountActivity } from './account-activity.mjs';
 export const maxAccountConcurrency=1000;
 const concurrencyRef=account=>account.kind==='oauth'?account.user:account.kind==='key'?account.hostId:null;
 
+function laneReading(lanes,account){
+  const key=account.kind==='oauth' && account.user ? `${account.provider}@${account.user.toLowerCase()}` :
+    account.kind==='key' ? `${account.provider}#${account.hostId}` : null;
+  if(!key || !lanes || typeof lanes!=='object' || Array.isArray(lanes))return {used:null};
+  if(!Object.hasOwn(lanes,key))return {used:0};
+  const lane=lanes[key];
+  const used=Number.isSafeInteger(lane?.busy) && lane.busy>=0 ? lane.busy : null;
+  return {used,limit:lane?.limit};
+}
+
 export function localGateway(address = process.env.MAGPIE_ADDR || '127.0.0.1:3425') {
   const url = new URL(address.includes('://') ? address : `http://${address}`);
   if (url.protocol !== 'http:' || !['127.0.0.1','[::1]','localhost'].includes(url.hostname) || url.username || url.password
@@ -84,18 +94,19 @@ export class MagpieHost {
     } catch{return {state:'unknown'};}
   }
 
+  async gatewayLoad(accounts){
+    const live=await this.json('/v1/magpie/concurrency',{timeout:1500}).catch(()=>null);
+    return Object.fromEntries(accounts.map(account=>[account.accountKey,laneReading(live?.data,account).used]));
+  }
+
   async accountConcurrency(accounts,{requireConfigured=false}={}){
     const [live,catalog]=await Promise.all([
       this.json('/v1/magpie/concurrency',{timeout:3500}).catch(()=>null),
       this.json('/v1/magpie/admin/providers',{admin:true,timeout:3500}).catch(()=>null),
     ]);
     const providers=new Map((!catalog?.fileError && Array.isArray(catalog?.providers)?catalog.providers:[]).map(provider=>[provider.id,provider]));
-    const lanes=live?.data;
-    const measured=lanes && typeof lanes==='object' && !Array.isArray(lanes);
     return new Map(accounts.map(account=>{
-      const laneKey=account.kind==='oauth'&&account.user?`${account.provider}@${account.user.toLowerCase()}`:
-        account.kind==='key'?`${account.provider}#${account.hostId}`:null;
-      const lane=laneKey && lanes?.[laneKey];
+      const lane=laneReading(live?.data,account);
       const provider=providers.get(account.provider);
       if(requireConfigured && !provider)throw Error('account_concurrency_failed');
       const configured=provider ? provider.maxConcurrency??provider.pluginConcurrency??0 : null;
@@ -103,10 +114,7 @@ export class MagpieHost {
       const custom=ref && Object.hasOwn(provider?.accountConcurrency??{},ref)?provider.accountConcurrency[ref]:null;
       const override=Number.isSafeInteger(custom)?custom:null;
       const limit=override??(Number.isSafeInteger(lane?.limit)?lane.limit:Number.isSafeInteger(configured)?configured:null);
-      let used=null;
-      if(measured && laneKey && !lane)used=0;
-      if(Number.isSafeInteger(lane?.busy))used=lane.busy;
-      return [account.accountKey,{used,limit,override}];
+      return [account.accountKey,{used:lane.used,limit,override}];
     }));
   }
 

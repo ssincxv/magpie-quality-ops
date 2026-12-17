@@ -41,11 +41,25 @@ test('账号搜索、账号排序、额度排序和调度排序可重复切换',
   expect(keys('name',true)).toEqual(['4','2','1','3']);
   expect(keys('quota',false)).toEqual(['1','3','2','4']);
   expect(keys('quota',true)).toEqual(['4','2','3','1']);
-  expect(keys('routing',false)).toEqual(['3','1','2','4']);
-  expect(keys('routing',true)).toEqual(['2','4','3','1']);
-  rows[0].quality='healthy';rows[2].quality='healthy';rows[2].quota.five.used=100;rows[2].quota.five.state='full';rows[1].quality='degraded';
-  expect(keys('quality',false)).toEqual(['1','3','2','4']);
-  expect(keys('quality',true)).toEqual(['4','2','3','1']);
+  rows[0].quality='healthy';rows[2].quality='healthy';rows[1].quality='degraded';
+  rows[2].quota.five.state='full';
+  expect(keys('routing',false)).toEqual(['1','3','2','4']);
+  expect(keys('routing',true)).toEqual(['2','3','1','4']);
+  expect(keys('quality',false)).toEqual(['3','1','4','2']);
+  expect(keys('quality',true)).toEqual(['2','4','3','1']);
+});
+
+test('调度排序识别三种额度窗口，各段独立按数字和字母升序',()=>{
+  const labels=['2','10','a2','A10'];
+  const periods=['five','week','month','five'];
+  const rows=['healthy','healthy','degraded'].flatMap((quality,group)=>labels.map((label,index)=>({
+    label,quality,accountKey:group+'-'+label,observedOn:index%2===0,
+    quota:{[periods[index]]:group===0?{state:'ok',used:50}:{state:'full'}}
+  })));
+  for(const reverse of [false,true]){
+    const expected=(reverse?[2,1,0]:[0,1,2]).flatMap(group=>labels.map(label=>group+'-'+label));
+    expect(listedAccounts(rows.reverse(),'','routing',reverse).map(row=>row.accountKey)).toEqual(expected);
+  }
 });
 
 test('Free 组和 Plus 组用全局周期发送各自模型，删除组后恢复默认模型',async()=>{
