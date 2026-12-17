@@ -7,6 +7,26 @@ import {runInNewContext} from 'node:vm';
 import {startService} from '../src/http/service.mjs';
 import {FakeHost} from './support/fakes.mjs';
 
+for(const stage of ['宿主','设置'])test(stage+'无响应时提示超时，重连后忽略迟到的结果',async()=>{
+  const boot=readFileSync(new URL('../page/boot.js',import.meta.url),'utf8');
+  const stalled=Promise.withResolvers(),navigations=[];
+  const status={},manual={},retry={addEventListener(type,listener){this.click=listener;}};
+  const magpie={ready:stage==='宿主'?stalled.promise:Promise.resolve({}),options:{get:()=>stalled.promise}};
+  const sandbox={URL,window:{magpie},location:{replace:href=>navigations.push(href)},
+    document:{baseURI:'https://example.test/index.html',querySelector:selector=>selector==='button'?retry:selector==='[role=status]'?status:manual},
+    setTimeout:callback=>setTimeout(callback,1),clearTimeout};
+  runInNewContext(boot,sandbox);
+  await Bun.sleep(20);
+  expect(status.textContent).toContain(stage);
+  expect(status.textContent).toContain('超时');
+  expect(retry.hidden).toBe(false);
+  magpie.ready=Promise.resolve({});magpie.options.get=async()=>({port:4567});
+  await retry.click();
+  stalled.resolve({port:4568});await Bun.sleep(5);
+  expect(navigations).toHaveLength(1);
+  expect(new URL(navigations[0]).port).toBe('4567');
+});
+
 test('桌面服务启动较慢时等待，仍未就绪不跳转，重连只使用本次凭证',async()=>{
   const boot=readFileSync(new URL('../page/boot.js',import.meta.url),'utf8');
   const ready=Promise.withResolvers(),navigations=[];
@@ -15,7 +35,7 @@ test('桌面服务启动较慢时等待，仍未就绪不跳转，重连只使�
   const status={},manual={};
   const sandbox={URL,Date:{now:()=>elapsed},clearTimeout:timer=>{timer.cancelled=true;},setTimeout:(callback,delay)=>{
     const timer={cancelled:false};
-    queueMicrotask(()=>{if(!timer.cancelled){elapsed+=delay;callback();}});
+    setTimeout(()=>{if(!timer.cancelled){elapsed+=delay;callback();}},0);
     return timer;
   },window:{magpie:{ready:Promise.resolve({}),options:{get:async()=>({port:4567})}}},
   location:{replace:href=>{navigations.push(href);ready.resolve();}}};

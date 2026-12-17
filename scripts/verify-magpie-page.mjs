@@ -85,9 +85,15 @@ async function checkReconnect(key){
   return access;
 }
 try {
-  assert.deepEqual(JSON.parse(await cli('plugin','list','--json'))??[],[]);
-  await cli('plugin','add',location);
-  await cli('plugin','options',location,JSON.stringify({port:servicePort}));
+  const inventory=JSON.parse(await cli('plugin','list','--json'));
+  assert.deepEqual(Array.isArray(inventory)?inventory:inventory?.plugins??[],[]);
+  const spec=process.argv.includes('--discovery')?'github:ssincxv/magpie-quality-ops':location;
+  await cli('plugin','add',spec);
+  await cli('plugin','options',spec,JSON.stringify({port:servicePort}));
+  if(process.argv.includes('--discovery')){
+    const installed=JSON.parse(await cli('plugin','list','--json'));
+    assert.ok(installed.loaded?.some(item=>item.spec===spec),'发现安装后后台加载失败');
+  }
   const keyName=`quality-reconnect-${randomBytes(6).toString('hex')}`;
   const temporaryKey=(await cli('gateway-key','add',keyName)).trim();
   const keyLine=(await cli('gateway-key','list')).split('\n').find(line=>line.trim().split(/\s+/).includes(keyName));
@@ -157,6 +163,10 @@ try {
     throw Error(`配对失败 ${reason} (${pairTrace.join(', ')})`);
   });
   await frame.getByText('供应商中暂无可用的 ChatGPT 账号。').waitFor();
+  if(process.argv.includes('--discovery')){
+    assert.equal(await frame.locator('.qo-version').textContent(),'v'+(await Bun.file(join(location,'package.json')).json()).version);
+    console.log(JSON.stringify({discovery:true,embedded:true,paired:true,hostAccounts:0}));
+  }else{
   phase='在内嵌页面创建自定义分组';
   const groupCommands=[];
   let formBlocked=false;
@@ -241,6 +251,7 @@ try {
   }
   assert.ok(reconnected,'宿主重启后未免配对连接');
   console.log(JSON.stringify({embedded:true,profile:'isolated',sandboxOrigin:'null',paired:true,hostAccounts:0,settings:true,dynamicWindowSaved:true,probeEnabled:true,gatewayKeySaved:true,reconnectedAfterRestart:true,productionWrites:0,backgroundBeforePage,backgroundAfterClose}));
+  }
   }
 } catch(error) {
   throw Error(`${phase}：${String(error.message).replaceAll(webKey,'[redacted]').replace(/\/_magpie\/plugin\/[^/\s]+/g,'/_magpie/plugin/[redacted]').slice(0,400)}`);

@@ -4,6 +4,13 @@ import { startService } from '../src/http/service.mjs';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import manifest from '../package.json' with {type:'json'};
+
+test('GitHub 安装从依赖声明解析 Playwright，离线包单独捆绑',()=>{
+  expect(manifest.dependencies['playwright-core']).toMatch(/^[0-9]+[.][0-9]+[.][0-9]+$/);
+  expect(manifest.bundledDependencies).toBeUndefined();
+  expect(manifest.bundleDependencies).toBeUndefined();
+});
 
 test('导入、构造和重复启动不额外绑定端口', async () => {
   let bindings = 0;

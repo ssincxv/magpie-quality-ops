@@ -13,6 +13,15 @@ function readPageAccess(path){
   });
 }
 
+async function waitForHost(result,stage){
+  let timer;
+  const timeout=new Promise((resolve,reject)=>{
+    timer=setTimeout(()=>reject(Error(stage+'超时')),5000);
+  });
+  try{return await Promise.race([result,timeout]);}
+  finally{clearTimeout(timer);}
+}
+
 async function openQualityOps() {
   const retry = document.querySelector('button');
   const manual = document.querySelector('[data-manual]');
@@ -20,11 +29,16 @@ async function openQualityOps() {
   retry.hidden = true;
   manual.hidden = true;
   status.textContent = '正在连接插件服务…';
+  let stage='连接 Magpie 宿主';
   try {
-    const theme = await window.magpie.ready;
-    const options = await window.magpie.options.get();
+    if(!window.magpie)throw Error('bridge_missing');
+    const theme = await waitForHost(window.magpie.ready,stage);
+    stage='读取插件设置';
+    const options = await waitForHost(window.magpie.options.get(),stage);
     const port = Number(options.port ?? 3468);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口无效');
+    stage='连接质量运维后台';
+    status.textContent='正在等待质量运维后台启动…';
     const entry=new URL(document.baseURI);
     const target = window.magpie.service
       ? new URL(window.magpie.service, entry)
@@ -44,8 +58,8 @@ async function openQualityOps() {
         const access=await readPageAccess(`./.quality-ops/quality-page-access.js${asset.search}`);
         if(access){target.hash=`access=${access}`;break;}
       }
-      if(!target.hash && !window.magpie.service){
-        status.textContent=`未收到本机插件的启动凭证。请确认插件已启用、端口 ${port} 未被占用，再重新连接。安装目录只读时可手动连接。`;
+      if(!target.hash){
+        status.textContent=`等待后台启动凭证超时。请检查插件是否已启用、依赖是否安装成功，以及端口 ${port} 是否被占用。安装目录只读时可手动连接。`;
         manual.href=target.href;
         manual.hidden=false;
         retry.hidden=false;
@@ -53,8 +67,10 @@ async function openQualityOps() {
       }
     }
     location.replace(target.href);
-  } catch {
-    status.textContent = '无法连接质量运维，请检查插件是否已启用。';
+  } catch(error) {
+    const reason=error.message===stage+'超时'?'超时':'失败';
+    status.textContent=error.message==='端口无效'?'插件端口无效，请设置为 1 至 65535 的整数。':
+      stage+reason+'。请在 Magpie 插件列表检查加载状态。若依赖安装失败，请检查网络或 npm 镜像后重新安装。';
     retry.hidden = false;
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "magpie-quality-ops",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Magpie 内的 ChatGPT 账号质量检测与调度管理",
   "type": "module",
   "license": "MIT",
@@ -35,6 +35,5 @@
   },
   "dependencies": {
     "playwright-core": "1.65.2"
-  },
-  "bundledDependencies": ["playwright-core"]
+  }
 }
