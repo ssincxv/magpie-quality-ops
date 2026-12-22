@@ -61,7 +61,8 @@ export function groupActions(root,view,refresh,afterMove,afterReset){
     menu.firstElementChild.focus({preventScroll:true});
     if(window.scrollX!==scrollLeft || window.scrollY!==scrollTop)window.scrollTo({left:scrollLeft,top:scrollTop,behavior:'instant'});
   }
-  const move=(event,keys)=>openMenu(event,[
+  const move=(event,keys,enable)=>openMenu(event,[
+    ...(enable?[{name:t('手动启用'),action:enable}]:[]),
     {name:t("使用重置卡"),action:()=>afterReset(keys)},
     ...[...(view.data.groups??[]),{id:null,name:t("未分组")}].map(group=>({
       name:t("移动到{0}", group.name),action:async()=>{await write({action:'assign',id:group.id,accountKeys:keys});afterMove(keys);},

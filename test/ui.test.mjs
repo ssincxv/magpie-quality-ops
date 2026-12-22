@@ -100,7 +100,10 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
   host.verifyManagementKey=async()=>{};
   try{
     saveSettings(db,1,{model:'gpt-test',effort:'medium',enabled:false,htmlAuto:false,importCooldownMinutes:120});
-    syncAccounts(db,[host.rows[0]],'lab');
+    const protectedRow={...host.rows[0],accountKey:'C',hostId:'C',label:'ChatGPT C',pin:'codex/C',observedOn:false};
+    host.rows.push(protectedRow);
+    syncAccounts(db,[host.rows[0],protectedRow],'lab');
+    db.exec("UPDATE accounts SET quality='healthy' WHERE account_key='C'; INSERT INTO holds VALUES ('C','limit',NULL,0),('C','quota',NULL,0)");
   }finally{db.close();}
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
@@ -113,7 +116,12 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
     const row=page.locator('[data-account="B"]');
     await row.locator('[data-import-ready-at]').waitFor();
-    await row.locator('[data-route-toggle][aria-checked=false]').click();
+    await row.locator('[data-route-toggle][aria-checked=false]').waitFor();
+    expect(await page.locator('[data-account="C"] .qo-route-detail').textContent()).toBe('');
+    expect(await row.locator('[data-route-toggle]').textContent()).toBe('检测后启用');
+    expect(await row.locator('.qo-route-detail').textContent()).toBe('');
+    await row.locator('.qo-cell-rest').click({button:'right'});
+    await page.locator('[data-group-menu]').getByRole('button',{name:'手动启用'}).click();
     await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
     expect(host.calls).toEqual([]);
     for(const mode of ['probe','candy']){
@@ -123,7 +131,7 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
       await row.locator(`[data-manual-run=${mode}]:enabled`).waitFor();
       expect(host.calls).toContainEqual(['B',mode]);
     }
-    expect(await row.locator('[data-import-ready-at]').isVisible()).toBe(true);
+    expect(await row.locator('[data-import-ready-at]').count()).toBe(0);
     await row.locator('.qo-cell-check input').check();
     await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').click();
     await row.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
@@ -141,6 +149,7 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     await row.locator('[data-manual-run=probe]').click();
     await row.locator('.qo-cycle-stage').filter({hasText:'观察期'}).waitFor();
     await row.locator('[data-route-toggle]').filter({hasText:'检测后启用'}).waitFor();
+    expect(await row.locator('.qo-route-detail').textContent()).toBe('等待完整复测通过');
     expect(await row.locator('.qo-cycle-due').count()).toBe(0);
     expect(await row.locator('.qo-cycle-stage').textContent()).not.toContain('满血巡检');
     host.probeReply={outcome:'pass'};
@@ -924,9 +933,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.20'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.21'}}),{times:1});
     await page.getByRole('link',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.20 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.21 已是最新。'}).waitFor();
     expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);

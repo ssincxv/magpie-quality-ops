@@ -88,6 +88,10 @@
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(3) { width: calc(clamp(270px, 23cqw, 306px) + 10px); }
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(4) { width: 92px; }
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(5) { width: calc(clamp(77px, 7cqw, 87px) + 10px); }
+    #quality-ops-plugin .qo-accounts-table:has(.qo-route-toggle[data-check-required]) thead th:nth-child(5) { width: 112px; }
+    html:lang(en) #quality-ops-plugin .qo-accounts-table thead th:nth-child(5) { width: 108px; }
+    html:lang(en) #quality-ops-plugin .qo-accounts-table:has(.qo-route-toggle[data-check-required]) thead th:nth-child(5) { width: 145px; }
+    html:lang(ja) #quality-ops-plugin .qo-accounts-table:has(.qo-route-toggle[data-check-required]) thead th:nth-child(5) { width: 136px; }
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(6) { width: calc(clamp(72px, 6.5cqw, 82px) + 10px); }
     #quality-ops-plugin .qo-accounts-table .qo-rest-heading { width: calc(clamp(168px, 14cqw, 185px) + 10px); }
     #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 244px; }

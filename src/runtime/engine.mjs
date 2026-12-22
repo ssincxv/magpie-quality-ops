@@ -175,7 +175,7 @@ export class Engine {
           const firstImport=windowKeys && rule.import_ready_at!==null && (mode==='quality' && rule.import_pending
             ? !this.db.query('SELECT 1 FROM recovery_checks WHERE account_key=?').get(rule.account_key)
             : !this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state='done'`).get(rule.account_key,mode));
-          const followUp=mode==='quality' && (observing || ['retry','degraded'].includes(rule.phase));
+          const followUp=mode==='quality' && (observing || ['retry','degraded'].includes(rule.phase) || rule.import_pending && rule.phase==='pending');
           if(windowKeys && !firstImport && !followUp && (mode==='quality' || !windowKeys.has(rule.account_key)))continue;
           const plan=accountPlan(this.db,rule.account_key,settings);
           const enabled=plan.autoEnabled && (mode==='html' ? plan.htmlAuto : plan.probe||plan.candy||plan.fingerprint);
@@ -270,17 +270,20 @@ export class Engine {
       const nextQuota=Math.min(finished+60_000,...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
       const nextLimit=holds.includes('limit') ? snapshot?.until ?? finished+60_000 : null;
       const passed=!!cycle?.passed;
+      const manualQuality=!!cycle && ['manual','batch'].includes(job.source);
+      const importComplete=passed || manualQuality && (result.category==='fail' || cycle.partial && original.quality==='degraded');
       db.query('UPDATE accounts SET quality=?,manual=?,risk_rev=risk_rev+?,rest_until=?,quota_check_at=?,limit_check_at=?,import_pending=CASE WHEN ? THEN 0 ELSE import_pending END WHERE account_key=?')
-        .run(result.afterQuality,manual,Number(newRisk),rest,nextQuota,nextLimit,Number(passed),job.account_key);
+        .run(result.afterQuality,manual,Number(newRisk),rest,nextQuota,nextLimit,Number(importComplete),job.account_key);
       const row=getAccount(db,job.account_key);
       const wantsOff=holds.length>0 && manual!=='manual_on';
       const canRestore=!cycle?.partial && !row.import_pending && !holds.length && (inAccountHours(settingsNow,finished) || row.schedule_override) && (passed || manual==='auto' && row.owner==='plugin')
         && snapshot?.login==='ok' && snapshot?.cooldown==='clear' && (passed || snapshot.providerOn===true);
-      const change= row.observed_on===1 && wantsOff || canRestore && (row.observed_on===0 || passed && row.manual==='manual_off');
+      const change=row.observed_on===1 && wantsOff || canRestore && (row.observed_on===0 || passed && row.manual==='manual_off');
       const pending=db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(job.account_key);
       let actionStatus='none';
-      const manualRecovery=passed && ['manual','batch'].includes(job.source);
-      if((settingsNow.enabled || manualRecovery || cycle?.observing && wantsOff) && change && !pending) {
+      const manualRecovery=passed && manualQuality;
+      const manualFailure=manualQuality && result.category==='fail';
+      if((settingsNow.enabled || manualRecovery || manualFailure || cycle?.observing && wantsOff) && change && !pending) {
         queueAction(db,{key:job.account_key,jobId:job.job_id,ruleId:job.rule_id,enabled:!wantsOff,origin:'auto',revision:row.intent_rev,epoch:this.epoch},finished);
         actionStatus='queued';
       }

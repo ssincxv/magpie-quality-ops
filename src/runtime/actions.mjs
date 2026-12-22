@@ -40,6 +40,13 @@ function passedDirectQuality(db,action){
     AND (SELECT count(*) FROM attempts WHERE job_id=j.job_id AND result='pass')=json_array_length(j.options_json,'$.items')`).get(action.job_id,action.account_key);
 }
 
+function failedDirectQuality(db,action){
+  if(!action.job_id)return false;
+  return !!db.query(`SELECT 1 FROM jobs j WHERE j.job_id=? AND j.account_key=? AND j.mode='quality' AND j.state='done'
+    AND j.source IN ('manual','batch') AND coalesce(json_extract(j.options_json,'$.channel'),'direct')='direct'
+    AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id AND result='fail')`).get(action.job_id,action.account_key);
+}
+
 export function resolveUncertain(db,listed,protectedRouting){
   const actions=db.query("SELECT * FROM route_actions WHERE status='uncertain'").all();
   if(!actions.length)return;
@@ -119,7 +126,9 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
       : !open && !account.schedule_override && !!db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key));
     if(action.desired_on && !open && !account.schedule_override)return false;
     const policy=action.job_id ? db.query('SELECT policy_rev,rule_rev,source FROM jobs WHERE job_id=?').get(action.job_id):null;
-    if(state.paused && !(!action.desired_on && observing) && !(action.desired_on && ['manual','batch'].includes(policy?.source) && passedDirectQuality(db,action)))return false;
+    const manualDirect=action.job_id && ['manual','batch'].includes(policy?.source)
+      && (action.desired_on ? passedDirectQuality(db,action) : failedDirectQuality(db,action));
+    if(state.paused && !(!action.desired_on && observing) && !manualDirect)return false;
     if(policy && policy.policy_rev!==state.policy_rev)return false;
     if(action.rule_id){
       const rule=db.query('SELECT selected,rule_rev FROM rules WHERE rule_id=? AND account_key=?').get(action.rule_id,key);

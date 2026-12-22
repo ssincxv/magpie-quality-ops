@@ -7,7 +7,7 @@ import {startService} from '../src/http/service.mjs';
 import {browserPath} from '../src/render/capture.mjs';
 import {FakeHost} from './support/fakes.mjs';
 import {openStore} from '../src/db/open.mjs';
-import {appState,getSettings,saveSettings} from '../src/db/catalog.mjs';
+import {appState,getSettings,saveSettings,syncAccounts} from '../src/db/catalog.mjs';
 import {messages} from '../ui/messages.js';
 
 test('语言偏好只改变显示，不影响检测策略和提示词',()=>{
@@ -41,10 +41,15 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
   const directory=mkdtempSync(join(tmpdir(),'ops-language-'));
   const db=openStore(join(directory,'quality.sqlite'));
   const prompt='保留原文 {0}';
-  try{saveSettings(db,1,{model:'gpt-test',effort:'medium',htmlPrompt:prompt,htmlAuto:false})}finally{db.close()}
   const host=new FakeHost();
   host.verifyManagementKey=async()=>{};
   host.rows[0].label='插件设置';
+  host.rows[1].observedOn=false;
+  try{
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',htmlPrompt:prompt,htmlAuto:false,enabled:false,observationFailureBuckets:1});
+    syncAccounts(db,host.rows,'lab');
+    db.query("UPDATE accounts SET import_pending=1,import_ready_at=? WHERE account_key='B'").run(Date.now()+120*60000);
+  }finally{db.close()}
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
   const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});
   const port=temp.port;
@@ -87,7 +92,7 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
       await picker.selectOption(language);
       await settings.filter({hasText:tab}).waitFor();
       await page.locator('[data-group-name-label]').filter({hasText:group}).waitFor();
-      for(const width of [320,768,1280]){
+      for(const width of [320,390,768,1152,1280,1440]){
         await page.setViewportSize({width,height:820});
         const layout=await page.locator('#qo-region-zone').evaluate(input=>{
           const field=input.getBoundingClientRect(),label=input.labels[0].getBoundingClientRect();
@@ -115,6 +120,22 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
         await settings.filter({hasText:tab}).waitFor();
       }
       await page.locator('[data-page=accounts]').click();
+      const gated=page.locator('[data-account="B"]');
+      expect(await gated.locator('.qo-route-detail').textContent()).toBe('');
+      expect(await gated.locator('[data-route-toggle]').textContent()).toBe({zh:'检测后启用',en:'Check to enable',ja:'検査後に有効化'}[language]);
+      for(const width of [320,390,768,1152,1280,1440]){
+        await page.setViewportSize({width,height:820});
+        const issues=await page.evaluate(()=>{
+          const buttons=[...document.querySelectorAll('[data-account] [data-manual-run],[data-account] [data-route-toggle]')];
+          return buttons.flatMap(button=>{
+            const rect=button.getBoundingClientRect(),cell=button.closest('td').getBoundingClientRect();
+            const label=button.lastElementChild.getBoundingClientRect();
+            return rect.right>cell.right+1 || rect.left<cell.left-1 || label.right>rect.right+1 || !rect.height
+              ? [button.textContent] : [];
+          });
+        });
+        expect(issues,language+' '+width).toEqual([]);
+      }
       const fingerprint=account.locator('[data-manual-run=fingerprint]');
       expect(await fingerprint.textContent()).toBe({zh:'指纹',en:'Fingerprint',ja:'指紋'}[language]);
       expect(await fingerprint.evaluate(button=>{
@@ -130,6 +151,18 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
       await settings.click();
       expect(await picker.inputValue()).toBe(language);
     }
+    await page.locator('[data-page=accounts]').click();
+    host.probeReply={outcome:'fail'};
+    const manual=page.locator('[data-account="B"] [data-manual-run=probe]');
+    await manual.click();
+    await page.locator('[data-account="B"] .qo-cycle-stage').filter({hasText:'连续降智'}).waitFor();
+    const toggle=page.locator('[data-account="B"] [data-route-toggle]');
+    expect(await toggle.textContent()).toBe('禁用');
+    expect(await toggle.getAttribute('aria-checked')).toBe('false');
+    host.probeReply={outcome:'pass'};
+    await page.locator('[data-account="B"] .qo-cell-check input').check();
+    await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').click();
+    await page.locator('[data-account="B"] [data-route-toggle][aria-checked=true]').filter({hasText:'启用'}).waitFor();
     expect(errors).toEqual([]);
   }finally{
     await browser?.close();await service.stop();rmSync(directory,{recursive:true,force:true});

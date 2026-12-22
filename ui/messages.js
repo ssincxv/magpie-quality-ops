@@ -277,7 +277,6 @@ export const messages={
   "调度待核对": ["Verifying routing","振り分け確認中"],
   "等待完整复测通过": ["Awaiting a full pass","全項目の合格待ち"],
   "新账号 · 等待关闭调度": ["New · Pausing routing","新規 · 振り分け停止待ち"],
-  "新账号 · 等待质量检测通过": ["New · Awaiting quality check","新規 · 品質検査の合格待ち"],
   "新账号": ["New account","新規アカウント"],
   "非账号启用时段": ["Outside account hours","稼働時間外"],
   "满血 · {0}": ["Healthy · {0}","正常 · {0}"],

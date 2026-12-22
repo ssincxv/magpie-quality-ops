@@ -66,6 +66,9 @@ export function updateCycle(db,job,plan,result,finished,original){
   const partial=result.category==='pass' && !complete;
   const passed=result.category==='pass' && complete;
   const failed=result.category==='fail';
+  const manual=['manual','batch'].includes(job.source);
+  const importWaiting=!!original.import_pending || (original.import_ready_at??0)>finished;
+  const earlyPartial=partial && manual && importWaiting && !prior?.failures && !prior?.blocker;
   let failures=prior?.failures??(original.quality==='degraded'?1:0);
   let rest=plan.restEnabled?original.rest_until:null;
   let restStarted=prior?.rest_started_at??null;
@@ -76,7 +79,7 @@ export function updateCycle(db,job,plan,result,finished,original){
     result.afterQuality=original.quality;
     result.holdsToRelease=[];
     for(const sample of result.evidence)sample.partial=true;
-    if(original.import_pending || !['manual','batch'].includes(job.source) || prior?.blocker)return {passed:false,rest,partial:true};
+    if((original.import_pending && !earlyPartial) || !manual || prior?.blocker)return {passed:false,rest,partial:true};
     if(failures){
       restStarted=finished;
       rest=plan.restEnabled?finished+failureDelay(plan,failures):null;
@@ -97,10 +100,10 @@ export function updateCycle(db,job,plan,result,finished,original){
   db.query(`INSERT INTO quality_cycles(account_key,failures,phase,finished_at,blocker,rest_started_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(account_key) DO UPDATE SET failures=excluded.failures,phase=excluded.phase,
     finished_at=excluded.finished_at,blocker=excluded.blocker,rest_started_at=excluded.rest_started_at`).run(key,failures,phase,anchor,blocker,restStarted);
-  if((passed || failed) && original.import_ready_at>finished){
+  if((earlyPartial || passed || failed) && original.import_ready_at!=null){
     db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(key);
   }
-  const importFloor=passed || failed?0:original.import_ready_at??0;
+  const importFloor=passed || failed || earlyPartial?0:original.import_ready_at??0;
   const due=blocker?null:Math.max(importFloor,nextDue(plan,phase,anchor,rest));
   if(job.rule_id && plan.enabled && plan.autoEnabled && required.length){
     if(partial){
@@ -119,9 +122,24 @@ export function updateCycle(db,job,plan,result,finished,original){
 
 export function recalculateCycles(db,settings,now,{restart=false}={}){
   if(restart){
-    db.query(`UPDATE accounts SET import_ready_at=NULL WHERE import_ready_at>? AND (
-      EXISTS(SELECT 1 FROM quality_observations o WHERE o.account_key=accounts.account_key)
-      OR EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=accounts.account_key AND c.failures>0))`).run(now);
+    db.exec(`UPDATE accounts SET import_pending=0,import_ready_at=NULL
+      WHERE import_pending=1 AND quality='degraded' AND EXISTS(
+        SELECT 1 FROM jobs j JOIN attempts a USING(job_id)
+        WHERE j.account_key=accounts.account_key AND j.state='done' AND j.mode='quality'
+          AND j.source IN ('manual','batch') AND a.result IN ('pass','fail')
+          AND coalesce(json_extract(j.options_json,'$.channel'),'direct')='direct')`);
+    db.exec(`INSERT INTO quality_cycles(account_key,failures,phase,finished_at)
+      SELECT a.account_key,0,'pending',max(j.finished_at)
+      FROM accounts a JOIN jobs j USING(account_key) JOIN attempts attempt USING(job_id)
+      WHERE a.quality='pending' AND a.import_ready_at>j.finished_at
+        AND j.state='done' AND j.mode='quality' AND j.source IN ('manual','batch') AND attempt.result='pass'
+        AND json_array_length(j.options_json,'$.items')=1 AND coalesce(json_extract(j.options_json,'$.channel'),'direct')='direct'
+        AND NOT EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=a.account_key)
+        AND NOT EXISTS(SELECT 1 FROM quality_observations o WHERE o.account_key=a.account_key)
+      GROUP BY a.account_key`);
+    db.exec(`UPDATE accounts SET import_ready_at=NULL WHERE import_ready_at IS NOT NULL AND EXISTS(
+      SELECT 1 FROM quality_cycles c WHERE c.account_key=accounts.account_key AND c.phase='pending' AND c.blocker IS NULL
+        AND c.finished_at<accounts.import_ready_at)`);
   }
   const rows=db.query(`SELECT c.*,a.rest_until,a.import_ready_at,a.import_pending,a.quality,r.next_quality,coalesce(c.rest_started_at,checks.failed_at) AS rest_since FROM quality_cycles c
     JOIN accounts a USING(account_key) JOIN rules r USING(account_key)

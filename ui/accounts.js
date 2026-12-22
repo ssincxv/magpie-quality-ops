@@ -364,11 +364,12 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const detailText=(row)=>{
     if(row.hostReserve)return t("Magpie 保底连接 · 插件已停调度");
     if(row.owner==='uncertain') return t("调度待核对");
+    if(row.importPending)return '';
     if(row.observation)return t("等待完整复测通过");
-    if(row.importPending)return row.observedOn?t("新账号 · 等待关闭调度"):row.holds.length?t("新账号 · 等待质量检测通过"):t("新账号");
     if(row.outsideAccountHours)return t("非账号启用时段");
     if(row.observedOn===false && row.quality==='healthy'){
-      if(row.holds.length)return t("满血 · {0}", row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、'));
+      const reasons=row.holds.filter(reason=>!['limit','quota'].includes(reason));
+      if(reasons.length)return t("满血 · {0}", reasons.map(reason=>holdLabels[reason]).filter(Boolean).join('、'));
       if(row.routing && ['queued','prepared','sent','refused','conflict'].includes(row.routing.status))
         return names[row.routing.reason]??names[row.routing.status];
       if(row.login==='required')return t("满血 · 需要重新登录");
@@ -444,7 +445,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     function accountRow(account){
       const key=account.accountKey,row=previousRows.get(key)??create('tr');row.dataset.account=key;
       row.toggleAttribute('data-routing-off',account.observedOn===false);
-      row.oncontextmenu=event=>actions.move(event,selected.has(key)?selectedKeys():[key]);
+      const directEnable=account.importPending && account.observedOn===false && !account.observation && !account.holds.length;
+      const writeRouting=async()=>{
+        const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
+        await waitAction(result.actionId);
+      };
+      row.oncontextmenu=event=>{
+        const keys=selected.has(key)?selectedKeys():[key];
+        const enable=directEnable && view.data.online && keys.length===1 ? async()=>{
+          try{await writeRouting()}finally{await refresh()}
+        }:null;
+        actions.move(event,keys,enable);
+      };
       const pick=create('td','qo-cell-check'),label=create('label','qo-check cursor-interaction'),box=create('input');box.type='checkbox';box.checked=selected.has(key);
       box.setAttribute('aria-label',t("选择 {0} 用于批量检测", account.label));
       box.onchange=()=>{if(box.checked)selected.add(key);else selected.delete(key);syncSelection();};label.append(box);pick.append(label);
@@ -553,18 +565,20 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       qualityControl.append(qualityBadge(account.quality,account.beforeQuality));quality.append(qualityControl);
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',t("{0} 调度", account.label));
-      const needsCheck=account.observedOn===false && (!!account.observation || account.importPending && account.holds.length>0);
+      const needsCheck=account.observedOn===false && (account.observation || account.importPending &&
+        (account.holds.length>0 || account.qualityPhase!=='pending' || account.importReadyAt!==null));
       const scope=detectionScope(account.groupId);
       const hasMethods=scope.probe || scope.candy || scope.fingerprint;
-      toggle.append(create('span','qo-route-track'),create('span','',needsCheck?t("检测后启用"):account.importPending && !account.observedOn?t("手动启用"):account.observedOn?t("启用"):t("禁用")));
+      const toggleLabel=needsCheck?t('检测后启用'):account.observedOn?t('启用'):t('禁用');
+      toggle.toggleAttribute('data-check-required',needsCheck);
+      toggle.append(create('span','qo-route-track'),create('span','',toggleLabel));
       toggle.disabled=!view.data.online || account.observedOn===null || needsCheck && (!hasMethods || !!account.qualityRunState || account.outsideAccountHours);
       if(needsCheck && !hasMethods)toggle.title=t("请先在设置中选择该组的质量检测项目");
       toggle.onclick=invoke(async()=>{
         toggle.disabled=true;
         try{
           if(needsCheck)return await run('manual','quality',key);
-          const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
-          await waitAction(result.actionId);
+          await writeRouting();
         }finally{await refresh();}
       });
       control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
