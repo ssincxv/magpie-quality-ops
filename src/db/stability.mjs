@@ -23,7 +23,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished,{aut
   const readAt=quota?.report?.readAt;
   const usable=Number.isFinite(five?.used) && five.resetAt>started && readAt<=started && started-readAt<=60000;
   const exposure=usable?db.query('SELECT requests,last_at FROM stability_exposure WHERE account_key=? AND window_end=?').get(key,five.resetAt):null;
-  db.query('INSERT OR REPLACE INTO stability_samples VALUES (?,?,?,?,?,?)').run(key,finished,usable?five.resetAt:null,usable?five.used:null,outcome,
+  db.query('INSERT INTO stability_samples VALUES (?,?,?,?,?,?)').run(key,finished,usable?five.resetAt:null,usable?five.used:null,outcome,
     JSON.stringify({...context,started,readAt:readAt??null,requests:exposure?.last_at<=started?exposure.requests:null}));
   const cutoff=finished-30*day;
   db.query('DELETE FROM stability_samples WHERE account_key=? AND observed_at<?').run(key,cutoff);
@@ -32,7 +32,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished,{aut
   const current=readCap(db,key);
   if(current?.adjusted_window===five.resetAt || started<=(current?.manual_at??0))return;
   const samples=db.query(`SELECT observed_at,window_end,used,outcome,context_json FROM stability_samples
-    WHERE account_key=? AND observed_at>? AND window_end IS NOT NULL ORDER BY observed_at`).iterate(key,Math.max(cutoff,current?.manual_at??0));
+    WHERE account_key=? AND observed_at>? AND window_end IS NOT NULL ORDER BY observed_at,rowid`).iterate(key,Math.max(cutoff,current?.manual_at??0));
   if(outcome==='healthy' && current?.source==='auto' && current.cap<100 && Number.isInteger(context.load)){
     const clean=new Map();
     const failed=new Set();
@@ -48,7 +48,7 @@ export function noteStability(db,key,quota,outcome,context,started,finished,{aut
       if(window_end>=started || failed.has(window_end))continue;
       count++;support+=2**(-(finished-observed_at)/(14*day));maximum=Math.max(maximum,used);
     }
-    const cap=Math.min(current.cap+1,Math.floor(maximum));
+    const cap=Math.min(current.cap+1,Math.floor(maximum)+1);
     if(count>=usageCapIncreaseWindows && support>=usageCapIncreaseWindows*4/5 && cap>current.cap){
       db.query("UPDATE stability_caps SET cap=?,adjusted_window=?,reason='stable_exposure' WHERE account_key=?").run(cap,five.resetAt,key);
     }

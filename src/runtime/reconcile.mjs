@@ -21,6 +21,7 @@ export async function reconcileDue(engine,time,windowKeys=null) {
   const due=db.query(`SELECT a.*,r.rule_id,r.rule_rev FROM accounts a JOIN rules r USING(account_key) WHERE r.selected=1 AND a.present=1
     AND (? IS NULL OR a.account_key IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key)
       OR EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=a.account_key AND c.blocker IS NOT NULL))
+    AND a.host_reserve=0
     AND (quota_check_at IS NULL OR quota_check_at<=? OR limit_check_at<=?) AND NOT EXISTS
     (SELECT 1 FROM jobs j WHERE j.account_key=a.account_key AND j.state='running') ORDER BY COALESCE(quota_check_at,0),a.account_key LIMIT 2`).all(recheckKeys?1:null,JSON.stringify([...(recheckKeys??[])]),time,time);
   for(const row of due) {
@@ -31,9 +32,13 @@ export async function reconcileDue(engine,time,windowKeys=null) {
     const account=engine.catalog.find(entry=>entry.accountKey===key) ?? await host.readRouting(key).catch(()=>null);
     if(signal.aborted)return;
     if(!account) {db.query('UPDATE accounts SET quota_check_at=? WHERE account_key=?').run(time+60000,key);continue;}
-    const snapshot=await host.eligibility(account,settings.model,{refresh:prior.includes('quota') || prior.includes('limit'),quotaSince:quotaHeldSince(db,key)});
+    const snapshot=await host.eligibility(account,settings.model,{refresh:prior.includes('quota') || prior.includes('limit'),quotaSince:quotaHeldSince(db,key)}).catch(()=>null);
     if(signal.aborted)return;
-    if(!snapshot) continue;
+    if(!snapshot){
+      db.query(`UPDATE accounts SET quota_check_at=?,limit_check_at=CASE WHEN limit_check_at<=? THEN ? ELSE limit_check_at END
+        WHERE account_key=? AND intent_rev=? AND risk_rev=?`).run(time+60000,time,time+60000,key,row.intent_rev,row.risk_rev);
+      continue;
+    }
     withWrite(db,()=>{
       const actual=getAccount(db,key), rule=getRule(db,key), current=appState(db);
       if(current.paused || current.worker_epoch!==epoch || current.policy_rev!==state.policy_rev || !rule?.selected || rule.rule_rev!==row.rule_rev ||
@@ -65,13 +70,14 @@ export async function reconcileDue(engine,time,windowKeys=null) {
       const observing=!!db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
       const manual=(changed || observing) && actual.manual==='manual_on' ? 'auto':actual.manual;
       db.query('UPDATE accounts SET quota_check_at=?,limit_check_at=?,manual=?,risk_rev=risk_rev+? WHERE account_key=?').run(nextQuota,nextLimit,manual,Number(changed),key);
-      const lateLimit=row.limit_check_at==null || row.limit_check_at<=time;
+      const overdueHealthy=cycle?.phase==='healthy' && rule.next_quality!==null && rule.next_quality<=time;
+      const lateLimit=row.limit_check_at==null || row.limit_check_at<=time || overdueHealthy;
       const ready=snapshot.cooldown==='clear' && available && snapshot.login==='ok' && snapshot.providerOn===true;
       const upstreamWait=!!cycle?.blocker;
       const retryLimit=holds.includes('limit') && (followUp ? retryAt!==null && retryAt<=time :
-        lateLimit && (!windowKeys || windowKeys.has(key) && !holds.includes('quality')));
+        lateLimit && (!windowKeys || (windowKeys.has(key) || overdueHealthy) && !holds.includes('quality')));
       if(!observing && detectionAllowed(actual,plan,engine.now()) && !resting && (retryLimit || upstreamWait) &&
-        ready && (plan.probe||plan.candy) && plan.autoEnabled) {
+        ready && (plan.probe||plan.candy||plan.fingerprint) && plan.autoEnabled) {
         const pending=db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state IN ('queued','running')").get(key);
         if(!pending){
           enqueue(db,{key,source:'scheduled',mode:'quality',dedupe:`limit:${key}:${time}`},time);

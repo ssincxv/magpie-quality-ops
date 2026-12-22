@@ -20,6 +20,10 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
     const closed=settings && !inAccountHours(settings,now);
     const importReadyAt=settings && (appState(db).catalog_seen || db.query('SELECT 1 FROM accounts LIMIT 1').get())?now+settings.importCooldownMinutes*60000:null;
     if(now!==null)db.exec('UPDATE app_state SET catalog_seen=1 WHERE catalog_seen=0');
+    const previous=db.query(`SELECT count(*) AS total,sum(observed_on=0) AS disabled FROM accounts
+      WHERE host_instance=? AND provider='codex' AND present=1`).get(instance);
+    const enabled=rows.filter(row=>row.provider==='codex' && row.observedOn);
+    const fallback=previous.total>0 && previous.disabled===previous.total && enabled.length===1 ? enabled[0].accountKey:null;
     db.query('UPDATE accounts SET present=0 WHERE host_instance=?').run(instance);
     const externalChange=db.query(`UPDATE accounts SET intent_rev=intent_rev+1,owner=?,manual=?,override_risk_rev=NULL,
       schedule_suspended=0,schedule_override=?
@@ -28,11 +32,16 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
     const save = db.query(`INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label,observed_on,owner,import_ready_at,import_pending)
       VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET present=1,label=excluded.label,kind=excluded.kind,observed_on=excluded.observed_on`);
     return rows.map(row=>{
+      const current=getAccount(db,row.accountKey);
       const held=!!db.query('SELECT 1 FROM holds WHERE account_key=?').get(row.accountKey);
-      const known=protectedRouting.has(row.accountKey)?getAccount(db,row.accountKey):null;
-      const observedOn=known?.observed_on!=null?Boolean(known.observed_on):row.observedOn;
-      if(!known)externalChange.run(observedOn ? 'none':'external',observedOn ? held ? 'manual_on':'auto':'manual_off',Number(closed && observedOn),row.accountKey,Number(observedOn));
+      const preserveDisabled=!!current && current.observed_on===0 &&
+        (current.manual==='manual_off' || held);
+      const known=protectedRouting.has(row.accountKey)?current:null;
+      const reserve=known ? !!known.host_reserve : row.observedOn && (current?.host_reserve===1 || row.accountKey===fallback);
+      const observedOn=known?.observed_on!=null ? !!known.observed_on : row.observedOn && !reserve && !preserveDisabled;
+      if(!known && !reserve && !preserveDisabled)externalChange.run(observedOn ? 'none':'external',observedOn ? held ? 'manual_on':'auto':'manual_off',Number(closed && observedOn),row.accountKey,Number(observedOn));
       save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',importReadyAt,Number(importReadyAt!==null && row.provider==='codex'));
+      if(!!current?.host_reserve!==reserve)db.query('UPDATE accounts SET host_reserve=? WHERE account_key=?').run(Number(reserve),row.accountKey);
       return observedOn===row.observedOn?row:{...row,observedOn};
     });
   });
@@ -84,8 +93,8 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     Object.assign(settings,{secondRestMinutes:second,thirdRestMinutes:third,lastRestMinutes:last});
     const changed = Object.keys(patch).filter(field => JSON.stringify(before[field]) !== JSON.stringify(settings[field]));
     if (!changed.length) return {settings,configRev:revision};
-    const methodsChanged=changed.includes('probe') || changed.includes('candy');
-    const policy = changed.some(field => ![...cycleSettings,'enabled','ungroupedEnabled','probe','candy','imageDays','imageLimit','htmlMinutes','customModels','repository','detectionConcurrency','htmlConcurrency','recoveryMinutes','minimumRestMinutes','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
+    const methodsChanged=changed.includes('probe') || changed.includes('candy') || changed.includes('fingerprint');
+    const policy = changed.some(field => ![...cycleSettings,'enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','repository','detectionConcurrency','htmlConcurrency','recoveryMinutes','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
     db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
     if(changed.includes('restMinutes'))resizeActiveRests(db,before.restMinutes,settings.restMinutes,now);
@@ -119,6 +128,9 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     }
     const clearCooldown=changed.includes('importCooldownMinutes') && settings.importCooldownMinutes===0;
     if(clearCooldown)clearImportCooldown(db,now);
+    if(changed.includes('observationMinutes')){
+      db.query('UPDATE quality_observations SET next_at=min(next_at-?,?)+?').run(before.observationMinutes*60000,now,settings.observationMinutes*60000);
+    }
     if(resetQuality || methodsChanged || resetHtml || scopeChanged)restoreImportDue(db);
     if(clearCooldown || resetQuality || methodsChanged || scopeChanged || changed.some(field=>cycleSettings.includes(field)))recalculateCycles(db,settings,now);
     return {settings,configRev:revision+1};
@@ -140,7 +152,7 @@ export function selectAccounts(db, revision, keys, catalog, now=Date.now()) {
       if (previous?.selected) continue;
       const plan=accountPlan(db,key,settings);
       const ready=previous?null:getAccount(db,key)?.import_ready_at;
-      const quality = settings.enabled && plan.autoEnabled && (plan.probe || plan.candy) ? ready??now+plan.qualityMinutes*60000 : null;
+      const quality = settings.enabled && plan.autoEnabled && (plan.probe || plan.candy || plan.fingerprint) ? ready??now+plan.qualityMinutes*60000 : null;
       const html = plan.autoEnabled && plan.htmlAuto ? ready??now+plan.htmlMinutes*60000 : null;
       db.query(`INSERT INTO rules(rule_id,account_key,max401,next_quality,next_html) VALUES (?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET
         selected=1,rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL,next_quality=excluded.next_quality,next_html=excluded.next_html`).run(crypto.randomUUID(),key,settings.newRule401,quality,html);

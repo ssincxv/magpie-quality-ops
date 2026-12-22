@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import {api} from './api.js';
 
 export function runProgress(root){
@@ -14,24 +15,24 @@ export function runProgress(root){
   async function update(){
     const info=await api.get('run-progress'+(cursor===null?'':`?after=${cursor}`));
     cursor=info.start;
-    if(!info.total){if(Date.now()>=keepUntil)paint('idle','待检测',0);return;}
+    if(!info.total){if(Date.now()>=keepUntil)paint('idle',t("待检测"),0);return;}
     const done=info.finished===info.total;
     const partial=info.stage?.items>0?info.stage.completed/info.stage.items:0;
     const percent=Math.floor(100*(info.finished+partial)/info.total);
-    const summary=[`${info.finished}/${info.total}`,info.skip?`跳过 ${info.skip}`:'',info.resting?`静置 ${info.resting}`:'',info.stopped?`中止 ${info.stopped}`:''].filter(Boolean).join(' · ');
-    let caption=done?'已结束':info.running?'检测中':'排队中';
+    const summary=[`${info.finished}/${info.total}`,info.skip?t("跳过 {0}", info.skip):'',info.resting?t("静置 {0}", info.resting):'',info.stopped?t("中止 {0}", info.stopped):''].filter(Boolean).join(' · ');
+    let caption=done?t("已结束"):info.running?t("检测中"):t("排队中");
     if(info.running===1){
       const stage=info.stage;
-      const title={probe:'门票探针',candy:'糖果题',html:'HTML 检测'}[stage?.item];
-      caption=title?`${title} · ${Math.max(0,Math.floor((Date.now()-stage.reserved_at)/1000))} 秒`:'检测准备中';
+      const title={fingerprint:t("指纹检测"),probe:t("门票探针"),candy:t("糖果题"),html:t("HTML 检测")}[stage?.item];
+      caption=title?t("{0} · {1} 秒", title, Math.max(0,Math.floor((Date.now()-stage.reserved_at)/1000))):t("检测准备中");
     }
-    paint(done?'complete':'running',`${caption} ${summary}`,percent,`${caption} ${summary} · 排队 ${info.queued} · 执行 ${info.running}`);
+    paint(done?'complete':'running',`${caption} ${summary}`,percent,t("{0} {1} · 排队 {2} · 执行 {3}", caption, summary, info.queued, info.running));
     if(done){cursor=info.latest;keepUntil=Date.now()+6000;}
   }
   function poll(){
     if(!pending)pending=update().finally(()=>pending=null);
     return pending;
   }
-  setInterval(()=>{if(api.connected && !document.hidden && !root.closest('[hidden]'))void poll().catch(()=>{label.textContent='进度待读取';});},850);
+  setInterval(()=>{if(api.connected && !document.hidden && !root.closest('[hidden]'))void poll().catch(()=>{label.textContent=t("进度待读取");});},850);
   return {poll};
 }

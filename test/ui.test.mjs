@@ -123,6 +123,11 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
       await row.locator(`[data-manual-run=${mode}]:enabled`).waitFor();
       expect(host.calls).toContainEqual(['B',mode]);
     }
+    expect(await row.locator('[data-import-ready-at]').isVisible()).toBe(true);
+    await row.locator('.qo-cell-check input').check();
+    await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').click();
+    await row.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
+    await row.locator('[data-import-ready-at]').waitFor({state:'detached'});
     await page.locator('[data-page=settings]').click();
     const input=page.getByLabel('新导入账号冷却（分钟）');
     const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===0);
@@ -130,8 +135,18 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     await page.locator('[data-page=accounts]').click();
     await row.locator('[data-import-ready-at]').waitFor({state:'detached'});
     await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
-    expect(host.calls).toEqual([['B','probe'],['B','candy']]);
+    expect(host.calls).toEqual([['B','probe'],['B','candy'],['B','probe'],['B','candy']]);
     expect(host.writes).toEqual([['B',false],['B',true]]);
+    host.probeReply={outcome:'fail'};
+    await row.locator('[data-manual-run=probe]').click();
+    await row.locator('.qo-cycle-stage').filter({hasText:'观察期'}).waitFor();
+    await row.locator('[data-route-toggle]').filter({hasText:'检测后启用'}).waitFor();
+    expect(await row.locator('.qo-cycle-due').count()).toBe(0);
+    expect(await row.locator('.qo-cycle-stage').textContent()).not.toContain('满血巡检');
+    host.probeReply={outcome:'pass'};
+    await row.locator('[data-route-toggle]').click();
+    await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
+    expect(host.calls.slice(-2)).toEqual([['B','probe'],['B','candy']]);
   }finally{await browser?.close();await service.stop();}
 },45000);
 
@@ -333,7 +348,15 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(probeTime));
     expect(Number(await htmlCountdown.getAttribute('data-next-html-at'))).toBeGreaterThan(htmlAt);
     host.textReply={outcome:'completed',text:'21'};
-    expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题']);
+    expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题','指纹']);
+    const fingerprint=account.locator('[data-manual-run=candy] + [data-manual-run=fingerprint]');
+    expect(await fingerprint.getAttribute('aria-label')).toContain('手动指纹检测');
+    expect(await fingerprint.locator('.qo-run-glyph').evaluate(async icon=>{
+      const image=new Image();
+      image.src=getComputedStyle(icon).maskImage.slice(5,-2);
+      await image.decode();
+      return image.naturalWidth>0 && icon.getBoundingClientRect().width>0;
+    })).toBe(true);
     await account.locator('.qo-cell-check input').check();
     await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').click();
     await account.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
@@ -901,9 +924,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.8'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.20'}}),{times:1});
     await page.getByRole('link',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.8 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.20 已是最新。'}).waitFor();
     expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);

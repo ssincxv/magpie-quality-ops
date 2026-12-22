@@ -4,6 +4,7 @@ The original project code is distributed under the MIT License. The files identi
 
 | Component | Use | License and notice shipped with the package |
 | --- | --- | --- |
+| [Dubias](https://github.com/Ikaleio/dubias) | Model fingerprint scoring and reference bank | MIT. See node_modules/lmfpd-sdk/LICENSE and node_modules/lmfpd-data/LICENSE. |
 | [UI Moments Strength Meter](https://github.com/guanmo-ai/ui-moments/blob/main/gallery/originals/inputs.html) | Adapted strength meter behavior and styles | MIT. See [UI-Moments-LICENSE.txt](ui/UI-Moments-LICENSE.txt). |
 | [useAnimations Refresh V2](https://useanimations.com/icons/refresh-v2) | Adapted refresh icon and animation | MIT. See [UseAnimations-LICENSE.txt](ui/UseAnimations-LICENSE.txt). |
 | [Playwright Core](https://github.com/microsoft/playwright) | Bundled JavaScript rendering dependency. The browser executable is not bundled. | Apache License 2.0. The archive contains the original LICENSE, NOTICE and bundled component notices under node_modules/playwright-core. |

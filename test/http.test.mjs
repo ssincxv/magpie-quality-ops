@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openApplication } from '../src/http/application.mjs';
 import { apiHandler } from '../src/http/routes.mjs';
 import { openStore } from '../src/db/open.mjs';
-import { syncAccounts } from '../src/db/catalog.mjs';
+import { syncAccounts,saveSettings,syncProviderRules } from '../src/db/catalog.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
 
 test('总览用当前修订中最新的启用动作，同毫秒按插入顺序，缺失观察和上限时保留默认值',async()=>{
@@ -13,6 +13,7 @@ test('总览用当前修订中最新的启用动作，同毫秒按插入顺序�
   try{
     const catalog=host.rows.map(account=>({...account,observedOn:false}));
     syncAccounts(db,catalog,'lab');
+    syncProviderRules(db,catalog,now());
     const route=apiHandler({db,host,now,sessions:{has:()=>true},engine:{catalog,reload:async()=>{},statusByKey:new Map(),window:{waiters:new Set()}}},3468);
     const url=new URL('http://127.0.0.1:3468/api/overview');
     const add=db.query(`INSERT INTO route_actions(action_id,account_key,origin,desired_on,intent_rev,worker_epoch,status,created_at,reason_code)
@@ -37,6 +38,30 @@ test('总览用当前修订中最新的启用动作，同毫秒按插入顺序�
         ]);
       }
     }
+  }finally{db.close();}
+});
+
+for(const dynamicWindow of [false,true])test('总览优先显示观察复测，暂停分组后取消时间提示 '+dynamicWindow,async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  try{
+    const catalog=host.rows.slice(0,1);
+    syncAccounts(db,catalog,'lab');
+    saveSettings(db,1,{dynamicWindow,model:'gpt-test',effort:'medium'},clock.now());
+    syncProviderRules(db,catalog,clock.now());
+    const due=clock.now()+60000;
+    db.query("INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at) VALUES ('A',?,60000,0,1,?)").run(clock.now(),due);
+    const window={roles:()=>new Map(),waiters:new Set(),slots:new Map()};
+    const route=apiHandler({db,host,now:clock.now,sessions:{has:()=>true},engine:{catalog,reload:async()=>{},statusByKey:new Map(),window}},3468);
+    const url=new URL('http://127.0.0.1:3468/api/overview');
+    const overview=async()=>await (await route(new Request(url),url)).json();
+    const first=await overview();
+    expect(first.accounts[0].nextQualityAt).toBe(due);
+    expect(first.nextQualityAt).toBe(due);
+    saveSettings(db,first.configRev,{ungroupedEnabled:false},clock.now());
+    const paused=await overview();
+    expect(paused.nextQualityAt).toBeNull();
+    expect(paused.accounts[0].nextQualityAt).toBeNull();
+    expect(paused.accounts[0].observation.failures).toBe(1);
   }finally{db.close();}
 });
 

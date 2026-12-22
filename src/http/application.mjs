@@ -19,7 +19,7 @@ export function openApplication({directory=dataDirectory(),host,store,now=Date.n
     db=openStore(join(directory,'quality.sqlite'));
     store??=credentialStore(directory);
     const credentials=gatewayAccess(store);
-    host??=new MagpieHost({key:credentials.key});
+    host??=new MagpieHost({key:credentials.key,detectionStore:db});
     const engine=new Engine(db,host,{now,render,syncProviderPool:syncProviderRules});
     engine.start();
     const pageSessions=sessions(now,async input=>{

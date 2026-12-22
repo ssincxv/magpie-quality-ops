@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import {api} from './api.js';
 import {create} from './appearance.js';
 import {invoke} from './view.js';
@@ -16,10 +17,10 @@ export function groupActions(root,view,refresh,afterMove,afterReset){
   }
   function openDialog(group){
     deleting=group;
-    dialog.querySelector('h3').textContent=group?`删除分组「${group.name}」？`:'新建分组';
-    message.textContent=group?'组内账号将移回未分组，测试历史保留。':'';
+    dialog.querySelector('h3').textContent=group?t("删除分组「{0}」？", group.name):t("新建分组");
+    message.textContent=group?t("组内账号将移回未分组，测试历史保留。"):'';
     field.hidden=field.disabled=!!group;
-    field.value='';submit.textContent=group?'删除分组':'创建';
+    field.value='';submit.textContent=group?t("删除分组"):t("创建");
     dialog.showModal();(group?cancel:field).focus();
   }
   root.querySelector('[data-new-group]').onclick=()=>openDialog(null);
@@ -28,13 +29,13 @@ export function groupActions(root,view,refresh,afterMove,afterReset){
   async function confirmGroup(){
     if(submit.disabled)return;
     const name=field.value.trim();
-    if(!deleting && !name){message.textContent='请输入分组名称。';field.focus();return;}
+    if(!deleting && !name){message.textContent=t("请输入分组名称。");field.focus();return;}
     submit.disabled=cancel.disabled=field.readOnly=true;
-    message.textContent=deleting?'正在删除分组…':'正在创建分组…';
+    message.textContent=deleting?t("正在删除分组…"):t("正在创建分组…");
     try{
       await write(deleting?{action:'delete',id:deleting.id}:{action:'create',name});
       dialog.close();
-    }catch(error){message.textContent=error.code==='group_name_conflict'?'该组名已存在。':error.code==='invalid_group_name'?'请输入有效的组名。':error.message;}
+    }catch(error){message.textContent=error.code==='group_name_conflict'?t("该组名已存在。"):error.code==='invalid_group_name'?t("请输入有效的组名。"):error.message;}
     finally{submit.disabled=cancel.disabled=field.readOnly=false;}
   }
   submit.onclick=confirmGroup;
@@ -61,11 +62,11 @@ export function groupActions(root,view,refresh,afterMove,afterReset){
     if(window.scrollX!==scrollLeft || window.scrollY!==scrollTop)window.scrollTo({left:scrollLeft,top:scrollTop,behavior:'instant'});
   }
   const move=(event,keys)=>openMenu(event,[
-    {name:'使用重置卡',action:()=>afterReset(keys)},
-    ...[...(view.data.groups??[]),{id:null,name:'未分组'}].map(group=>({
-      name:`移动到${group.name}`,action:async()=>{await write({action:'assign',id:group.id,accountKeys:keys});afterMove(keys);},
+    {name:t("使用重置卡"),action:()=>afterReset(keys)},
+    ...[...(view.data.groups??[]),{id:null,name:t("未分组")}].map(group=>({
+      name:t("移动到{0}", group.name),action:async()=>{await write({action:'assign',id:group.id,accountKeys:keys});afterMove(keys);},
     })),
   ]);
-  const remove=(event,group)=>openMenu(event,[{name:'删除分组',action:()=>openDialog(group)}]);
+  const remove=(event,group)=>openMenu(event,[{name:t("删除分组"),action:()=>openDialog(group)}]);
   return {move,remove};
 }

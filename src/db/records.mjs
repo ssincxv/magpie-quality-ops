@@ -88,7 +88,7 @@ export function listHistory(db, {key=null, source=null, search='', aliasKeys=[],
       .all(+settings.restEnabled,+settings.restEnabled,JSON.stringify([...qualityAccountKeys(db,settings)]),...activeParams) : [];
     const waitingRechecks=waiting.map(({total_waiting,rest_until,...row})=>{
       const plan=accountPlan(db,row.account_key,settings);
-      return {...row,resting:rest_until>now,restUntil:rest_until,methods:['probe','candy'].filter(item=>plan[item])};
+      return {...row,resting:rest_until>now,restUntil:rest_until,methods:['probe','candy','fingerprint'].filter(item=>plan[item])};
     });
     return {...result,pendingTotal:active[0]?.total_active??0,pending:jobs,waitingRecheckTotal:waiting[0]?.total_waiting??0,waitingRechecks};
   })();

@@ -52,10 +52,11 @@ export function readQuota(cards, account, now, quotaSince = null) {
   }
   const primaryWindows=card.windows.filter(window=>!window?.aside && !window?.lane && !window?.pool);
   const weeklyOnly=primaryWindows.length>0 && primaryWindows.every(window=>names.week.includes(window?.name?.trim().toLowerCase()));
-  const five=weeklyOnly ? {state:'not_applicable',used:null,resetAt:null} : unknown.five;
+  
   const nativeFreeMonth=String(card.plan || account.plan || '').trim().toLowerCase()==='free' &&
     !card.windows.some(win=>names.five.includes(win.name?.toLowerCase()) || names.week.includes(win.name?.toLowerCase())) &&
     card.windows.some(win=>win.name?.toLowerCase()==='30 days' && !win.aside && !win.lane && !win.pool && !win.text);
+  const five=weeklyOnly || nativeFreeMonth ? {state:'not_applicable',used:null,resetAt:null} : unknown.five;
   if (now-readAt > 60_000) return {...unknown,five,report,...(nativeFreeMonth?{month:unknownWindow()}:{})};
   function readWindow(accepted) {
     const found = (card.windows ?? []).filter(window => !window.aside && !window.text && !window.lane && !window.pool
@@ -69,7 +70,7 @@ export function readQuota(cards, account, now, quotaSince = null) {
     if (Number.isFinite(reset) && reset <= now) return unknownWindow();
     return {state:used >= 100 ? 'full' : 'ok', used, resetAt:Number.isFinite(reset) ? reset : null};
   }
-  return {five:weeklyOnly?five:readWindow(names.five),week:readWindow(names.week),report,...(nativeFreeMonth?{month:readWindow(['30 days'])}:{})};
+  return {five:weeklyOnly || nativeFreeMonth?five:readWindow(names.five),week:readWindow(names.week),report,...(nativeFreeMonth?{month:readWindow(['30 days'])}:{})};
 }
 
 export function requiredWindowKeys(quota) {

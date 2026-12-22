@@ -29,7 +29,8 @@ export function localGateway(address = process.env.MAGPIE_ADDR || '127.0.0.1:342
 }
 
 export class MagpieHost {
-  constructor({address, instance, fetcher = fetch, key = async () => null, now = Date.now, configFile = providerFile} = {}) {
+  constructor({address, instance, fetcher = fetch, key = async () => null, now = Date.now, configFile = providerFile,detectionStore} = {}) {
+    this.detectionStore=detectionStore;
     this.origin = localGateway(address);
     this.instance = instance ?? this.origin;
     this.fetcher = fetcher;
@@ -51,9 +52,19 @@ export class MagpieHost {
     for(const [name,value] of Object.entries(extraHeaders ?? {}))if(typeof value==='string' && value)headers.set(name,value);
     const requestDeadline=deadline??AbortSignal.timeout(timeout);
     if(guard && !guard()) throw Error('stale_intent');
-    onSend?.();
-    return this.fetcher(this.origin+path, {method, headers, body:body ? JSON.stringify(body) : undefined,
-      redirect:'error', signal:signal ? AbortSignal.any([signal,requestDeadline]) : requestDeadline});
+    const session=pin && headers.get('x-magpie-session');
+    const store=session && this.detectionStore;
+    if(store){
+      store.query('DELETE FROM detection_sessions WHERE expires_at<=?').run(this.now());
+      store.query('INSERT INTO detection_sessions VALUES (?,?)').run(session,this.now()+timeout);
+    }
+    try{
+      onSend?.();
+      return await this.fetcher(this.origin+path, {method, headers, body:body ? JSON.stringify(body) : undefined,
+        redirect:'error', signal:signal ? AbortSignal.any([signal,requestDeadline]) : requestDeadline});
+    }finally{
+      if(store)store.query('DELETE FROM detection_sessions WHERE session=?').run(session);
+    }
   }
 
   async json(path, options) {
@@ -298,8 +309,9 @@ export class MagpieHost {
     return account;
   }
 
-  async setRouting(key, enabled, guard) {
+  async setRouting(key, enabled, guard, successor=null) {
     const rows = await this.listAccounts();
+    if(successor && !rows.some(row=>row.accountKey===successor && row.observedOn))throw Error('stale_intent');
     const account = rows.find(row=>row.accountKey===key);
     if(!account)throw Error('account_unavailable');
     let endpoint,body;

@@ -184,12 +184,78 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     const switched=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/groups' && response.request().postDataJSON()?.enabled===false);
     await groupSwitch.uncheck();
     expect((await (await switched).json()).groups[0]).toMatchObject({enabled:false,candy:true});
+    const fingerprint=page.getByRole('group',{name:'测试池',exact:true}).getByRole('checkbox',{name:'指纹检测'});
+    expect(await fingerprint.isChecked()).toBe(false);
+    const changed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/groups' && response.request().postDataJSON()?.fingerprint);
+    await fingerprint.check();
+    expect((await (await changed).json()).groups[0]).toMatchObject({enabled:false,fingerprint:true});
+    const confidence=page.getByRole('spinbutton',{name:'最低匹配置信度（%）'});
+    const bank=page.locator('[data-bank]');
+    await bank.locator('[data-bank-list] time').first().waitFor();
+    for(const width of [320,1280]){
+      await page.setViewportSize({width,height:780});
+      expect(await bank.evaluate(panel=>{
+        const list=panel.querySelector('[data-bank-list]');
+        const row=list.querySelector('li');
+        const rect=selector=>panel.querySelector(selector).getBoundingClientRect();
+        const center=box=>box.top+box.height/2;
+        const title=rect('[data-bank-title]'),update=rect('[data-bank-update]');
+        const name=rect('li label span'),date=rect('li time'),action=rect('li button');
+        return Math.abs(center(title)-center(update))<1 && title.right<=update.left &&
+          name.width>0 && name.right<=date.left && date.right<=action.left && Math.abs(center(name)-center(date))<1 &&
+          list.getBoundingClientRect().left+list.clientWidth-action.right>=12 && list.scrollWidth<=list.clientWidth &&
+          /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(row.querySelector('time').textContent) &&
+          !/份样本|已同步 Dubias|目录版本/.test(panel.textContent);
+      }),'fingerprint layout at '+width).toBe(true);
+    }
+    const searchBank=bank.getByRole('searchbox');
+    const updateBank=bank.getByRole('button',{name:'更新指纹'});
+    expect(await bank.getByRole('combobox').count()).toBe(0);
+    expect(await updateBank.isDisabled()).toBe(true);
+    await searchBank.fill('gpt');
+    expect(await updateBank.isDisabled()).toBe(true);
+    const pickModel=bank.getByRole('checkbox',{name:'选择指纹 gpt-6-luna',exact:true});
+    await pickModel.check();
+    expect(await updateBank.isEnabled()).toBe(true);
+    const updates=[];
+    await page.route('**/api/fingerprint/update',async route=>{
+      updates.push(route.request().postDataJSON().ids);
+      await route.fulfill({status:503,json:{error:{code:'fingerprint_update_failed'}}});
+    });
+    await updateBank.click();
+    await bank.getByText(/更新失败/).waitFor();
+    expect(updates).toEqual([['gpt-6-luna']]);
+    await searchBank.fill('gpt-6-luna');
+    expect(await updateBank.isEnabled()).toBe(true);
+    const remove=bank.getByRole('button',{name:'移除 gpt-6-luna',exact:true});
+    const checkIcon=async button=>button.evaluate(async node=>{
+      const style=getComputedStyle(node,'::before');
+      const image=new Image();
+      image.src=style.maskImage.slice(5,-2);
+      await image.decode();
+      return [node.textContent,node.title,style.maskPosition,image.naturalWidth/image.naturalHeight];
+    });
+    expect(await checkIcon(remove)).toEqual(['','移除 gpt-6-luna','0% 50%',2]);
+    await remove.click();
+    const download=bank.getByRole('button',{name:'下载 gpt-6-luna',exact:true});
+    expect(await checkIcon(download)).toEqual(['','下载 gpt-6-luna','100% 50%',2]);
+    await download.click();
+    await bank.getByText(/下载失败/).waitFor();
+    expect(updates).toEqual([['gpt-6-luna'],['gpt-6-luna']]);
+    expect(await confidence.inputValue()).toBe('95');
+    const limitSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.fingerprintConfidence===96);
+    await confidence.press('ArrowUp');await limitSaved;
     await page.locator('[data-page=accounts]').click();
     expect(await groupRow.getByText('自动检测已关闭',{exact:true}).count()).toBe(0);
     await page.locator('[data-account="A"] [data-role]').waitFor({state:'detached'});
     expect(await btn.isEnabled()).toBe(true);
     for(const mode of ['html','probe','candy'])expect(await page.locator(`[data-account="A"] [data-manual-run="${mode}"]`).isEnabled()).toBe(true);
     expect(await page.locator('[data-account="A"] [data-refresh-quota]').isEnabled()).toBe(true);
+    const printButton=page.locator('[data-account="A"] [data-manual-run=candy] + [data-manual-run=fingerprint]');
+    expect(await printButton.isEnabled()).toBe(true);
+    await printButton.click();
+    await page.locator('[data-account="A"]').getByText(/目标模型未收录/).waitFor();
+    expect(db.query("SELECT category FROM history WHERE mode='fingerprint'").get().category).toBe('unknown');
     const due=Date.now()+3600000;
     db.query("UPDATE accounts SET rest_until=? WHERE account_key='C'").run(due);
     enqueue(db,{key:'C',source:'scheduled',mode:'quality',dedupe:'limit:wait-for-rest'},due);

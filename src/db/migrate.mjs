@@ -22,7 +22,12 @@ function legacyCompatible(db,tables){
 
 export function migrate(db,path) {
   const version=db.query('PRAGMA user_version').get().user_version;
-  if(version===10)return;
+  if(version===11)return;
+  if(version===10){
+    if(path!==':memory:')db.query('VACUUM INTO ?').run(`${path}.pre-v11-${crypto.randomUUID()}.sqlite`);
+    db.transaction(()=>addFingerprint(db)).immediate();
+    return;
+  }
   if(version===9){
     const accountColumns=columns(db,'accounts'),stateColumns=columns(db,'app_state'),actionColumns=columns(db,'route_actions');
     if(path!==':memory:')db.query('VACUUM INTO ?').run(`${path}.pre-v10-${crypto.randomUUID()}.sqlite`);
@@ -36,6 +41,7 @@ export function migrate(db,path) {
       if(!stateColumns.some(column=>column.startsWith('catalog_seen:')))db.exec('ALTER TABLE app_state ADD COLUMN catalog_seen INTEGER NOT NULL DEFAULT 1 CHECK(catalog_seen IN (0,1))');
       if(!actionColumns.some(column=>column.startsWith('schedule_action:')))db.exec('ALTER TABLE route_actions ADD COLUMN schedule_action INTEGER NOT NULL DEFAULT 0 CHECK(schedule_action IN (0,1))');
       addImportGate(db);
+      addFingerprint(db);
     }).immediate();
     return;
   }
@@ -72,6 +78,7 @@ export function migrate(db,path) {
       ALTER TABLE accounts ADD COLUMN schedule_override INTEGER NOT NULL DEFAULT 0 CHECK(schedule_override IN (0,1));
       ALTER TABLE route_actions ADD COLUMN schedule_action INTEGER NOT NULL DEFAULT 0 CHECK(schedule_action IN (0,1))`);
     addImportGate(db);
+    addFingerprint(db);
     if(db.query('PRAGMA foreign_key_check').all().length)throw Error('migration_integrity');
   }).immediate();
 }
@@ -79,4 +86,23 @@ export function migrate(db,path) {
 function addImportGate(db){
   db.exec(`ALTER TABLE accounts ADD COLUMN import_pending INTEGER NOT NULL DEFAULT 0 CHECK(import_pending IN (0,1));
     PRAGMA user_version=10`);
+}
+
+function addFingerprint(db){
+  if(!columns(db,'monitor_groups').some(column=>column.startsWith('fingerprint:'))){
+    db.exec('ALTER TABLE monitor_groups ADD COLUMN fingerprint INTEGER NOT NULL DEFAULT 0 CHECK(fingerprint IN (0,1))');
+  }
+  db.exec(`CREATE TABLE attempts_v11 (
+    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+    item TEXT NOT NULL CHECK(item IN ('probe','candy','html','fingerprint')),
+    reserved_at INTEGER NOT NULL,
+    result TEXT,
+    wire_request_count INTEGER CHECK(wire_request_count>=0),
+    CHECK(wire_request_count IS NULL OR wire_request_count <= CASE item WHEN 'probe' THEN 2 WHEN 'fingerprint' THEN 3 ELSE 1 END OR result IS 'budget_violation'),
+    PRIMARY KEY(job_id,item)
+  ) STRICT;
+  INSERT INTO attempts_v11 SELECT job_id,item,reserved_at,result,wire_request_count FROM attempts;
+  DROP TABLE attempts;
+  ALTER TABLE attempts_v11 RENAME TO attempts;
+  PRAGMA user_version=11`);
 }

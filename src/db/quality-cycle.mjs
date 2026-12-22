@@ -2,7 +2,7 @@ export const cycleSettings=['restEnabled','restMinutes','secondRestMinutes','thi
 
 export function observeCycle(db,key,plan,result,finished,original){
   const active=db.query('SELECT * FROM quality_observations WHERE account_key=?').get(key);
-  const required=['probe','candy'].filter(item=>plan[item]);
+  const required=['probe','candy','fingerprint'].filter(item=>plan[item]);
   const complete=result.category==='pass' && required.length && required.every(item=>result.evidence.some(sample=>sample.item===item && sample.outcome==='pass'));
   if(complete && active){
     db.query('DELETE FROM quality_observations WHERE account_key=?').run(key);
@@ -22,14 +22,20 @@ export function observeCycle(db,key,plan,result,finished,original){
     db.query('DELETE FROM quality_observations WHERE account_key=?').run(key);
     return null;
   }
-  const due=active?.next_at>finished?active.next_at:finished+plan.observationMinutes*60000;
+  const deadline=finished+plan.observationMinutes*60000;
+  const due=active?.next_at>finished?Math.min(active.next_at,deadline):deadline;
+  if(failed && original.import_ready_at>finished){
+    db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(key);
+  }
   db.query(`INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at,bucket_state)
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET
     last_bucket=excluded.last_bucket,failures=excluded.failures,next_at=excluded.next_at,bucket_state=excluded.bucket_state`)
     .run(key,started,width,Math.max(active?.last_bucket??0,failed?bucket:0),failures,due,JSON.stringify(buckets));
   result.afterQuality=original.quality;
   result.holdsToRelease=[];
-  return {passed:false,partial:false,rest:original.rest_until,due,observing:true,first:!active};
+  const partial=result.category==='pass';
+  if(partial)for(const sample of result.evidence)sample.partial=true;
+  return {passed:false,partial,rest:original.rest_until,due,observing:true,first:!active};
 }
 
 export function restSteps(settings){
@@ -55,7 +61,7 @@ function nextDue(settings,phase,finished,rest){
 export function updateCycle(db,job,plan,result,finished,original){
   const key=job.account_key;
   const prior=readCycle(db,key);
-  const required=['probe','candy'].filter(item=>plan[item]);
+  const required=['probe','candy','fingerprint'].filter(item=>plan[item]);
   const complete=required.length>0 && required.every(item=>result.evidence.some(sample=>sample.item===item && sample.outcome==='pass'));
   const partial=result.category==='pass' && !complete;
   const passed=result.category==='pass' && complete;
@@ -91,7 +97,11 @@ export function updateCycle(db,job,plan,result,finished,original){
   db.query(`INSERT INTO quality_cycles(account_key,failures,phase,finished_at,blocker,rest_started_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(account_key) DO UPDATE SET failures=excluded.failures,phase=excluded.phase,
     finished_at=excluded.finished_at,blocker=excluded.blocker,rest_started_at=excluded.rest_started_at`).run(key,failures,phase,anchor,blocker,restStarted);
-  const due=blocker?null:Math.max(original.import_ready_at??0,nextDue(plan,phase,anchor,rest));
+  if((passed || failed) && original.import_ready_at>finished){
+    db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(key);
+  }
+  const importFloor=passed || failed?0:original.import_ready_at??0;
+  const due=blocker?null:Math.max(importFloor,nextDue(plan,phase,anchor,rest));
   if(job.rule_id && plan.enabled && plan.autoEnabled && required.length){
     if(partial){
       db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='quality' AND state='queued'
@@ -108,10 +118,20 @@ export function updateCycle(db,job,plan,result,finished,original){
 }
 
 export function recalculateCycles(db,settings,now,{restart=false}={}){
-  const rows=db.query(`SELECT c.*,a.rest_until,a.import_ready_at,r.next_quality,coalesce(c.rest_started_at,checks.failed_at) AS rest_since FROM quality_cycles c
+  if(restart){
+    db.query(`UPDATE accounts SET import_ready_at=NULL WHERE import_ready_at>? AND (
+      EXISTS(SELECT 1 FROM quality_observations o WHERE o.account_key=accounts.account_key)
+      OR EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=accounts.account_key AND c.failures>0))`).run(now);
+  }
+  const rows=db.query(`SELECT c.*,a.rest_until,a.import_ready_at,a.import_pending,a.quality,r.next_quality,coalesce(c.rest_started_at,checks.failed_at) AS rest_since FROM quality_cycles c
     JOIN accounts a USING(account_key) JOIN rules r USING(account_key)
     LEFT JOIN recovery_checks checks USING(account_key) WHERE r.selected=1`).all();
   for(const row of rows){
+    const staleImport=row.import_ready_at>now && !row.import_pending && row.quality==='healthy' && row.phase==='healthy' && !row.failures;
+    if(staleImport){
+      db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(row.account_key);
+      row.import_ready_at=null;
+    }
     const rest=settings.restEnabled && row.failures && row.rest_since!==null?row.rest_since+failureDelay(settings,row.failures):null;
     if(rest!==row.rest_until){
       db.query(`UPDATE accounts SET rest_until=?,limit_check_at=CASE WHEN limit_check_at=? THEN ? ELSE limit_check_at END
@@ -119,7 +139,7 @@ export function recalculateCycles(db,settings,now,{restart=false}={}){
     }
     if(row.next_quality===null)continue;
     let due=row.blocker?null:nextDue(settings,row.phase,row.finished_at,rest);
-    if(restart && due!==null && due<=now && row.phase==='healthy')due=now+settings.qualityMinutes*60000;
+    if(restart && due!==null && due<=now && row.phase==='healthy')due=staleImport?now:now+settings.qualityMinutes*60000;
     if(due!==null)due=Math.max(row.import_ready_at??0,due);
     db.query('UPDATE rules SET next_quality=? WHERE account_key=?').run(due,row.account_key);
   }

@@ -6,7 +6,7 @@ import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {readCycle} from '../db/quality-cycle.mjs';
 
 function coveredJob(db,key,channel,settings,policyRev,ruleRev){
-  const wanted=channel==='bps'?['candy']:['probe','candy'].filter(item=>settings[item]);
+  const wanted=channel==='bps'?['candy']:['probe','candy','fingerprint'].filter(item=>settings[item]);
   const pending=db.query("SELECT * FROM jobs WHERE account_key=? AND mode='quality' AND policy_rev=? AND rule_rev=? AND state IN ('queued','running') ORDER BY due_at").all(key,policyRev,ruleRev);
   return pending.find(job=>{const options=JSON.parse(job.options_json);return (options.channel??'direct')===channel && wanted.every(item=>options.items.includes(item));})?.job_id;
 }
@@ -23,7 +23,7 @@ export function consumeEvent(db,event,cursor,now) {
     const state=appState(db),settings=event?.accountKey?accountPlan(db,event.accountKey,getSettings(db)):getSettings(db);
     db.query('UPDATE app_state SET feed_cursor=? WHERE singleton=1').run(cursor);
     const is5xx=value=>Number.isInteger(value) && value>=500 && value<=599;
-    if(!event || state.paused || !settings.autoEnabled || !settings.trigger5xx || !settings.probe && !settings.candy || event.origin!=='business' || !['upstream','upstream_stream'].includes(event.statusSource)
+    if(!event || state.paused || !settings.autoEnabled || !settings.trigger5xx || !settings.probe && !settings.candy && !settings.fingerprint || event.origin!=='business' || !['upstream','upstream_stream'].includes(event.statusSource)
       || !event.attemptId || !event.eventId || !['direct','bps'].includes(event.channel) || !is5xx(event.httpStatus) && !is5xx(event.streamStatus))return null;
     const key=event.accountKey,rule=getRule(db,key),account=getAccount(db,key);
     if(!rule?.selected || !account?.present || account.kind!=='oauth' || !detectionAllowed(account,settings,now))return null;
@@ -56,7 +56,7 @@ export function promoteRestingEvents(db,now,windowKeys){
       const cycle=readCycle(db,key);
       if(cycle?.blocker || cycle?.phase==='retry' && getRule(db,key)?.next_quality>now)continue;
       const valid=row.present && row.selected && row.policy_rev===state.policy_rev && row.rule_rev===row.current_rule_rev &&
-        plan.autoEnabled && (row.channel==='bps'?plan.candy:plan.probe||plan.candy);
+        plan.autoEnabled && (row.channel==='bps'?plan.candy:plan.probe||plan.candy||plan.fingerprint);
       if(valid && (!detectionAllowed(row,plan,now) || plan.restEnabled && row.rest_until>now || windowKeys && !windowKeys.has(key)))continue;
       if(valid && !coveredJob(db,key,row.channel,plan,row.policy_rev,row.rule_rev))enqueueEvent(db,key,row.channel,`rest-event:${crypto.randomUUID()}`,now);
       db.query('DELETE FROM resting_events WHERE account_key=? AND channel=?').run(key,row.channel);

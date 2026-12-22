@@ -7,6 +7,7 @@ import { userAction } from '../src/runtime/actions.mjs';
 import { checkUpdate,projectSlug } from '../src/host/releases.mjs';
 import {readQuota} from '../src/host/eligibility.mjs';
 import manifest from '../package.json';
+import {apiHandler} from '../src/http/routes.mjs';
 
 async function lab(action) {
   const db=openStore(':memory:'),clock=new FakeClock(),host=new FakeHost();
@@ -18,6 +19,74 @@ async function lab(action) {
     await action({db,clock,host,engine,drain});
   } finally {await engine.stop();db.close();}
 }
+
+const firstCandy=Date.parse('2026-12-21T16:13:37+08:00');
+const secondCandy=Date.parse('2026-12-21T16:49:38+08:00');
+
+for(const scenario of ['暂停巡检','停用回执丢失','启用回执丢失','宿主已经启用'])test('糖果题完整通过后核实调度 '+scenario,()=>lab(async({db,engine,host,clock,drain})=>{
+  clock.advance(firstCandy-clock.now());
+  saveSettings(db,3,{qualityMinutes:2,enabled:scenario!=='暂停巡检'},clock.now());
+  const write=host.setRouting.bind(host);
+  host.setRouting=async(key,on)=>{
+    const row=await write(key,on);
+    if(scenario===(on?'启用回执丢失':'停用回执丢失'))throw Error('reply_lost');
+    return row;
+  };
+  userAction(db,'A',false,0,'manual-off',clock.now());await drain();
+  if(scenario==='宿主已经启用')host.rows[0].observedOn=true;
+  for(const time of [firstCandy,secondCandy]){
+    clock.advance(time-clock.now());
+    engine.submit({source:'manual',accountKey:'A',mode:'candy',requestId:String(time)});
+    await drain();await engine.reload();
+    expect(host.rows[0].observedOn).toBe(true);
+    expect(getAccount(db,'A')).toMatchObject({quality:'healthy',observed_on:1,manual:'auto',owner:'none'});
+    expect(db.query("SELECT 1 FROM route_actions WHERE account_key='A' AND status='uncertain'").get()).toBeNull();
+  }
+  expect(host.writes.filter(([key,on])=>key==='A' && on).length).toBe(scenario==='宿主已经启用'?0:1);
+}));
+
+for(const providerOn of [true,false,null])test('糖果通过后重新核对供应商开关 '+providerOn,()=>lab(async({db,engine,host,clock,drain})=>{
+  userAction(db,'A',false,0,'disable',clock.now());await drain();
+  host.eligibility=async(account,model,options)=>({...host.status,providerOn:options.refresh?providerOn:null});
+  engine.submit({source:'manual',accountKey:'A',mode:'candy',requestId:'pass'});await drain();
+  expect(host.rows[0].observedOn).toBe(providerOn===true);
+  if(providerOn!==true)expect(db.query("SELECT reason_code FROM route_actions WHERE desired_on=1").get()?.reason_code).toBe('restore_blocked');
+}));
+
+for(const dynamicWindow of [false,true])test('满血巡检到期时标识限流，宿主解除后只补测一轮 '+dynamicWindow,()=>lab(async({db,engine,host,clock,drain})=>{
+  clock.advance(firstCandy-clock.now());
+  saveSettings(db,3,{qualityMinutes:2,dynamicWindow},clock.now());
+  engine.submit({source:'manual',accountKey:'A',mode:'candy',requestId:'candy'});await drain();
+  expect(getRule(db,'A').next_quality).toBe(firstCandy+120000);
+  host.status.cooldown='active';host.status.until=firstCandy+3600000;
+  clock.advance(60000);await drain();
+  clock.advance(secondCandy-clock.now());await drain();
+  const route=apiHandler({db,engine,host,now:clock.now,sessions:{has:()=>true}},3468);
+  const url=new URL('http://127.0.0.1:3468/api/overview');
+  const overview=await (await route(new Request(url),url)).json();
+  expect(overview.accounts.find(row=>row.accountKey==='A')).toMatchObject({qualityBlocker:'limit',nextQualityAt:null});
+  expect(host.calls.filter(([key])=>key==='A')).toHaveLength(1);
+  host.status.cooldown='clear';host.status.until=null;
+  clock.advance(60000);await drain();await drain();
+  expect(host.calls.filter(([key])=>key==='A')).toHaveLength(2);
+  expect(getRule(db,'A').next_quality).toBe(clock.now()+120000);
+  expect(host.rows[0].observedOn).toBe(true);
+}));
+
+test('某个账号额度读取异常不阻塞其他账号的启用和到期巡检',()=>lab(async({db,engine,host,clock,drain})=>{
+  clock.advance(firstCandy-clock.now());
+  saveSettings(db,3,{qualityMinutes:2},clock.now());
+  userAction(db,'A',false,0,'disable',clock.now());await drain();
+  host.eligibility=async account=>{
+    if(account.accountKey==='B')throw Error('offline');
+    return structuredClone(host.status);
+  };
+  db.exec("UPDATE accounts SET quota_check_at=NULL WHERE account_key='B'");
+  engine.submit({source:'manual',accountKey:'A',mode:'candy',requestId:'test'});await drain();
+  expect(host.rows[0].observedOn).toBe(true);
+  clock.advance(120000);await drain();await drain();
+  expect(host.calls.filter(([key])=>key==='A')).toEqual([['A','candy'],['A','candy']]);
+}));
 
 test('双额度分别恢复，手动关停对照账号不被插件打开',()=>lab(async({clock,host,db,drain})=>{
   userAction(db,'B',false,0,'user-off',clock.now());await drain();

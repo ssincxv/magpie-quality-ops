@@ -21,6 +21,7 @@ export class UsageWindow {
     this.checks=new Map();
     this.waiters=new Set();
     this.cooling=new Map();
+    this.capped=new Map();
     this.expired=new Map();
     this.cold=true;
     this.initialPlan=true;
@@ -76,6 +77,8 @@ export class UsageWindow {
     this.syncPolicy();
     const idle=settings.idleMinutes*60000;
     const enabled=qualityAccountKeys(db,settings);
+    const periodChanged=this.qualityMinutes!==settings.qualityMinutes;
+    this.qualityMinutes=settings.qualityMinutes;
     const candidates=db.query(`SELECT a.account_key AS key,a.rest_until,a.import_ready_at,a.import_pending,a.observed_on,a.schedule_override,r.rule_rev,r.next_quality,cycle.phase,cycle.blocker,
       (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.mode='quality' AND j.state='done'
         AND j.finished_at>? AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id)
@@ -83,7 +86,9 @@ export class UsageWindow {
       EXISTS(SELECT 1 FROM holds WHERE account_key=a.account_key AND reason IN ('quality','baseline')) AS recovering,
       EXISTS(SELECT 1 FROM holds WHERE account_key=a.account_key AND reason='quota') AS quotaHold,
       EXISTS(SELECT 1 FROM holds WHERE account_key=a.account_key AND reason='limit') AS limitHold FROM rules r JOIN accounts a USING(account_key) LEFT JOIN quality_cycles cycle USING(account_key)
-      WHERE r.selected=1 AND a.present=1 AND a.observed_on IS NOT NULL ORDER BY r.rowid`).all(now-settings.qualityMinutes*60000)
+      WHERE r.selected=1 AND a.present=1 AND a.observed_on IS NOT NULL
+        AND a.host_reserve=0
+      ORDER BY r.rowid`).all(now-settings.qualityMinutes*60000)
       .filter(row=>enabled.has(row.key));
     const byKey=new Map(candidates.map(row=>[row.key,row]));
     for(const [session,lease] of this.sessions){
@@ -102,9 +107,16 @@ export class UsageWindow {
     const capacity=Math.max(this.initialPlan || this.cold ? settings.coldStartCount:0,demand ? 1:0,active.size*2);
     const keys=new Set(active);
     for(const [key,check] of this.recentChecks){
+      const candidate=byKey.get(key);
+      if(periodChanged && check.passed && candidate?.phase==='healthy' && candidate.next_quality!==null){
+        check.until=candidate.next_quality;
+      }
       if(check.until<=now || check.ruleRev!==byKey.get(key)?.rule_rev)this.recentChecks.delete(key);
     }
-    const eligible=candidates.filter(row=>detectionAllowed(row,settings,now) && !row.blocker && !row.recovering && !row.quotaHold && !this.cooling.has(row.key) &&
+    for(const [key,block] of this.capped){
+      if(!byKey.has(key) || now>=block.until || readCap(db,key)?.cap!==block.cap)this.capped.delete(key);
+    }
+    const eligible=candidates.filter(row=>!this.capped.has(row.key) && detectionAllowed(row,settings,now) && !row.blocker && !row.recovering && !row.quotaHold && !this.cooling.has(row.key) &&
       !unavailableForReserve(this.engine.statusByKey.get(row.key)) && !(settings.restEnabled && row.rest_until>now));
     for(const row of eligible){
       const slot=this.slots.get(row.key);
@@ -149,17 +161,25 @@ export class UsageWindow {
           AND (SELECT count(*) FROM attempts WHERE job_id=j.job_id AND result='pass')=json_array_length(j.options_json,'$.items')
           AND NOT EXISTS(SELECT value FROM json_each(?) EXCEPT SELECT item FROM attempts WHERE job_id=j.job_id AND result='pass')
           ORDER BY j.rowid DESC LIMIT 1`).get(key,candidate.last_quality_at,candidate.rule_rev,this.policy,
-            JSON.stringify(['probe','candy'].filter(item=>plan[item])));
+            JSON.stringify(['probe','candy','fingerprint'].filter(item=>plan[item])));
         slot={readyUntil:mayReuse?storedDue:0,retryAt:storedDue,job:null,ruleRev:candidate.rule_rev};this.slots.set(key,slot);
       }
       const check=this.recentChecks.get(key);
       if(check){slot.readyUntil=check.passed?check.until:0;slot.retryAt=Math.max(check.until,storedDue);this.recentChecks.delete(key);}
+      if(periodChanged && candidate.phase==='healthy' && !candidate.blocker && storedDue){
+        if(slot.readyUntil>0)slot.readyUntil=storedDue;
+        slot.retryAt=storedDue;
+      }
+      const needsFull=this.waiters.size && candidate.phase==='healthy' && slot.readyUntil<=now && storedDue>now &&
+        db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state='done' AND finished_at=?
+          AND source IN ('manual','batch') AND json_array_length(options_json,'$.items')=1
+          AND EXISTS(SELECT 1 FROM attempts WHERE job_id=jobs.job_id AND result='pass')`).get(key,candidate.last_quality_at);
       if(slot.job){
         const state=db.query('SELECT state FROM jobs WHERE job_id=?').get(slot.job)?.state;
         if(['queued','running'].includes(state))continue;
         slot.job=null;
       }
-      if(candidate.blocker || candidate.phase==='retry' || candidate.phase==='degraded' || manualKeys.has(key) || candidate.recovering || candidate.limitHold || slot.readyUntil>now || Math.max(slot.retryAt,storedDue)>now || settings.restEnabled && candidate.rest_until>now)continue;
+      if(candidate.blocker || candidate.phase==='retry' || candidate.phase==='degraded' || manualKeys.has(key) || candidate.recovering || candidate.limitHold || slot.readyUntil>now || (!needsFull && Math.max(slot.retryAt,storedDue)>now) || settings.restEnabled && candidate.rest_until>now)continue;
       if(candidate.import_pending || candidate.import_ready_at!==null && !db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state='done'").get(key))continue;
       slot.job=enqueue(db,{key,source:'scheduled',mode:'quality',dedupe:`window:${randomUUID()}`},now);
       if(this.initialPlan)slot.initialJob=slot.job;
@@ -209,7 +229,8 @@ export class UsageWindow {
     this.plan(this.engine.now(),settings);
     const queue=this.waiters;
     if(queue.size>=128)throw Error('window_queue_full');
-    const preferred=this.expired.get(session);
+    const expiredKey=this.expired.get(session);
+    const preferred=expiredKey && !db.query('SELECT 1 FROM accounts WHERE account_key=? AND host_reserve=1').get(expiredKey) ? expiredKey:null;
     if(preferred){
       this.cooling.delete(preferred);
       this.recentChecks.delete(preferred);
@@ -225,7 +246,7 @@ export class UsageWindow {
           const fits=key=>assigned()?assigned().key===key:![...this.sessions.values()].some(lease=>lease.key===key);
           for(const [key,slot] of this.slots){
             if(slot.readyUntil<=this.engine.now() || !fits(key))continue;
-            if(preferred && key!==preferred)continue;
+            if(this.capped.has(key) || preferred && !this.capped.has(preferred) && key!==preferred)continue;
             const target=this.engine.catalog.find(row=>row.accountKey===key && row.models.some(entry=>entry.id===model));
             if(!target)continue;
             const eligible=await this.canForward(target,model);
@@ -237,12 +258,17 @@ export class UsageWindow {
               this.cooling.set(key,slot.retryAt);continue;
             }
             const allowed=db.query(`SELECT schedule_override,import_ready_at FROM accounts JOIN rules USING(account_key) WHERE account_key=? AND selected=1 AND present=1 AND import_pending=0
-              AND rule_rev=? AND observed_on=1 AND manual<>'manual_off' AND quality='healthy' AND NOT EXISTS(SELECT 1 FROM holds WHERE account_key=?)`).get(key,slot.ruleRev,key);
+              AND rule_rev=? AND observed_on=1 AND host_reserve=0 AND manual<>'manual_off' AND quality='healthy' AND NOT EXISTS(SELECT 1 FROM holds WHERE account_key=?)`).get(key,slot.ruleRev,key);
             const current=getSettings(db);
             if(!allowed || !detectionAllowed(allowed,current,this.engine.now()) || !accountPlan(db,key,current).autoEnabled)continue;
             const cap=readCap(db,key)?.cap;
             const five=eligible.quota?.five;
-            if(cap!==undefined && five?.state!=='not_applicable' && (!Number.isFinite(five?.used) || five.used>=cap))continue;
+            if(cap!==undefined && five?.state!=='not_applicable' && (!Number.isFinite(five?.used) || five.used>=cap)){
+              const now=this.engine.now();
+              this.capped.set(key,{cap,until:Math.min(now+5000,five?.resetAt>now?five.resetAt:Infinity)});
+              this.plan(now,current);
+              break;
+            }
             this.cold=false;this.expired.delete(session);
             const lease=assigned()??{key,inflight:0,last:0};lease.native=false;lease.inflight++;lease.last=this.engine.now();this.sessions.set(session,lease);
             lease.controller??=new AbortController();

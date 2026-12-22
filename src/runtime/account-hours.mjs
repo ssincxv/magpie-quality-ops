@@ -7,7 +7,7 @@ export function applyAccountHours(db,settings,now,epoch){
   withWrite(db,()=>{
     if(open)db.exec('UPDATE accounts SET schedule_override=0 WHERE schedule_override=1');
     const accounts=db.query(`SELECT a.account_key,a.intent_rev FROM accounts a LEFT JOIN rules r USING(account_key)
-      WHERE a.present=1 AND a.schedule_override=0 AND (
+      WHERE a.present=1 AND a.host_reserve=0 AND a.schedule_override=0 AND (
         (? AND a.import_pending=0 AND a.schedule_suspended=1 AND a.observed_on=0 AND a.manual<>'manual_off'
           AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key))
           OR (NOT ? AND r.selected=1 AND a.observed_on=1 AND a.manual<>'manual_on'))

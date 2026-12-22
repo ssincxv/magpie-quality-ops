@@ -50,7 +50,7 @@ export function recoveryCandidate(engine,now,settings){
   if(!settings.enabled || !settings.dynamicWindow)return null;
   const rows=engine.db.query(`SELECT a.account_key AS key,c.failed_at,c.checked_at,a.rest_until,a.import_ready_at,a.import_pending,a.observed_on,a.schedule_override
     FROM recovery_checks c JOIN accounts a USING(account_key) JOIN rules USING(account_key)
-    WHERE a.present=1 AND selected=1 AND a.observed_on IS NOT NULL
+    WHERE a.present=1 AND selected=1 AND a.observed_on IS NOT NULL AND a.host_reserve=0
     AND NOT EXISTS(SELECT 1 FROM quality_cycles cycle WHERE cycle.account_key=a.account_key)
     AND EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key AND h.reason IN ('quality','baseline'))
     AND c.failed_at<=? ORDER BY c.failed_at,a.account_key`).all(now-settings.minimumRestMinutes*minute);

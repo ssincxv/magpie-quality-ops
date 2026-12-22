@@ -90,7 +90,7 @@
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(5) { width: calc(clamp(77px, 7cqw, 87px) + 10px); }
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(6) { width: calc(clamp(72px, 6.5cqw, 82px) + 10px); }
     #quality-ops-plugin .qo-accounts-table .qo-rest-heading { width: calc(clamp(168px, 14cqw, 185px) + 10px); }
-    #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 201px; }
+    #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 244px; }
   }
   #quality-ops-plugin .qo-accounts-table tbody tr {
     background-image: linear-gradient(100deg, color-mix(in srgb, var(--qo-accent) 6%, transparent), color-mix(in srgb, var(--qo-accent) 3%, transparent) 45%, transparent 92%);
@@ -98,6 +98,8 @@
     background-size: 0% 100%;
     transition: background-size 300ms var(--qo-ease-out);
   }
+  #quality-ops-plugin .qo-accounts-table tr[data-account] { cursor: pointer; }
+  #quality-ops-plugin .qo-accounts-table tr[data-account]:has(.qo-cell-check input:checked) { background-color: var(--qo-soft); }
   #quality-ops-plugin .qo-accounts-table .qo-cell-check { position: relative; }
   #quality-ops-plugin .qo-accounts-table .qo-cell-check::before {
     content: "";
@@ -219,6 +221,15 @@
   }
   #quality-ops-plugin .qo-run-option[aria-busy="true"] .qo-run-icon { background: var(--qo-accent); color: var(--qo-on-strong); }
   #quality-ops-plugin .qo-run-glyph { position: relative; display: grid; place-items: center; }
+  #quality-ops-plugin [data-manual-run="fingerprint"] .qo-run-glyph {
+    width: 17px;
+    height: 17px;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Cpath d='M3.3 7A10 10 0 0 1 21 8M2 12v3m20-3q0 3-1 6M5 17q.8-2 .8-5a6.2 6.2 0 0 1 12.4 0q0 5-2 9M8 20q1.5-3 1.5-8a2.5 2.5 0 1 1 5 0q0 3-.8 5.5M12 12q0 6-1.5 10'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  @container quality-ops (max-width: 410px) {
+    #quality-ops-plugin .qo-cell-run .qo-run-group { flex-wrap: wrap; }
+  }
   #quality-ops-plugin [data-manual-run="html"] .qo-run-glyph::before { content: "</>"; font: 700 11px/1 var(--qo-mono); letter-spacing: -.07em; }
   #quality-ops-plugin [data-manual-run="probe"] .qo-run-glyph { width: 14px; height: 14px; border: 1.4px solid currentColor; border-radius: 50%; }
   #quality-ops-plugin [data-manual-run="probe"] .qo-run-glyph::before { content: ""; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; background: radial-gradient(circle, currentColor 1px, transparent 1.4px); }
@@ -425,6 +436,9 @@
     color: var(--qo-ink);
   }
   #quality-ops-plugin .qo-picker option { color: var(--qo-ink); background: var(--qo-card); }
+  #quality-ops-plugin #qo-language { width: 148px; max-width: 55%; }
+  html:not(:lang(zh)) #quality-ops-plugin .qo-setting-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+  html:not(:lang(zh)) #quality-ops-plugin .qo-nav { flex-wrap: wrap; }
   @supports (appearance: base-select) and selector(::picker(select)) {
     #quality-ops-plugin select.qo-input.qo-picker,
     #quality-ops-plugin .qo-picker::picker(select) { appearance: base-select; }
@@ -890,8 +904,10 @@
 #quality-ops-plugin .qo-use-reset:enabled:is(:hover,:focus-visible) {background:color-mix(in srgb,currentColor 13%,var(--qo-card))}
 #quality-ops-plugin [data-reset-accounts] {max-height:12rem;overflow:auto;padding-inline-start:20px;overflow-wrap:anywhere}
 #quality-ops-plugin [data-feedback] {white-space:pre-line}
-#quality-ops-plugin .qo-region-control {position:relative;max-width:28rem}
-#quality-ops-plugin .qo-region-control input {width:100%;min-width:0}
+#quality-ops-plugin .qo-region-control {display:grid;grid-template-columns:minmax(0,1fr) min(272px,60%);row-gap:4px}
+#quality-ops-plugin .qo-zone-picker {position:relative;min-width:0}
+#quality-ops-plugin .qo-region-control input {width:100%;min-width:0;text-overflow:ellipsis}
+#quality-ops-plugin [data-region-status] {grid-column:1/-1}
 #quality-ops-plugin #qo-region-options {position:absolute;z-index:3;inset:100% 0 auto;max-height:min(16rem,45vh);overflow:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--qo-line);border-radius:8px;background:var(--qo-card);box-shadow:0 5px 18px #0002}
 #quality-ops-plugin #qo-region-options button {display:block;width:100%;padding:6px 8px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:start;font:inherit;overflow-wrap:anywhere}
 #quality-ops-plugin #qo-region-options button:is(:hover,[data-active]) {background:var(--qo-soft)}
@@ -997,6 +1013,32 @@
 #quality-ops-plugin .qo-secret-meter i { height: 3px; }
 #quality-ops-plugin .qo-secret-note { font-size: 11px; }
 #quality-ops-plugin .qo-methods { margin-top: 14px; }
+#quality-ops-plugin .qo-bank { margin: 6px 0 18px; padding: 12px; border: 1px solid var(--qo-line); border-radius: 10px; font-size: 12px; }
+#quality-ops-plugin .qo-bank-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:10px; }
+#quality-ops-plugin [data-bank-title] { min-width:0; line-height:1.4; }
+#quality-ops-plugin [data-bank-update] { display:inline-flex; align-items:center; justify-content:center; margin:0; padding:4px 10px; line-height:1.4; font-size:12px; flex:none; }
+#quality-ops-plugin [data-bank-status] { margin: 0 0 10px; font-size: 11px; overflow-wrap: anywhere; }
+#quality-ops-plugin [data-bank-status]:empty { display:none; }
+#quality-ops-plugin [data-bank-list] label { display:flex; gap:9px; align-items:center; min-width:0; flex:1; cursor:pointer; }
+#quality-ops-plugin [data-bank-list] input { flex:none; accent-color:var(--qo-accent); }
+#quality-ops-plugin [data-bank-list] label span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; }
+#quality-ops-plugin .qo-bank-tools .qo-input { min-width: 0; width: 100%; }
+#quality-ops-plugin [data-bank-list] { margin: 8px 0 0; padding: 0; list-style: none; max-height: 230px; overflow-y: auto; overscroll-behavior: contain; }
+#quality-ops-plugin [data-bank-list] li { display:flex; align-items:center; gap:clamp(8px,1.5cqw,18px); padding:5px 16px 5px 2px; border-top:1px solid var(--qo-line); }
+#quality-ops-plugin [data-bank-list] time { flex:none; white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums; }
+#quality-ops-plugin .qo-bank-action {
+  display:grid; place-items:center; flex:none; width:32px; height:32px;
+  padding:0; border:0; border-radius:9px; background:transparent; color:var(--qo-accent);
+}
+#quality-ops-plugin .qo-bank-action::before {
+  content:""; width:22px; height:22px; background:currentColor;
+  mask:url("fingerprint-actions.png") right center / 200% 100% no-repeat;
+}
+#quality-ops-plugin [data-bank-action="remove"] { color:var(--qo-muted); }
+#quality-ops-plugin [data-bank-action="remove"]::before { mask-position:left center; }
+#quality-ops-plugin .qo-bank-action:is(:hover,:focus-visible):enabled { background:color-mix(in srgb,currentColor 10%,transparent); }
+#quality-ops-plugin [data-bank-action="remove"]:is(:hover,:focus-visible) { color:light-dark(#b43c43,#ff989c); }
+#quality-ops-plugin .qo-bank-action:disabled { opacity:.45; }
 #quality-ops-plugin .qo-ticket-setup {display:grid;gap:6px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--qo-line)}
 #quality-ops-plugin [data-ticket-state][data-ready] {display:flex;align-items:center;gap:7px;justify-self:start;padding:3px 9px 3px 5px;border-radius:8px;background:color-mix(in srgb,var(--qo-pass) 13%,transparent);color:var(--qo-pass);font-weight:650}
 #quality-ops-plugin [data-ticket-glyph] {flex:none}
@@ -1013,7 +1055,9 @@
 #quality-ops-plugin .qo-fields { gap: 10px 14px; }
 #quality-ops-plugin .qo-field { gap: 6px; margin-block: 9px 5px; }
 #quality-ops-plugin .qo-field-hint { line-height: 1.6; overflow-wrap: anywhere; }
-#quality-ops-plugin .qo-run-group { gap: 4px; }
+#quality-ops-plugin .qo-run-group { gap: 3px; max-inline-size:100%; }
+#quality-ops-plugin .qo-run-option { gap: 3px; }
+html:not(:lang(zh)) #quality-ops-plugin .qo-cell-run .qo-run-group { flex-wrap:wrap; }
 #quality-ops-plugin .qo-run-label { min-inline-size: 0; }
 #quality-ops-plugin .qo-account-link { display:block;max-inline-size:100%;white-space:normal;overflow-wrap:anywhere; }
 #quality-ops-plugin .qo-history-scope { display: flex; align-items: center; margin-inline-start: auto; gap: 8px; }

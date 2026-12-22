@@ -1,25 +1,26 @@
+import {t, localized} from './i18n.js';
 import { api } from './api.js';
 import { create,qualityBadge,quotaLine } from './appearance.js';
-import { invoke,localStamp,names,notify,qualitySchedule } from './view.js';
+import { invoke,localStamp,names,notify,qualitySchedule,evidenceText } from './view.js';
 
 import { playRefresh } from './refresh-v2.js';
 import {bindResetMotion,paintResetStack} from './reset-motion.js';
 import { listedAccounts } from './account-list.js';
 import { groupActions } from './group-actions.js';
 
-const roleLabels={active:'当前运行',retained:'闲置保留',reserve:'预备账号'};
-const holdLabels={quality:'质量隔离',baseline:'门票基线待核实',limit:'限流保护',quota:'额度保护'};
+const roleLabels=localized({active:'当前运行',retained:'闲置保留',reserve:'预备账号'});
+const holdLabels=localized({quality:'质量隔离',baseline:'门票基线待核实',limit:'限流保护',quota:'额度保护'});
 
 function paintSubscriptionTerm(node,now){
   const until=Number(node.dataset.paidUntil);
   const remaining=until-now;
-  let duration='本期已结束';
-  if(remaining>=86400000)duration=`剩 ${Math.ceil(remaining/86400000)} 天`;
-  else if(remaining>0)duration=`剩 ${Math.ceil(remaining/3600000)} 小时`;
+  let duration=t("本期已结束");
+  if(remaining>=86400000)duration=t("剩 {0} 天", Math.ceil(remaining/86400000));
+  else if(remaining>0)duration=t("剩 {0} 小时", Math.ceil(remaining/3600000));
   const stamp=localStamp(until);
-  const text=`${stamp.date} 到期 · ${duration}`;
+  const text=t("{0} 到期 · {1}", stamp.date, duration);
   if(node.textContent!==text)node.textContent=text;
-  node.title=`当前订阅周期截止于 ${stamp.date} ${stamp.time}`;
+  node.title=t("当前订阅周期截止于 {0} {1}", stamp.date, stamp.time);
 }
 
 function syncSubscriptionTerm(metrics,account){
@@ -36,15 +37,15 @@ function syncSubscriptionTerm(metrics,account){
 function restDuration(minutes){
   const hours=Math.floor(minutes/60),extra=minutes%60;
   const days=Math.floor(hours/24),dayHours=hours%24;
-  if(days)return `${days} 天${dayHours?` ${dayHours} 小时`:''}${extra?` ${extra} 分钟`:''}`;
-  return hours?`${hours} 小时${extra?` ${extra} 分钟`:''}`:`${minutes} 分钟`;
+  if(days)return t("{0} 天{1}{2}", days, dayHours?t(" {0} 小时", dayHours):'', extra?t(" {0} 分钟", extra):'');
+  return hours?t("{0} 小时{1}", hours, extra?t(" {0} 分钟", extra):''):t("{0} 分钟", minutes);
 }
 
 function paintImportCooldown(node,now){
   const remaining=Number(node.dataset.importReadyAt)-now;
   node.hidden=remaining<=0;
   if(remaining>0){
-    const text=`新账号冷却剩余 ${restDuration(Math.ceil(remaining/60000))}`;
+    const text=t("新账号冷却剩余 {0}", restDuration(Math.ceil(remaining/60000)));
     if(node.textContent!==text)node.textContent=text;
   }
 }
@@ -58,15 +59,15 @@ function paintRestTime(node,now){
   node.toggleAttribute('data-resting',active);
   elapsedText.hidden=!active;
   if(!active){
-    const label=Object.hasOwn(node.dataset,'restDisabled')?'静置已关闭':'未静置';
+    const label=Object.hasOwn(node.dataset,'restDisabled')?t("静置已关闭"):t("未静置");
     if(remainingText.textContent!==label)remainingText.textContent=label;
     return expired;
   }
   const remaining=until-now;
-  const duration=remaining<60000?'不足 1 分钟':` ${restDuration(Math.ceil(remaining/60000))}`;
+  const duration=remaining<60000?t("不足 1 分钟"):` ${restDuration(Math.ceil(remaining/60000))}`;
   const elapsed=Math.max(0,now-since);
-  const elapsedLabel=!Number.isFinite(since)?'静置开始时间未知':elapsed<60000?'已静置不足 1 分钟':`已静置 ${restDuration(Math.floor(elapsed/60000))}`;
-  const text=`自动检测剩余${duration}`;
+  const elapsedLabel=!Number.isFinite(since)?t("静置开始时间未知"):elapsed<60000?t("已静置不足 1 分钟"):t("已静置 {0}", restDuration(Math.floor(elapsed/60000)));
+  const text=t("自动检测剩余{0}", duration);
   if(remainingText.textContent!==text)remainingText.textContent=text;
   if(elapsedText.textContent!==elapsedLabel)elapsedText.textContent=elapsedLabel;
 }
@@ -74,25 +75,29 @@ function paintRestTime(node,now){
 function paintHtmlCountdown(node,now){
   const remaining=Number(node.dataset.nextHtmlAt)-now;
   const state=node.dataset.htmlState;
-  const text='html：'+(state==='running'?'检测中':state==='queued'?'排队中':remaining<=0?'等待调度':
-    remaining<60000?'不足1分钟':restDuration(Math.ceil(remaining/60000)).replaceAll(' ',''));
+  const text='html：'+(state==='running'?t("检测中"):state==='queued'?t("排队中"):remaining<=0?t("等待调度"):
+    remaining<60000?t("不足1分钟"):restDuration(Math.ceil(remaining/60000)).replaceAll(' ',''));
   if(node.textContent!==text)node.textContent=text;
 }
 
 function cycleLabel(account,settings){
+  if(account.observation){
+    const state={queued:t("排队中"),running:t("检测中")}[account.qualityRunState];
+    return t("观察期 · ")+(state??(t("已失败 ")+account.observation.failures+t(" 个时段")));
+  }
   const failures=account.qualityFailures;
-  const stage=failures?`连续降智 ${failures} 次${settings.restEnabled?` · 第 ${Math.min(4,failures)} 档`:''}`:'';
-  const waiting={login:'等待重新登录',quota:'等待额度恢复',limit:'等待限流解除'}[account.qualityBlocker];
-  const phase=account.importPending && !failures && !account.qualityPhase?'首次检测':
-    {healthy:'满血巡检',retry:'无法判断 · 待复测',pending:'待完整检测'}[account.qualityPhase];
-  const state={running:'检测中',queued:'排队中'}[account.qualityRunState];
+  const stage=failures?t("连续降智 {0} 次{1}", failures, settings.restEnabled?t(" · 第 {0} 档", Math.min(4,failures)):''):'';
+  const waiting={login:t("等待重新登录"),quota:t("等待额度恢复"),limit:t("等待限流解除")}[account.qualityBlocker];
+  const phase=account.importPending && !failures && !account.qualityPhase?t("首次检测"):
+    {healthy:t("满血巡检"),retry:t("无法判断 · 待复测"),pending:t("待完整检测")}[account.qualityPhase];
+  const state={running:t("检测中"),queued:t("排队中")}[account.qualityRunState];
   const text=[stage,state||waiting||phase].filter(Boolean).join(' · ');
-  return text || '常规巡检';
+  return text || t("常规巡检");
 }
 
 function paintQuotaCountdown(node,now){
   const remaining=Number(node.dataset.quotaResetAt)-now;
-  const text=remaining<=0?'':remaining<60000?'不足1分钟':restDuration(Math.floor(remaining/60000)).replaceAll(' ','');
+  const text=remaining<=0?'':remaining<60000?t("不足1分钟"):restDuration(Math.floor(remaining/60000)).replaceAll(' ','');
   if(node.textContent!==text)node.textContent=text;
   node.hidden=!text;
   const estimate=node.nextElementSibling;
@@ -111,21 +116,26 @@ function updateQuotaCountdowns(values,now){
 const quotaCost=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',currencyDisplay:'narrowSymbol',maximumFractionDigits:2});
 const largeQuotaCost=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',currencyDisplay:'narrowSymbol',notation:'compact',maximumFractionDigits:1});
 
+function quotaLabel(label){
+  const days=label.match(/^(\d+) 天$/);
+  return days?t('{0} 天',days[1]):t(label);
+}
+
 function drawWindows(values,quota,estimates) {
   values.replaceChildren();
   const addLine=(label,window)=>{
-    const line=quotaLine(label,window.used);
+    const line=quotaLine(quotaLabel(label),window.used);
     if(Number.isFinite(window.resetAt)){
       const countdown=create('small','qo-quota-countdown');countdown.dataset.quotaResetAt=String(window.resetAt);
-      countdown.title='距离本窗口额度刷新';
+      countdown.title=t("距离本窗口额度刷新");
       line.append(countdown);
       const estimate=estimates.find(item=>item.label===label && item.resetAt===window.resetAt && item.readAt===quota.report?.readAt && item.used===window.used);
       if(estimate){
         const format=estimate.usd>=1000?largeQuotaCost:quotaCost;
-        const text=estimate.usd<0.01?'<$0.01':`约${format.format(estimate.usd)}`;
+        const text=estimate.usd<0.01?'<$0.01':t("约{0}", format.format(estimate.usd));
         const amount=create('small','qo-quota-estimate',text);
-        amount.title='额度用到 100% 的预计总费用（美元）：按本机 Magpie 记录的费用与额度比例推算，不是账单或实际剩余额度。';
-        amount.setAttribute('aria-label',`预计总费用 ${text} 美元`);
+        amount.title=t("额度用到 100% 的预计总费用（美元）：按本机 Magpie 记录的费用与额度比例推算，不是账单或实际剩余额度。");
+        amount.setAttribute('aria-label',t("预计总费用 {0} 美元", text));
         line.append(amount);
       }
     }
@@ -137,14 +147,14 @@ function drawWindows(values,quota,estimates) {
     windows.sort((left,right)=>order(left.label)-order(right.label));
     for(const window of windows){
       if(Number.isFinite(window.used))addLine(window.label,window);
-      else values.append(create('div','qo-muted',`${window.label} ${window.text}`));
+      else values.append(create('div','qo-muted',`${quotaLabel(window.label)} ${t(window.text)}`));
     }
   }else{
     for(const [period,title] of [['five','5 小时'],['week','周额度']]){
       const window=quota?.[period];
       if(window?.state==='not_applicable')continue;
       if(Number.isFinite(window?.used))addLine(title,window);
-      else values.append(create('div','qo-muted',`${title} ${window?.state==='unlimited' ? '无限':'待查询'}`));
+      else values.append(create('div','qo-muted',`${t(title)} ${window?.state==='unlimited' ? t("无限"):t("待查询")}`));
     }
   }
   updateQuotaCountdowns(values,Date.now());
@@ -152,9 +162,9 @@ function drawWindows(values,quota,estimates) {
 
 function paintResetExpiry(node,now){
   const remaining=Number(node.dataset.resetUntil)-now;
-  const text=remaining<=0?'重置卡已到期':remaining>=86400000?`重置卡剩 ${Math.floor(remaining/86400000)} 天到期`
-    :remaining>=3600000?`重置卡剩 ${Math.floor(remaining/3600000)} 小时到期`
-    :remaining>=60000?`重置卡剩 ${Math.floor(remaining/60000)} 分钟到期`:'重置卡不足 1 分钟到期';
+  const text=remaining<=0?t("重置卡已到期"):remaining>=86400000?t("重置卡剩 {0} 天到期", Math.floor(remaining/86400000))
+    :remaining>=3600000?t("重置卡剩 {0} 小时到期", Math.floor(remaining/3600000))
+    :remaining>=60000?t("重置卡剩 {0} 分钟到期", Math.floor(remaining/60000)):t("重置卡不足 1 分钟到期");
   if(node.textContent!==text)node.textContent=text;
 }
 
@@ -169,8 +179,8 @@ function availableResetCards(resets,now){
 
 function syncResetExpiry(node,resets,pending,signedOut,oauth,now){
   delete node.dataset.resetUntil;
-  const message=!oauth?'':pending==='reset'?'正在刷新重置卡…':signedOut?'重新登录后可查询'
-    :!resets?'重置卡待查询':resets.expired?'重置卡已到期':resets.count===0?'':resets.until===null?'到期时间未知':null;
+  const message=!oauth?'':pending==='reset'?t("正在刷新重置卡…"):signedOut?t("重新登录后可查询")
+    :!resets?t("重置卡待查询"):resets.expired?t("重置卡已到期"):resets.count===0?'':resets.until===null?t("到期时间未知"):null;
   node.hidden=message==='';
   if(message!==null){node.textContent=message;return;}
   node.dataset.resetUntil=String(resets.until);
@@ -189,10 +199,10 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const loadCells=new Map();
   let readings={};
   function paintLoad(node,used,maximum){
-    const text=`网关并发 ${used??'—'} / `;
+    const text=t("网关并发 {0} / ", used??'—');
     if(node.firstChild.data===text)return;
     node.firstChild.data=text;
-    node.title=`Magpie 网关当前占用 ${used??'待查询'}，账号上限 ${maximum}；与质量检测并发分开统计`;
+    node.title=t("Magpie 网关当前占用 {0}，账号上限 {1}；与质量检测并发分开统计", used??t("待查询"), maximum);
   }
   function showLoad(snapshot){
     readings=snapshot;
@@ -204,10 +214,10 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   }
   function editAccountLimit(button,account,maximum,usageCap=false){
     const key=account.accountKey,initial=usageCap?account.usageCap.percent:account.concurrency?.override??null;
-    const label=usageCap?'5 小时用量上限':'网关并发上限';
+    const label=usageCap?t("5 小时用量上限"):t("网关并发上限");
     const field=create('input','qo-seat-limit qo-seat-limit-input');
-    field.inputMode='numeric';field.value=initial??'';field.placeholder=usageCap?'':'继承';
-    field.title=usageCap?'输入 1～100 的整数，Enter 保存，Esc 取消。':`网关并发上限：0 表示不限，留空继承，最大 ${maximum}。Esc 取消。`;
+    field.inputMode='numeric';field.value=initial??'';field.placeholder=usageCap?'':t("继承");
+    field.title=usageCap?t("输入 1～100 的整数，Enter 保存，Esc 取消。"):t("网关并发上限：0 表示不限，留空继承，最大 {0}。Esc 取消。", maximum);
     field.setAttribute('aria-label',`${account.label} ${label}`);
     seatEditors.add(key);
     button.replaceWith(field);field.focus({preventScroll:true});field.select();
@@ -222,10 +232,10 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       try{
         if(cancelled)return;
         if(usageCap && (!/^\d+$/.test(raw) || limit<1 || limit>100)){
-          notify('5 小时用量上限请输入 1～100 的整数。');return;
+          notify(t("5 小时用量上限请输入 1～100 的整数。"));return;
         }
         if(!usageCap && raw && (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit>maximum)){
-          notify(`网关并发请输入 0 至 ${maximum} 的整数，或留空继承。`);return;
+          notify(t("网关并发请输入 0 至 {0} 的整数，或留空继承。", maximum));return;
         }
         if(limit===initial)return;
         field.readOnly=true;field.setAttribute('aria-busy','true');
@@ -235,8 +245,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const value=usageCap?{percent:result.cap,source:result.source,reason:result.reason}:result;
         if(current)current[property]=value;
         account[property]=value;
-        const saved=usageCap?`${result.cap}%`:result.limit===0?'不限':result.limit??'待确认';
-        if(usageCap)button.title='手动 · 仅限制插件代理的新业务请求';
+        const saved=usageCap?`${result.cap}%`:result.limit===0?t("不限"):result.limit??t("待确认");
+        if(usageCap)button.title=t("手动 · 仅限制插件代理的新业务请求");
         button.textContent=saved;button.setAttribute('aria-label',`${account.label} ${label}：${saved}`);
         void refresh().catch(()=>{});
       }catch(error){notify(error.message);}
@@ -248,8 +258,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     };
   }
   function syncPlan(badge,account){
-    badge.textContent=account.plan || '未知';
-    badge.title=account.plan?`供应商订阅：${account.plan}`:'供应商未返回订阅档位';
+    badge.textContent=account.plan || t("未知");
+    badge.title=account.plan?t("供应商订阅：{0}", account.plan):t("供应商未返回订阅档位");
   }
   function syncQuota(cell,account) {
     const pending=pendingQuota.get(account.accountKey),busy=!!pending;
@@ -263,7 +273,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     drawWindows(values,signedOut?null:account.quota,account.quotaEstimates??[]);
     syncResetControls(cell,account,Date.now());
     const status=cell.querySelector('.qo-quota-status');
-    status.textContent=busy?'正在查询…':signedOut?'此账号需要在 Magpie 重新登录':quotaMessages.get(account.accountKey)??'';
+    status.textContent=busy?t("正在查询…"):signedOut?t("此账号需要在 Magpie 重新登录"):quotaMessages.get(account.accountKey)??'';
   }
   function syncResetControls(cell,account,now){
     const pending=pendingQuota.get(account.accountKey),signedOut=account.login==='required';
@@ -275,13 +285,21 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     resetButton.disabled=!!pending || usingReset || !view.data.online || count===0;
     paintResetStack(resetButton,count);
     const badge=resetButton.querySelector('.qo-reset-count');badge.hidden=!count;badge.textContent=count?String(count):'';
-    if(count)resetButton.setAttribute('aria-description',`${count} 张重置卡`);
+    if(count)resetButton.setAttribute('aria-description',t("{0} 张重置卡", count));
     else resetButton.removeAttribute('aria-description');
   }
   function eligibleReset(account,now){
     return account?.kind==='oauth' && account.login!=='required' && !pendingQuota.has(account.accountKey) && availableResetCards(account.resetCredits,now)?.count>0;
   }
   const selected=new Set();
+  body.addEventListener('click',event=>{
+    if(event.defaultPrevented || event.button!==0 || event.target.closest('button,input,label,select,textarea,a,[contenteditable],[role="button"]'))return;
+    const row=event.target.closest('tr[data-account]');
+    if(!row || !body.contains(row))return;
+    const selection=window.getSelection();
+    if(selection && !selection.isCollapsed && selection.containsNode(row,true))return;
+    row.querySelector('.qo-cell-check input').click();
+  });
   const groupChecks=new Map();
   const collapsed=new Set();
   let runningQuality=null;
@@ -294,9 +312,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     const candidates=view.data.accounts.filter(account=>picked.has(account.accountKey));
     const now=Date.now();
     resetTargets=candidates.filter(account=>eligibleReset(account,now));
-    if(!resetTargets.length){notify('所选账号没有可用的重置目标。');return false;}
+    if(!resetTargets.length){notify(t("所选账号没有可用的重置目标。"));return false;}
     const skipped=candidates.length-resetTargets.length;
-    resetDialog.querySelector('[data-reset-summary]').textContent=`将为以下 ${resetTargets.length} 个账号各尝试使用 1 张重置卡。Magpie 优先使用最早到期的一张。操作不可撤回。${skipped?` 已排除 ${skipped} 个当前不可重置的账号。`:''}`;
+    resetDialog.querySelector('[data-reset-summary]').textContent=t("将为以下 {0} 个账号各尝试使用 1 张重置卡。Magpie 优先使用最早到期的一张。操作不可撤回。{1}", resetTargets.length, skipped?t(" 已排除 {0} 个当前不可重置的账号。", skipped):'');
     resetDialog.querySelector('[data-reset-accounts]').replaceChildren(...resetTargets.map(account=>create('li','',account.label)));
     resetDialog.showModal();resetCancel.focus({preventScroll:true});return true;
   }
@@ -314,11 +332,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       for(const account of resetTargets){
         const current=view.data.accounts.find(row=>row.accountKey===account.accountKey);
         if(!eligibleReset(current,Date.now())){
-          results.push(`${account.label}：当前没有可用的重置卡，未使用重置卡。`);continue;
+          results.push(t("{0}：当前没有可用的重置卡，未使用重置卡。", account.label));continue;
         }
         try{
           const result=await api.write(`accounts/${account.accountKey}/reset`,'POST',{confirmed:true});
-          results.push(`${account.label}：${result.refreshed?'已使用重置卡':'已使用重置卡，额度待读取'}`);
+          results.push(`${account.label}：${result.refreshed?t("已使用重置卡"):t("已使用重置卡，额度待读取")}`);
         }catch(error){results.push(`${account.label}：${error.message}`);}
       }
       await refresh().catch(()=>{});
@@ -328,7 +346,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   let sort='',reverse=false,matches=[];
   const selectedKeys=()=>[...selected];
   const detectionScope=(groupId)=>view.data.groups?.find(group=>group.id===groupId)??{
-    enabled:view.data.settings.ungroupedEnabled,probe:view.data.settings.probe,candy:view.data.settings.candy};
+    enabled:view.data.settings.ungroupedEnabled,probe:view.data.settings.probe,candy:view.data.settings.candy,fingerprint:view.data.settings.fingerprint};
   search.oninput=()=>render();
   mobileSort.onchange=()=>{reverse=mobileSort.value.startsWith('-');sort=mobileSort.value.replace(/^-/,'');render();};
   for(const button of root.querySelectorAll('[data-account-sort]'))button.onclick=()=>{
@@ -344,18 +362,20 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   for(const button of root.querySelectorAll('[data-run]'))button.onclick=button.dataset.run==='quality'?startQuality:invoke(()=>run('batch','html',undefined,selectedKeys()));
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
-    if(row.owner==='uncertain') return '调度待核对';
-    if(row.importPending)return row.observedOn?'新账号 · 等待关闭调度':row.holds.length?'新账号 · 等待质量检测通过':'新账号';
-    if(row.outsideAccountHours)return '非账号启用时段';
+    if(row.hostReserve)return t("Magpie 保底连接 · 插件已停调度");
+    if(row.owner==='uncertain') return t("调度待核对");
+    if(row.observation)return t("等待完整复测通过");
+    if(row.importPending)return row.observedOn?t("新账号 · 等待关闭调度"):row.holds.length?t("新账号 · 等待质量检测通过"):t("新账号");
+    if(row.outsideAccountHours)return t("非账号启用时段");
     if(row.observedOn===false && row.quality==='healthy'){
-      if(row.holds.length)return `满血 · ${row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、')}`;
+      if(row.holds.length)return t("满血 · {0}", row.holds.map(reason=>holdLabels[reason]).filter(Boolean).join('、'));
       if(row.routing && ['queued','prepared','sent','refused','conflict'].includes(row.routing.status))
         return names[row.routing.reason]??names[row.routing.status];
-      if(row.login==='required')return '满血 · 需要重新登录';
+      if(row.login==='required')return t("满血 · 需要重新登录");
     }
-    if(row.manual==='manual_on' && row.holds.length) return '手动启用';
-    if(row.manual==='manual_off' && !row.holds.length) return '手动禁用';
-    if(row.observedOn===false && row.owner==='external' && !row.holds.length)return '外部禁用 · 满血后可恢复';
+    if(row.manual==='manual_on' && row.holds.length) return t("手动启用");
+    if(row.manual==='manual_off' && !row.holds.length) return t("手动禁用");
+    if(row.observedOn===false && row.owner==='external' && !row.holds.length)return t("外部禁用 · 满血后可恢复");
     return '';
   };
   function syncSelection(){
@@ -367,18 +387,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       box.checked=keys.length>0 && count===keys.length;box.indeterminate=count>0 && !box.checked;
     }
     const last=view.data.lastScheduled;
-    const lastTime=last?localStamp(last.finished_at).time:'暂无';
-    root.querySelector('[data-selected]').textContent=`共 ${accounts.length} 个账号${search.value?` · 匹配 ${matches.length} 个`:''} · 批量操作已选 ${picked} 个 · 上次质量检测 ${lastTime} · ${qualitySchedule(view.data)}`;
+    const lastTime=last?localStamp(last.finished_at).time:t("暂无");
+    root.querySelector('[data-selected]').textContent=t("共 {0} 个账号{1} · 批量操作已选 {2} 个 · 上次质量检测 {3} · {4}", accounts.length, search.value?t(" · 匹配 {0} 个", matches.length):'', picked, lastTime, qualitySchedule(view.data));
     const hasMethods=accounts.some(account=>{
       const scope=detectionScope(account.groupId);
-      return selected.has(account.accountKey) && (scope.probe || scope.candy);
+      return selected.has(account.accountKey) && (scope.probe || scope.candy || scope.fingerprint);
     });
     for(const button of root.querySelectorAll('[data-run]')){
       const quality=button.dataset.run==='quality';
       button.disabled=!picked || !view.data.online || quality && (!hasMethods || !!runningQuality);
       if(quality){
         const label=button.querySelector('[data-quality-run-label]');
-        const text=runningQuality?`执行 ${runningQuality.running} · 排队 ${runningQuality.queued}`:'降智检测';
+        const text=runningQuality?t("执行 {0} · 排队 {1}", runningQuality.running, runningQuality.queued):t("降智检测");
         if(label.textContent!==text)label.textContent=text;
       }
     }
@@ -426,7 +446,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       row.toggleAttribute('data-routing-off',account.observedOn===false);
       row.oncontextmenu=event=>actions.move(event,selected.has(key)?selectedKeys():[key]);
       const pick=create('td','qo-cell-check'),label=create('label','qo-check cursor-interaction'),box=create('input');box.type='checkbox';box.checked=selected.has(key);
-      box.setAttribute('aria-label',`选择 ${account.label} 用于批量检测`);
+      box.setAttribute('aria-label',t("选择 {0} 用于批量检测", account.label));
       box.onchange=()=>{if(box.checked)selected.add(key);else selected.delete(key);syncSelection();};label.append(box);pick.append(label);
       const plan=create('span','qo-account-plan');syncPlan(plan,account);
       const name=create('th','qo-cell-name qo-account-name'),heading=create('div','qo-account-identity'),details=create('div','qo-account-main');
@@ -437,11 +457,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       if(lastSpeed){
         const usage=create('span','qo-model-activity',`TPS：${lastSpeed.model} · ${lastSpeed.tps} TPS`);
         const stamp=localStamp(lastSpeed.at);
-        usage.title=`上次有效测速：${stamp.date} ${stamp.time}。TPS 为每秒输出 token 数。`;
+        usage.title=t("上次有效测速：{0} {1}。TPS 为每秒输出 token 数。", stamp.date, stamp.time);
         metrics.append(usage);
       }
       const {used=null,limit=null}=account.concurrency??{};
-      const maximum=limit===0?'不限':limit??'待确认';
+      const maximum=limit===0?t("不限"):limit??t("待确认");
       const usage=create('span','qo-seat-load');
       usage.dataset.gatewayLoad='';
       usage.append(document.createTextNode(''));
@@ -451,20 +471,21 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       if(concurrencyMax){
         const limitButton=create('button','qo-seat-limit',String(maximum));limitButton.type='button';
         limitButton.disabled=!view.data.online;
-        limitButton.setAttribute('aria-label',`${account.label} 网关并发上限：${maximum}`);
+        limitButton.setAttribute('aria-label',t("{0} 网关并发上限：{1}", account.label, maximum));
         limitButton.onclick=()=>editAccountLimit(limitButton,account,concurrencyMax);usage.append(limitButton);
       }else usage.append(String(maximum));
       metrics.append(usage);
-      if(account.observation)metrics.append(create('span','qo-model-activity',`观察中 · ${account.observation.failures} 个失败桶`));
+      const fingerprint=account.latestEvidence?.find(sample=>sample.item==='fingerprint' && sample.outcome!=='not_sent');
+      if(fingerprint)metrics.append(create('span','qo-model-activity',evidenceText([fingerprint])));
       if(account.usageCap && account.quota?.five?.state!=='not_applicable'){
         const cap=account.usageCap;
         const usedPercent=account.quota?.five?.used;
-        const usageText=Number.isFinite(usedPercent)?`${usedPercent}%`:'未知';
-        const limit=create('span','qo-seat-load',`5 小时 ${usageText} / `);
+        const usageText=Number.isFinite(usedPercent)?`${usedPercent}%`:t("未知");
+        const limit=create('span','qo-seat-load',t("5 小时 {0} / ", usageText));
         const button=create('button','qo-seat-limit',`${cap.percent}%`);
         button.type='button';
-        button.setAttribute('aria-label',`${account.label} 5 小时用量上限：${cap.percent}%`);
-        button.title=`${{default:'默认',manual:'手动',auto:cap.reason==='stable_exposure'?'自动：实载窗口稳定':'自动：相近用量反复异常后恢复'}[cap.source]} · 仅限制插件代理的新业务请求`;
+        button.setAttribute('aria-label',t("{0} 5 小时用量上限：{1}%", account.label, cap.percent));
+        button.title=t("{0} · 仅限制插件代理的新业务请求", {default:t("默认"),manual:t("手动"),auto:cap.reason==='stable_exposure'?t("自动：实载窗口稳定"):t("自动：相近用量反复异常后恢复")}[cap.source]);
         button.onclick=()=>editAccountLimit(button,account,100,true);
         limit.append(button);metrics.append(limit);
       }
@@ -477,7 +498,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const quotaControls=create('div','qo-quota-controls'),values=create('div','qo-quota-values qo-quota-readout');
       const query=create('button','qo-button qo-icon-refresh');query.type='button';query.dataset.refreshQuota=key;
       const quotaStatus=create('small','qo-quota-status');quotaStatus.setAttribute('role','status');
-      query.title=`查询 ${account.label} 的额度`;query.setAttribute('aria-label',query.title);
+      query.title=t("查询 {0} 的额度", account.label);query.setAttribute('aria-label',query.title);
       const glyph=create('span','qo-refresh-glyph');glyph.setAttribute('aria-hidden','true');query.append(glyph);
       const checkQuota=(button,kind)=>invoke(async()=>{
         if(pendingQuota.has(key))return;
@@ -489,9 +510,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
           if(current){current.quota=result.quota;current.resetCredits=result.resetCredits;current.login=result.login;current.plan=result.plan;current.paidUntil=result.paidUntil;}
           const known=result.quota?.report?.windows.length || [result.quota?.five,result.quota?.week,result.quota?.month].some(window=>['ok','full','unlimited'].includes(window?.state));
           if(result.login==='required')quotaMessages.delete(key);
-          else quotaMessages.set(key,kind==='reset' ? (result.resetRead?'重置卡已刷新':'暂未读到重置卡数据') : known ? '查询完成' : 'Magpie 暂无有效额度读数');
+          else quotaMessages.set(key,kind==='reset' ? (result.resetRead?t("重置卡已刷新"):t("暂未读到重置卡数据")) : known ? t("查询完成") : t("Magpie 暂无有效额度读数"));
         } catch(error){
-          quotaMessages.set(key,error.message || '额度查询失败，请重试');
+          quotaMessages.set(key,error.message || t("额度查询失败，请重试"));
         } finally {
           pendingQuota.delete(key);
           const cell=body.querySelector(`[data-account="${CSS.escape(key)}"] .qo-cell-quota`);
@@ -507,7 +528,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         }
       });
       query.onclick=checkQuota(query,'quota');
-      const resetButton=create('button','qo-button qo-use-reset','使用重置卡');
+      const resetButton=create('button','qo-button qo-use-reset',t("使用重置卡"));
       const stack=create('span','qo-reset-stack');stack.setAttribute('aria-hidden','true');
       const countBadge=create('span','qo-reset-count');countBadge.setAttribute('aria-hidden','true');
       resetButton.prepend(stack);resetButton.append(countBadge);
@@ -519,7 +540,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         confirm:()=>confirmReset([key]),
       });
       const resetRefresh=create('button','qo-button qo-icon-refresh');resetRefresh.type='button';resetRefresh.dataset.refreshReset=key;
-      resetRefresh.title='刷新重置卡';resetRefresh.setAttribute('aria-label',`刷新 ${account.label} 的重置卡`);
+      resetRefresh.title=t("刷新重置卡");resetRefresh.setAttribute('aria-label',t("刷新 {0} 的重置卡", account.label));
       const resetGlyph=create('span','qo-refresh-glyph');resetGlyph.setAttribute('aria-hidden','true');resetRefresh.append(resetGlyph);
       resetRefresh.onclick=checkQuota(resetRefresh,'reset');
       const resetRow=create('div','qo-reset-row');
@@ -531,10 +552,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const quality=create('td','qo-cell-quality'),qualityControl=create('div','qo-quality-control');
       qualityControl.append(qualityBadge(account.quality,account.beforeQuality));quality.append(qualityControl);
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
-      toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',`${account.label} 调度`);
-      const needsCheck=account.importPending && account.observedOn===false && account.holds.length>0;
-      toggle.append(create('span','qo-route-track'),create('span','',needsCheck?'检测后启用':account.importPending && !account.observedOn?'手动启用':account.observedOn?'启用':'禁用'));
-      toggle.disabled=!view.data.online || account.observedOn===null || needsCheck && (!!account.qualityRunState || account.outsideAccountHours);
+      toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',t("{0} 调度", account.label));
+      const needsCheck=account.observedOn===false && (!!account.observation || account.importPending && account.holds.length>0);
+      const scope=detectionScope(account.groupId);
+      const hasMethods=scope.probe || scope.candy || scope.fingerprint;
+      toggle.append(create('span','qo-route-track'),create('span','',needsCheck?t("检测后启用"):account.importPending && !account.observedOn?t("手动启用"):account.observedOn?t("启用"):t("禁用")));
+      toggle.disabled=!view.data.online || account.observedOn===null || needsCheck && (!hasMethods || !!account.qualityRunState || account.outsideAccountHours);
+      if(needsCheck && !hasMethods)toggle.title=t("请先在设置中选择该组的质量检测项目");
       toggle.onclick=invoke(async()=>{
         toggle.disabled=true;
         try{
@@ -544,22 +568,24 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         }finally{await refresh();}
       });
       control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
-      const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,gallery.thumbnailRevision]);
+      const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,settings.language,gallery.thumbnailRevision]);
       let pic=row.querySelector('.qo-cell-html');
       if(pic?.dataset.pictureStamp!==pictureStamp){
         pic=create('td','qo-cell-html');pic.dataset.pictureStamp=pictureStamp;
-        pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty','暂无截图'));
+        pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty',t("暂无截图")));
       }
       const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
       tests.append(group);
-      const modes=[['html','HTML'],['probe','探针'],['candy','糖果题']];
+      const modes=[['html','HTML'],['probe',t("探针")],['candy',t("糖果题")],['fingerprint',t("指纹检测")]];
       for(const [mode,title] of modes){
         const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
         button.type='button';
         const runKey=`${mode}:${key}`;
         syncManualButton(button,account);
-        const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));button.append(icon,create('span','qo-run-label',title));
-        button.setAttribute('aria-label',`${account.label} 手动${title}`);
+        const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));button.append(icon);
+        if(mode==='fingerprint')button.title=t("指纹检测 · 对当前账号连续采样 3 次");
+        button.append(create('span','qo-run-label',mode==='fingerprint'?t('指纹'):title));
+        button.setAttribute('aria-label',t("{0} 手动{1}", account.label, title));
         button.onclick=invoke(async()=>{
           if(button.disabled || pendingManualRuns.has(runKey))return;
           pendingManualRuns.add(runKey);syncVisibleManualButtons(key);
@@ -575,19 +601,19 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       if(Number.isFinite(account.restSince))rest.dataset.restSince=String(account.restSince);
       rest.toggleAttribute('data-rest-disabled',!settings.restEnabled);
       rest.append(create('span'),create('small','qo-rest-elapsed'));paintRestTime(rest,Date.now());
-      const lastTest=create('small','qo-last-quality','上次检测时间：暂无');
+      const lastTest=create('small','qo-last-quality',t("上次检测时间：暂无"));
       if(Number.isFinite(account.lastTestAt)){
         const stamp=localStamp(account.lastTestAt);
         const timestamp=create('time','',`${stamp.date} ${stamp.time.slice(0,5)}`);
         timestamp.dateTime=new Date(account.lastTestAt).toISOString();
-        lastTest.replaceChildren('上次检测时间：',timestamp);
+        lastTest.replaceChildren(t("上次检测时间："),timestamp);
       }
-      restCell.append(create('span','qo-mobile-label','静置时间'),rest,lastTest);
+      restCell.append(create('span','qo-mobile-label',t("静置时间")),rest,lastTest);
       const stage=create('small','qo-cycle-stage',cycleLabel(account,settings));
       restCell.append(stage);
-      if(Number.isFinite(account.nextQualityAt) && !account.qualityBlocker && !account.qualityRunState){
+      if(Number.isFinite(account.nextQualityAt) && (account.observation || !account.qualityBlocker) && !account.qualityRunState){
         const stamp=localStamp(account.nextQualityAt);
-        const title=account.outsideAccountHours?'时段内最早':settings.dynamicWindow && account.qualityPhase==='healthy'?'最早巡检':'下次检测';
+        const title=account.outsideAccountHours?t("时段内最早"):account.observation?t("观察复测"):settings.dynamicWindow && account.qualityPhase==='healthy'?t("最早巡检"):t("下次检测");
         const due=create('time','qo-cycle-due',`${title}：${stamp.date} ${stamp.time.slice(0,5)}`);
         due.dateTime=new Date(account.nextQualityAt).toISOString();restCell.append(due);
       }
@@ -599,7 +625,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const countdown=create('small','qo-last-quality');
         countdown.dataset.nextHtmlAt=String(account.nextHtmlAt??0);
         countdown.dataset.htmlState=account.htmlAutoState??'';
-        countdown.title='下次 HTML 自动检测';
+        countdown.title=t("下次 HTML 自动检测");
         paintHtmlCountdown(countdown,Date.now());lastTest.after(countdown);
       }
       for(const [index,cell] of [pick,name,quota,quality,route,pic,restCell,tests].entries()){
@@ -612,7 +638,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     }
     const rows=[];
     groupChecks.clear();
-    for(const group of [...groups,{id:null,name:'未分组'}]){
+    for(const group of [...groups,{id:null,name:t("未分组")}]){
       const members=matches.filter(account=>(account.groupId??null)===group.id);
       if(!members.length && (!group.id || search.value.trim()))continue;
       if(groups.length){
@@ -620,8 +646,8 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const row=create('tr','qo-group-row'),cell=create('td');cell.colSpan=8;
         const keys=accounts.filter(account=>(account.groupId??null)===group.id).map(account=>account.accountKey);
         const picker=create('label','qo-check qo-group-pick'),box=create('input');box.type='checkbox';box.disabled=!keys.length;
-        box.setAttribute('aria-label',`全选${group.name}的账号`);
-        picker.title='选择组内所有账号，包括未显示的账号';picker.append(box);groupChecks.set(box,keys);
+        box.setAttribute('aria-label',t("全选{0}的账号", group.name));
+        picker.title=t("选择组内所有账号，包括未显示的账号");picker.append(box);groupChecks.set(box,keys);
         box.onchange=()=>{
           for(const key of keys){if(box.checked)selected.add(key);else selected.delete(key);}
           syncSelection();
@@ -630,9 +656,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         fold.setAttribute('aria-expanded',String(expanded));fold.disabled=!!search.value.trim();
         fold.onclick=()=>{if(expanded)collapsed.add(group.id);else collapsed.delete(group.id);render();};
         const check=create('button','qo-button qo-group-scan');
-        const checkLabel=create('span','','降智检测');checkLabel.dataset.qualityRunLabel='';
+        const checkLabel=create('span','',t("降智检测"));checkLabel.dataset.qualityRunLabel='';
         check.append(create('i','qo-monitor-glyph'),checkLabel);check.type='button';check.dataset.run='quality';
-        check.title='只检测已勾选的账号，支持跨组，不受静置限制';check.onclick=startQuality;
+        check.title=t("只检测已勾选的账号，支持跨组，不受静置限制");check.onclick=startQuality;
         cell.append(picker,check,fold);
         if(group.id)row.oncontextmenu=event=>actions.remove(event,group);
         row.append(cell);rows.push(row);
@@ -640,7 +666,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       }
       rows.push(...members.map(accountRow));
     }
-    if(!matches.length){const row=create('tr'),cell=create('td','qo-empty',search.value.trim()?'没有匹配的账号。':view.data.online?'供应商中暂无可用的 ChatGPT 账号。':'暂时无法读取本机 Magpie 网关。');cell.colSpan=8;row.append(cell);rows.push(row);}
+    if(!matches.length){const row=create('tr'),cell=create('td','qo-empty',search.value.trim()?t("没有匹配的账号。"):view.data.online?t("供应商中暂无可用的 ChatGPT 账号。"):t("暂时无法读取本机 Magpie 网关。"));cell.colSpan=8;row.append(cell);rows.push(row);}
     const replacement=selector ? rows.find(row=>row.dataset.account===focused.getAttribute(selector))?.querySelector(`[${selector}]`):null;
     const retained=new Set(rows);
     for(const previous of [...body.rows])if(!retained.has(previous))previous.remove();

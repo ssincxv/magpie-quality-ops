@@ -5,11 +5,17 @@
     "": {
       "name": "magpie-quality-ops",
       "dependencies": {
+        "lmfpd-data": "0.0.1797620023779",
+        "lmfpd-sdk": "0.4.0",
         "playwright-core": "1.65.2",
       },
     },
   },
   "packages": {
+    "lmfpd-data": ["lmfpd-data@0.0.1797620023779", "", {}, "sha512-s6ybu38gevw1hVEMspVpCattvIKSaSMvXGMDsONzsIBn6HKV62U18bSYx05uyIxVv5oqWIy7/NT6WgjHWm2IZA=="],
+
+    "lmfpd-sdk": ["lmfpd-sdk@0.4.0", "", {}, "sha512-52/YwtjEc48XfZEOMHjRPtSFiAxvi8D5IFXFuWLrw6haxM0RmEMmd23vDMMyz4J86ej2O4au2EQ6RLVpoiscuA=="],
+
     "playwright-core": ["playwright-core@1.65.2", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="],
   }
 }

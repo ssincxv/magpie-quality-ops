@@ -1,6 +1,6 @@
 {
   "name": "magpie-quality-ops",
-  "version": "0.1.8",
+  "version": "0.1.20",
   "description": "Magpie 内的 ChatGPT 账号质量检测与调度管理",
   "type": "module",
   "license": "MIT",
@@ -28,12 +28,16 @@
         "option": "port"
       }
     },
+    "hooks": "./src/host/reserve-hooks.mjs",
+    "middleware": "./src/host/reserve-middleware.mjs",
     "permissions": [],
     "options": {
       "port": 3468
     }
   },
   "dependencies": {
+    "lmfpd-data": "0.0.1797620023779",
+    "lmfpd-sdk": "0.4.0",
     "playwright-core": "1.65.2"
   }
 }

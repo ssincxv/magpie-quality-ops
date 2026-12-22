@@ -22,6 +22,18 @@ async function lab(operation){
   } finally {await engine.stop();db.close();}
 }
 
+test('缩短巡检周期后动态窗口按新到期时间复测',()=>lab(async({db,host,clock,drain})=>{
+  await drain();
+  const calls=()=>host.calls.filter(([key])=>key==='A').length;
+  expect(calls()).toBe(1);
+  const start=clock.now();
+  clock.advance(30000);
+  saveSettings(db,appState(db).config_rev,{qualityMinutes:1},clock.now());
+  expect(getRule(db,'A').next_quality).toBe(start+60000);
+  clock.advance(29999);await drain();expect(calls()).toBe(1);
+  clock.advance(1);await drain();expect(calls()).toBe(2);
+}));
+
 test('动态窗口不会绕过限流复测检查，也不会紧接着安排第二轮',()=>lab(async({db,host,clock,engine,drain})=>{
   const start=clock.now(),restEnd=start+30000;
   db.query("UPDATE accounts SET rest_until=?,limit_check_at=? WHERE account_key='A'").run(restEnd,start);

@@ -1,3 +1,4 @@
+import {t, onLanguageChange} from './i18n.js';
 import { localStamp } from './view.js';
 const root=document.querySelector('#quality-ops-plugin');
 const reducedMotion=matchMedia('(prefers-reduced-motion:reduce)');
@@ -14,7 +15,7 @@ function create(tag, className, text) {
 }
 
 function formatInterval(minutes) {
-  return minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+  return minutes % 60 === 0 ? t("{0} 小时", minutes / 60) : t("{0} 分钟", minutes);
 }
 
 function setupStatusImages() {
@@ -128,17 +129,18 @@ function setupStatusImages() {
 
 function qualityBadge(quality, previous) {
   const state = states[quality];
+  const label = t(state.text);
   const changed = previous && previous !== quality;
   const held = previous === quality;
-  const segments = [[state.text, 670]];
-  if (changed) segments.unshift([`原 ${states[previous].text}`, 450]);
-  if (held) segments.push(["保持", 450]);
-  const alt = changed ? `原 ${states[previous].text}，变为${state.text}` : held ? `${state.text}，保持` : state.text;
+  const segments = [[label, 670]];
+  if (changed) segments.unshift([t("原 {0}", t(states[previous].text)), 450]);
+  if (held) segments.push([t("保持"), 450]);
+  const alt = changed ? t("原 {0}，变为{1}", t(states[previous].text), label) : held ? t("{0}，保持", label) : label;
   return statusImage("quality", alt, { tone: state.tone, glyph: changed ? state.transition : quality, segments });
 }
 
 function routeBadge(enabled) {
-  const text = enabled ? "启用" : "禁用";
+  const text = enabled ? t("启用") : t("禁用");
   return statusImage("route", text, { tone: enabled ? "route-on" : "route-off", enabled, segments: [[text, 630]] });
 }
 
@@ -147,7 +149,7 @@ function quotaLine(label, used) {
   const meter = create("progress");
   meter.max = 100;
   meter.value = used;
-  meter.setAttribute("aria-label", `${label}额度已用 ${used}%`);
+  meter.setAttribute("aria-label", t("{0}额度已用 {1}%", label, used));
   if (used >= 100) meter.dataset.full = "";
   line.append(create("span", "", label), meter, create("strong", "qo-number", `${used}%`));
   return line;
@@ -392,7 +394,7 @@ function setupHistoryCalendar(field) {
     const year = month.getUTCFullYear();
     const monthIndex = month.getUTCMonth();
     const currentDate = today();
-    heading.textContent = `${year} 年 ${monthIndex + 1} 月`;
+    heading.textContent = t("{0} 年 {1} 月", year, monthIndex + 1);
     const first = new Date(month);
     first.setUTCDate(1 - (first.getUTCDay() + 6) % 7);
     const days = Array.from({ length: 42 }, () => {
@@ -400,7 +402,7 @@ function setupHistoryCalendar(field) {
       const date = first.toISOString().slice(0, 10);
       day.type = "button";
       day.dataset.date = date;
-      day.setAttribute("aria-label", `${first.getUTCFullYear()} 年 ${first.getUTCMonth() + 1} 月 ${first.getUTCDate()} 日`);
+      day.setAttribute("aria-label", t("{0} 年 {1} 月 {2} 日", first.getUTCFullYear(), first.getUTCMonth() + 1, first.getUTCDate()));
       day.setAttribute("aria-pressed", String(date === field.value));
       day.toggleAttribute("data-other-month", first.getUTCMonth() !== monthIndex);
       if (date === currentDate) day.setAttribute("aria-current", "date");
@@ -412,7 +414,7 @@ function setupHistoryCalendar(field) {
 
   function chooseDate(date) {
     field.value = date;
-    label.textContent = field.value || "全部日期";
+    label.textContent = field.value || t("全部日期");
     field.dispatchEvent(new Event("change", { bubbles: true }));
     calendar.hidePopover();
     trigger.focus({ preventScroll: true });
@@ -460,7 +462,8 @@ function setupHistoryCalendar(field) {
     grid.querySelector(`[data-date="${date}"]`)?.focus({ preventScroll: true });
   });
 
-  label.textContent = field.value || "全部日期";
+  label.textContent = field.value || t("全部日期");
+  onLanguageChange(()=>{label.textContent=field.value || t('全部日期')});
   field.closest("label").hidden = true;
   control.hidden = false;
   return calendar;
@@ -541,7 +544,7 @@ function setupScreenshotGallery() {
     footer.hidden = !active;
     previous.disabled = index === 0;
     next.disabled = index >= slides.length - 1;
-    caption.textContent = active ? `第 ${index + 1} 张，共 ${slides.length} 张。${active.picture.date} ${active.picture.time}，${active.picture.model}` : "";
+    caption.textContent = active ? t("第 {0} 张，共 {1} 张。{2} {3}，{4}", index + 1, slides.length, active.picture.date, active.picture.time, active.picture.model) : "";
     if (active && dotWindow.clientWidth < dotWindow.scrollWidth) {
       dotWindow.scrollLeft = active.dot.offsetLeft - (dotWindow.clientWidth - active.dot.offsetWidth) / 2;
     }
@@ -613,7 +616,7 @@ function setupScreenshotGallery() {
       const card = create("div", "qo-picture");
       const peek = create("button", "qo-gallery-peek cursor-interaction");
       const dot = create("button", "qo-gallery-dot cursor-interaction");
-      const label = `查看第 ${position + 1} 张截图，${picture.date} ${picture.time}`;
+      const label = t("查看第 {0} 张截图，{1} {2}", position + 1, picture.date, picture.time);
       const remove = removePictureButton(opening.account, picture);
       const image = imageFor(picture);
       image.loading = Math.abs(position - index) > 1 ? "lazy" : "eager";
@@ -645,7 +648,7 @@ function setupScreenshotGallery() {
   function open(account, pictureId, trigger) {
     opening = { account, pictureId, trigger };
     index = 0;
-    heading.textContent = `${account.name} 的 HTML 检测预览`;
+    heading.textContent = t("{0} 的 HTML 检测预览", account.name);
     refresh({ pictureId });
     dialog.append(undoShelf);
     dialog.showModal();

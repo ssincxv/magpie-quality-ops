@@ -14,5 +14,5 @@ export function inAccountHours(settings,now){
 export function detectionAllowed(account,settings,now,manual=false){
   return (inAccountHours(settings,now) || !!account?.schedule_override)
     && (!account?.import_pending || account.observed_on===0)
-    && (manual || !(account?.import_ready_at>now));
+    && (manual || !account?.host_reserve && !(account?.import_ready_at>now));
 }

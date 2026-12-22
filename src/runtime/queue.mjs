@@ -33,8 +33,8 @@ export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, no
   if (!account?.present || (source !== 'manual' && !rule?.selected)) throw Error('invalid_selection');
   const settings=accountPlan(db,key,getSettings(db));
   if((source==='scheduled' || source==='event') && !settings.autoEnabled)throw Error('group_paused');
-  const requested=mode === 'quality' ? ['probe','candy'].filter(item => settings[item]) : [mode];
-  if (!requested.length || requested.some(item => !['probe','candy','html'].includes(item))) throw Error('invalid_mode');
+  const requested=mode === 'quality' ? ['probe','candy','fingerprint'].filter(item => settings[item]) : [mode];
+  if (!requested.length || requested.some(item => !['probe','candy','fingerprint','html'].includes(item))) throw Error('invalid_mode');
   const previous=db.query('SELECT job_id FROM jobs WHERE dedupe_key=?').get(dedupe);
   if (previous) return previous.job_id;
   const id=crypto.randomUUID();
@@ -45,7 +45,7 @@ export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, no
 
 export function mergeManualJob(db,key,item,requestId,now,source='manual') {
   const plan=accountPlan(db,key,getSettings(db));
-  const wanted=item==='quality'?['probe','candy'].filter(method=>plan[method]):[item];
+  const wanted=item==='quality'?['probe','candy','fingerprint'].filter(method=>plan[method]):[item];
   const job=db.query(`SELECT j.job_id,j.source,j.state FROM jobs j
     JOIN accounts a USING(account_key) LEFT JOIN rules r USING(account_key) JOIN app_state s ON s.singleton=1
     WHERE j.account_key=? AND j.mode=? AND j.state IN ('queued','running') AND a.present=1

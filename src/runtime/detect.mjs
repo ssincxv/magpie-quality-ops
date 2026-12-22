@@ -1,5 +1,6 @@
 import { admitsProbe, decideRound } from '../domain/verdict.mjs';
 import { candyPrompt, scoreCandy } from '../domain/candy.mjs';
+import { runFingerprint } from '../domain/fingerprint.mjs';
 import { modelIssue } from '../domain/settings.mjs';
 import { preflight, requiredWindowKeys } from '../host/eligibility.mjs';
 
@@ -7,7 +8,7 @@ function blocked(snapshot, settings, account, context) {
   return preflight(snapshot,context) ?? modelIssue(settings,account);
 }
 
-export async function runChecks({host, account, settings, items, before, context, reserve, finishAttempt, stillCurrent, now, signal, render, channel='direct'}) {
+export async function runChecks({db,host, account, settings, items, before, context, reserve, finishAttempt, stillCurrent, now, signal, render, channel='direct'}) {
   const evidence=[];
   const authentication=[];
   let snapshot;
@@ -36,7 +37,13 @@ export async function runChecks({host, account, settings, items, before, context
     if (!reserve(item) || signal.aborted) throw Error('job_cancelled');
     let sample;
     try {
-      if (item==='probe') {
+      if(item==='fingerprint'){
+        sample=await runFingerprint({db,host,account,settings,signal,stillCurrent,recheck:async()=>{
+          snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
+          return blocked(snapshot,settings,account,{...context,now:now()});
+        }});
+        if(sample.outcome==='gate_closed')skipReason=sample.code;
+      }else if (item==='probe') {
         const probe=await host.probeOnce(account,settings,signal,stillCurrent);
         sample={outcome:probe.outcome,code:probe.code ?? probe.outcome,wireRequestCount:probe.wireRequestCount ?? null};
         if(probe.outcome==='unknown' && probe.code==='probe_no_first_ticket') {
@@ -66,9 +73,10 @@ export async function runChecks({host, account, settings, items, before, context
       const timedOut=error?.name==='TimeoutError' || error?.code==='ETIMEDOUT';
       sample={outcome:'unknown',code:signal.aborted?'interrupted':timedOut?'request_timeout':'transport_error'};
     }
-    if (sample.wireRequestCount > (item==='probe' ? host.capabilities.probe.maxWire ?? 2 : 1) || sample.gatewayRequestCount>2) {sample.outcome='unknown';sample.code='budget_violation';image=null;}
+    const budget=item==='fingerprint'?3:item==='probe'?host.capabilities.probe.maxWire??2:1;
+    if (sample.wireRequestCount>budget || sample.gatewayRequestCount>2) {sample.outcome='unknown';sample.code='budget_violation';image=null;}
     stopped=['limit','model_unavailable'].includes(sample.outcome) || ['budget_violation','probe_http_429'].includes(sample.code);
-    if(channel==='direct' && item!=='html' && sample.outcome==='fail' && settings.observationFailureBuckets>1)stopped=true;
+    if(channel==='direct' && item!=='html' && sample.outcome==='fail')stopped=true;
     if(item==='probe' && !['pass','fail','limit'].includes(sample.outcome))sample.outcome='unknown';
     finishAttempt(item,sample);
     evidence.push({item,...sample});

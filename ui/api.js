@@ -1,8 +1,9 @@
+import {localized} from './i18n.js';
 let token='';
 const pageAccess=new URLSearchParams(location.hash.slice(1)).get('access');
 if(pageAccess)try{history.replaceState(null,'',location.pathname+location.search);}catch{}
 let connecting;
-const messages={invalid_group_name:'请输入其他分组名称，最多 64 个字符。',group_name_conflict:'分组名称已存在。',invalid_group:'分组已变化，请刷新。',
+const messages=localized({invalid_group_name:'请输入其他分组名称，最多 64 个字符。',group_name_conflict:'分组名称已存在。',invalid_group:'分组已变化，请刷新。',
   pair_limited:'尝试次数过多，请在一分钟后重试。',
   pair_required:'请重新配对。',revision_conflict:'设置已发生变化，请刷新后重试。',
   gateway_key_rejected:'Magpie 拒绝了这把密钥。请从网关密钥列表复制当前有效的密钥。',
@@ -25,7 +26,7 @@ const messages={invalid_group_name:'请输入其他分组名称，最多 64 个�
   invalid_account_concurrency:'请输入有效的整数并发上限，或留空继承供应商设置。',account_concurrency_unavailable:'当前 Magpie 不支持设置单账号并发。',
   account_concurrency_failed:'Magpie 未确认并发设置，请刷新账号列表后核对。',routing_reference_unavailable:'无法唯一确认该 Magpie 账号。',
   selection_conflict:'所选记录已变化，请刷新。',undo_expired:'撤回时间已过。',invalid_selection:'请先选择适用账号。',invalid_methods:'所选账号的分组均未勾选检测项目。',
-  account_unavailable:'账号已不可用。',management_unauthorized:'尚未配置本机管理网关键。',quota_reset_http_401:'网关密钥无权使用重置卡。',quota_reset_http_403:'网关密钥无权使用重置卡。',quota_reset_unauthorized:'网关密钥无权使用重置卡。',quota_reset_uncertain:'重置结果无法确认，请到 Magpie 额度页核对后再操作。',quota_reset_conflict:'该账号已有重置操作进行中，请稍后核对额度。',no_credit:'该账号没有可用重置卡。',nothing_to_reset:'当前没有需要重置的额度。',quota_reset_unavailable:'当前 Magpie 不支持使用重置卡。',service_unavailable:'暂时无法连接后台。'};
+  account_unavailable:'账号已不可用。',management_unauthorized:'尚未配置本机管理网关键。',quota_reset_http_401:'网关密钥无权使用重置卡。',quota_reset_http_403:'网关密钥无权使用重置卡。',quota_reset_unauthorized:'网关密钥无权使用重置卡。',quota_reset_uncertain:'重置结果无法确认，请到 Magpie 额度页核对后再操作。',quota_reset_conflict:'该账号已有重置操作进行中，请稍后核对额度。',no_credit:'该账号没有可用重置卡。',nothing_to_reset:'当前没有需要重置的额度。',quota_reset_unavailable:'当前 Magpie 不支持使用重置卡。',service_unavailable:'暂时无法连接后台。'});
 async function request(path,method,body,binary=false) {
   const session=token;
   if(self.origin==='null') {

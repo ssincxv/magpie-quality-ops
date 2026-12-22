@@ -8,7 +8,11 @@ const publicRoot = new URL('../../ui/', import.meta.url);
 const assets = new Map([['/', 'index.html'], ...['style.css','app.js','api.js','history.js','settings.js','refresh-v2.js','gallery.js','view.js','appearance.js','accounts.js','account-list.js','group-settings.js','group-actions.js'].map(file=>['/'+file,file])]);
 
 assets.set('/run-progress.js','run-progress.js');
+assets.set('/i18n.js','i18n.js');
+assets.set('/messages.js','messages.js');
 assets.set('/region-settings.js','region-settings.js');
+assets.set('/fingerprint-settings.js','fingerprint-settings.js');
+assets.set('/fingerprint-actions.png','fingerprint-actions.png');
 assets.set('/reset-motion.js','reset-motion.js');
 assets.set('/reset-card-foil.png','reset-card-foil.png');
 assets.set('/seat-tune.png','seat-tune.png');
@@ -30,6 +34,7 @@ export function startService(options = {}) {
           return admitConversation(application,request,()=>listener.timeout(request,0));
         }
         if(url.pathname.startsWith('/api/')) {
+          if(url.pathname.startsWith('/api/fingerprint/'))listener.timeout(request,90);
           if(request.method==='POST' && /\/(?:page-call|quota|reset)$/.test(url.pathname))listener.timeout(request,90);
           return handleApi(request,url);
         }

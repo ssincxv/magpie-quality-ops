@@ -58,6 +58,17 @@ test('首败立即停用，同桶失败只计一次，重启后完整通过解�
   expect(account().observed_on).toBe(1);
 },{observationFailureBuckets:2}));
 
+test('观察期手动单项通过不能当作整组通过记录',()=>fixture(async({host,check,db,account})=>{
+  await check();
+  host.probeReply={outcome:'fail'};
+  await check();
+  host.probeReply={outcome:'pass'};
+  await check('probe');
+  const latest=db.query("SELECT evidence_json FROM history WHERE mode='probe' ORDER BY rowid DESC LIMIT 1").get();
+  expect(JSON.parse(latest.evidence_json)[0]).toMatchObject({outcome:'pass',partial:true});
+  expect(account().observed_on).toBe(0);
+},{observationFailureBuckets:2}));
+
 test('第二个独立失败桶只触发一次正式降智',()=>fixture(async({host,clock,check,account,cycle,db})=>{
   await check();
   host.probeReply={outcome:'fail'};
@@ -157,9 +168,9 @@ test('手动复测遇到限流不缩短已有冷却，等宿主恢复后只测�
   clock.advance(minute);host.status.cooldown='active';host.status.until=clock.now()+minute;await check();
   expect(cycle()).toMatchObject({blocker:'limit',failures:1});expect(account().rest_until).toBe(end);
   host.status.cooldown='clear';host.probeReply={outcome:'pass'};clock.advance(2*minute);
-  await tick();expect(host.calls).toHaveLength(2);
+  await tick();expect(host.calls).toEqual([['A','probe']]);
   clock.advance(end-clock.now());await tick();await tick();
-  expect(host.calls).toHaveLength(4);expect(cycle().failures).toBe(0);expect(account().observed_on).toBe(1);
+  expect(host.calls).toEqual([['A','probe'],['A','probe'],['A','candy']]);expect(cycle().failures).toBe(0);expect(account().observed_on).toBe(1);
 }));
 
 test('已运行的自动组合和立即复测共用一次结果，完整通过后刷新巡检时间',()=>fixture(async({host,clock,engine,db,cycle,due})=>{
@@ -188,9 +199,9 @@ test('动态缺号不能提前复测，冷却结束完整通过后当前会话�
   const end=due();
   host.probeReply={outcome:'pass'};
   clock.advance(end-clock.now()-1);await tick();
-  expect(host.calls).toHaveLength(2);expect(account().observed_on).toBe(0);
+  expect(host.calls).toEqual([['A','probe']]);expect(account().observed_on).toBe(0);
   clock.advance(1);await tick();await tick();
-  expect(host.calls).toHaveLength(4);expect(account().observed_on).toBe(1);
+  expect(host.calls).toEqual([['A','probe'],['A','probe'],['A','candy']]);expect(account().observed_on).toBe(1);
   expect(engine.window.slots.get('A').readyUntil).toBe(due());
 },{dynamicWindow:true,minimumRestMinutes:1,recoveryMinutes:2}));
 

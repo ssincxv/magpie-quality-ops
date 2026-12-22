@@ -1,3 +1,4 @@
+import {t, onLanguageChange, bindLabels} from './i18n.js';
 import {api} from './api.js';
 import {invoke} from './view.js';
 
@@ -7,6 +8,7 @@ export function groupEditor(view,refresh,persist){
   const list=document.querySelector('[data-group-rows]');
   const template=document.querySelector('[data-group-row-template]');
   const rows=new Map();
+  onLanguageChange(()=>{for(const row of rows.values())row.translate()});
   let pending=Promise.resolve();
   function serialize(operation){
     const result=pending.then(operation);
@@ -16,13 +18,14 @@ export function groupEditor(view,refresh,persist){
   return function render(){
     const {accounts,groups=[]}=view.data;
     const scopes=[...groups];
-    if(!groups.length || accounts.some(account=>!account.groupId))scopes.push({id:'',name:'未分组'});
+    if(!groups.length || accounts.some(account=>!account.groupId))scopes.push({id:'',name:t("未分组")});
     const wanted=new Set(scopes.map(group=>group.id));
     for(const [id,row] of rows)if(!wanted.has(id)){row.root.remove();rows.delete(id);}
     scopes.forEach((group,index)=>{
       if(!rows.has(group.id)){
         const root=template.content.firstElementChild.cloneNode(true);
-        rows.set(group.id,modelRow(root,group.id,view,refresh,persist,serialize));
+        const translate=bindLabels(root);
+        rows.set(group.id,{...modelRow(root,group.id,view,refresh,persist,serialize),translate});
       }
       const row=rows.get(group.id);
       if(list.children[index]!==row.root)list.insertBefore(row.root,list.children[index]??null);
@@ -42,6 +45,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
   const strength=root.querySelector('[name=reasoningEffort]');
   const probe=root.querySelector('[name=probe]');
   const candy=root.querySelector('[name=candy]');
+  const fingerprint=root.querySelector('[name=fingerprint]');
   const enabled=root.querySelector('[name=groupEnabled]');
   let signature='';
   const currentGroup=()=>view.data.groups?.find(group=>group.id===id);
@@ -55,7 +59,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
   function render(force=false){
     const {settings}=view.data;
     const group=currentGroup(),accounts=members();
-    const next=JSON.stringify([group,settings.ungroupedEnabled,settings.model,settings.effort,settings.probe,settings.candy,settings.customModels,accounts.map(row=>row.models)]);
+    const next=JSON.stringify([group,settings.ungroupedEnabled,settings.model,settings.effort,settings.probe,settings.candy,settings.fingerprint,settings.customModels,accounts.map(row=>row.models)]);
     if(!force && next===signature)return;
     if(!force && !editor.readOnly)return;
     signature=next;
@@ -67,6 +71,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
     setStrengths(model,group?.effort??settings.effort);
     probe.checked=group?.probe??settings.probe;
     candy.checked=group?.candy??settings.candy;
+    fingerprint.checked=group?.fingerprint??settings.fingerprint;
     enabled.checked=group?.enabled??settings.ungroupedEnabled;
   }
   async function save(model,effort,methods={}){
@@ -75,7 +80,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
       await serialize(async()=>{
         if(id){
           const group=currentGroup();
-          if(!group)throw Error('分组已删除。');
+          if(!group)throw Error(t("分组已删除。"));
           await api.write('groups','POST',{action:'update',id,name:group.name,model,effort,...methods,expectedRev:view.data.configRev});
           await refresh();
         }else{
@@ -98,7 +103,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
   });
   picker.onchange=invoke(()=>{setStrengths(picker.value,strength.value);return save(picker.value,strength.value||null);});
   strength.onchange=invoke(()=>save(picker.value||null,strength.value||null));
-  for(const input of [probe,candy])input.onchange=invoke(()=>save(currentGroup()?.model??view.data.settings.model,
+  for(const input of [probe,candy,fingerprint])input.onchange=invoke(()=>save(currentGroup()?.model??view.data.settings.model,
     currentGroup()?.effort??view.data.settings.effort,{[input.name]:input.checked}));
   enabled.onchange=invoke(()=>{
     const group=currentGroup(),{settings}=view.data;

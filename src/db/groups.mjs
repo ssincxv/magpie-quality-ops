@@ -3,14 +3,14 @@ import {restoreImportDue} from './catalog.mjs';
 import {recalculateCycles} from './quality-cycle.mjs';
 
 export function listGroups(db) {
-  return db.query('SELECT id,name,model,effort,probe,candy,enabled FROM monitor_groups ORDER BY rowid').all()
-    .map(group=>({...group,probe:!!group.probe,candy:!!group.candy,enabled:!!group.enabled}));
+  return db.query('SELECT id,name,model,effort,probe,candy,fingerprint,enabled FROM monitor_groups ORDER BY rowid').all()
+    .map(group=>({...group,probe:!!group.probe,candy:!!group.candy,fingerprint:!!group.fingerprint,enabled:!!group.enabled}));
 }
 
 export function accountPlan(db,key,defaults) {
   const group=db.query('SELECT g.* FROM group_members m JOIN monitor_groups g ON g.id=m.group_id WHERE m.account_key=?').get(key);
   const autoEnabled=group ? !!group.enabled : defaults.ungroupedEnabled!==false;
-  const plan=group ? {...defaults,model:group.model??defaults.model,effort:group.effort??defaults.effort,probe:!!group.probe,candy:!!group.candy,
+  const plan=group ? {...defaults,model:group.model??defaults.model,effort:group.effort??defaults.effort,probe:!!group.probe,candy:!!group.candy,fingerprint:!!group.fingerprint,
     customModels:group.model?[...defaults.customModels,group.model]:defaults.customModels}:defaults;
   return {...plan,autoEnabled};
 }
@@ -18,7 +18,7 @@ export function accountPlan(db,key,defaults) {
 export function qualityAccountKeys(db,settings){
   const rows=db.query(`SELECT a.account_key FROM accounts a JOIN rules r USING(account_key)
     LEFT JOIN group_members m USING(account_key) LEFT JOIN monitor_groups g ON g.id=m.group_id
-    WHERE a.present=1 AND r.selected=1 AND coalesce(g.enabled,?) AND (coalesce(g.probe,?) OR coalesce(g.candy,?))`).all(+settings.ungroupedEnabled,+settings.probe,+settings.candy);
+    WHERE a.present=1 AND r.selected=1 AND coalesce(g.enabled,?) AND (coalesce(g.probe,?) OR coalesce(g.candy,?) OR coalesce(g.fingerprint,?))`).all(+settings.ungroupedEnabled,+settings.probe,+settings.candy,+settings.fingerprint);
   return new Set(rows.map(row=>row.account_key));
 }
 
@@ -34,13 +34,14 @@ export function changeGroup(db,command,settings,now) {
     const duplicate=db.query('SELECT id FROM monitor_groups WHERE name=?').get(name);
     if(duplicate && (action==='create' || duplicate.id!==id))throw Error('group_name_conflict');
     const {model=group?.model??settings.model,effort=group?.effort??settings.effort,
-      probe=group?!!group.probe:settings.probe,candy=group?!!group.candy:settings.candy,enabled=group?!!group.enabled:true}=command;
-    validateSettings({model,effort,probe,candy,enabled});
-    if(action==='create')db.query('INSERT INTO monitor_groups(id,name,model,effort,probe,candy,enabled) VALUES(?,?,?,?,?,?,?)').run(crypto.randomUUID(),name,model,effort,+probe,+candy,+enabled);
+      probe=group?!!group.probe:settings.probe,candy=group?!!group.candy:settings.candy,
+      fingerprint=group?!!group.fingerprint:settings.fingerprint??false,enabled=group?!!group.enabled:true}=command;
+    validateSettings({model,effort,probe,candy,fingerprint,enabled});
+    if(action==='create')db.query('INSERT INTO monitor_groups(id,name,model,effort,probe,candy,fingerprint,enabled) VALUES(?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),name,model,effort,+probe,+candy,+fingerprint,+enabled);
     else {
-      if(group.model!==model || group.effort!==effort || group.probe!==+probe || group.candy!==+candy)affected=members();
+      if(group.model!==model || group.effort!==effort || group.probe!==+probe || group.candy!==+candy || group.fingerprint!==+fingerprint)affected=members();
       else if(group.enabled!==+enabled)autoChanged=members();
-      db.query('UPDATE monitor_groups SET name=?,model=?,effort=?,probe=?,candy=?,enabled=? WHERE id=?').run(name,model,effort,+probe,+candy,+enabled,id);
+      db.query('UPDATE monitor_groups SET name=?,model=?,effort=?,probe=?,candy=?,fingerprint=?,enabled=? WHERE id=?').run(name,model,effort,+probe,+candy,+fingerprint,+enabled,id);
     }
   }else if(action==='delete'){
     affected=members();
@@ -59,13 +60,13 @@ export function changeGroup(db,command,settings,now) {
   for(const key of affected){
     const plan=accountPlan(db,key,settings);
     db.query('UPDATE rules SET rule_rev=rule_rev+1,next_quality=?,next_html=?,count401=0,revoked_epoch=NULL WHERE account_key=? AND selected=1')
-      .run(settings.enabled && plan.autoEnabled && (plan.probe||plan.candy)?now+plan.qualityMinutes*60000:null,plan.autoEnabled && plan.htmlAuto?now+plan.htmlMinutes*60000:null,key);
+      .run(settings.enabled && plan.autoEnabled && (plan.probe||plan.candy||plan.fingerprint)?now+plan.qualityMinutes*60000:null,plan.autoEnabled && plan.htmlAuto?now+plan.htmlMinutes*60000:null,key);
     db.query("UPDATE jobs SET state='cancelled',finished_at=?,lease_until=NULL WHERE account_key=? AND state IN ('queued','running')").run(now,key);
   }
   for(const key of autoChanged){
     const plan=accountPlan(db,key,settings);
     db.query('UPDATE rules SET next_quality=?,next_html=? WHERE account_key=? AND selected=1')
-      .run(settings.enabled && plan.autoEnabled && (plan.probe||plan.candy)?now+plan.qualityMinutes*60000:null,plan.autoEnabled && plan.htmlAuto?now+plan.htmlMinutes*60000:null,key);
+      .run(settings.enabled && plan.autoEnabled && (plan.probe||plan.candy||plan.fingerprint)?now+plan.qualityMinutes*60000:null,plan.autoEnabled && plan.htmlAuto?now+plan.htmlMinutes*60000:null,key);
     if(!plan.autoEnabled){
       db.query("UPDATE jobs SET state='cancelled',finished_at=?,lease_until=NULL WHERE account_key=? AND source IN ('scheduled','event') AND state IN ('queued','running')").run(now,key);
       db.query('DELETE FROM resting_events WHERE account_key=?').run(key);

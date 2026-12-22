@@ -3,15 +3,17 @@ import { clearKind,hideBatch,listHistory,listPictures,prunePictures,storeAccount
 import { once,onceWithState } from '../runtime/queue.mjs';
 import { holdsFor,userAction } from '../runtime/actions.mjs';
 import { checkUpdate,openGitHubLink,repositoryLink } from '../host/releases.mjs';
-import { changeGroup,listGroups } from '../db/groups.mjs';
+import { changeGroup,listGroups,qualityAccountKeys } from '../db/groups.mjs';
 import {readProgress} from '../db/progress.mjs';
 import {maxAccountConcurrency} from '../host/magpie.mjs';
 import {inAccountHours} from '../domain/account-schedule.mjs';
 import {setCap} from '../db/stability.mjs';
+import {fingerprintCatalog,syncFingerprintCatalog,removeFingerprint,updateFingerprints} from '../domain/fingerprint.mjs';
 
 const routes = [
   ['run-progress','GET'],['gateway-load','GET'],
   ['groups','POST'],
+  ['fingerprint/models','GET'],['fingerprint/selection','PATCH'],['fingerprint/update','POST'],
   ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
   ['github/open','POST'],
   ['ticket-setup','GET'],['ticket-setup/enable','POST'],['ticket-setup/restore','POST'],
@@ -115,6 +117,9 @@ export function apiHandler(app,port,pageAccess) {
         return json(await pendingLoad);
       }
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
+      if(path==='/api/fingerprint/models')return json(params.has('sync')?await syncFingerprintCatalog(db):fingerprintCatalog(db));
+      if(path==='/api/fingerprint/selection')return json(removeFingerprint(db,body.id));
+      if(path==='/api/fingerprint/update')return json(await updateFingerprints(db,body.ids));
       if(path==='/api/github/open'){
         const url=repositoryLink(getSettings(db).repository,body.target??null);
         const time=now();
@@ -177,6 +182,8 @@ export function apiHandler(app,port,pageAccess) {
         const picture=db.query(`SELECT picture_id,captured_at,preview_html IS NOT NULL AS native,animation IS NOT NULL AS animated
           FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`);
         const accounts=[];
+        const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
+        let nextQualityAt=null;
         for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
@@ -192,16 +199,21 @@ export function apiHandler(app,port,pageAccess) {
           const raw=catalogByKey.get(key);
           const status=engine.statusByKey.get(key);
           const observation=account.observation_failures===null?null:{failures:account.observation_failures,next_at:account.observation_next};
+          const followUp=observation || account.import_pending || ['retry','degraded'].includes(account.phase);
+          const holds=holdsFor(db,key);
+          const blocker=account.blocker || (!followUp && holds.includes('limit')?'limit':null);
+          const due=scheduled.has(key) && !account.host_reserve && (!blocker || observation)?observation?.next_at??account.next_quality:null;
+          if(due!==null && (!settings.dynamicWindow || followUp) && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
           const routing=account.observed_on===0?latestEnable.get(key,account.intent_rev):null;
           const last=evidence.get(key),latestPicture=picture.get(key);
           accounts.push({accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
-            owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds:holdsFor(db,key),routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
+            hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
-            nextQualityAt:observation?.next_at??account.next_quality,qualityFailures:account.failures??0,qualityPhase:account.phase,
+            nextQualityAt:due,qualityFailures:account.failures??0,qualityPhase:account.phase,
             observation,usageCap:{percent:account.cap??100,source:account.cap_source??'default',reason:account.cap_reason},
-            qualityBlocker:account.blocker,qualityRunState:activeQuality.get(key)??null,
+            qualityBlocker:blocker,qualityRunState:activeQuality.get(key)??null,
             scheduleSuspended:!!account.schedule_suspended,outsideAccountHours:!hoursOpen && !account.schedule_override,
             importReadyAt:account.import_ready_at>observedAt?account.import_ready_at:null,
             importPending:!!account.import_pending,
@@ -213,15 +225,12 @@ export function apiHandler(app,port,pageAccess) {
             latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null,
             latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated});
         }
-        let nextQualityAt=null;
-        if(settings.dynamicWindow){
-          const observedAt=now();
-          for(const slot of engine.window.slots.values()){
+        if(settings.enabled && settings.dynamicWindow){
+          for(const [key,slot] of engine.window.slots){
+            if(!scheduled.has(key))continue;
             const due=Math.max(slot.readyUntil,slot.retryAt);
             if(due>observedAt && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
           }
-        }else{
-          nextQualityAt=db.query('SELECT MIN(next_quality) AS due FROM rules JOIN accounts USING(account_key) WHERE selected=1 AND present=1').get().due;
         }
         const lastScheduled=db.query("SELECT category,finished_at FROM history WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC LIMIT 1").get();
         return json({accounts,online,nextQualityAt,lastScheduled,windowStatus:{...roleCounts,targets:windowRoles.size,waiting:engine.window.waiters.size,trace:engine.window.traceStatus,port},settings,configRev:appState(db).config_rev,capabilities:{...app.host.capabilities,html:!!engine.render,accountConcurrencyMax:app.host.setAccountConcurrency?maxAccountConcurrency:null},

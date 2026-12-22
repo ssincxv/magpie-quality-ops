@@ -26,7 +26,7 @@ export class FakeHost {
   }
   async probeOnce(account) { this.calls.push([account.accountKey,'probe']); return this.probeReply; }
   async runPinned(account, settings, input, instructions) {
-    this.calls.push([account.accountKey,instructions.includes('HTML') ? 'html' : 'candy']);
+    this.calls.push([account.accountKey,instructions?.includes('HTML') ? 'html' : instructions?'candy':'fingerprint']);
     return this.textReply;
   }
 }

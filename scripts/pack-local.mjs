@@ -14,9 +14,11 @@ try{
   for(const file of ['README.md',...manifest.files.filter(name=>!name.startsWith('!'))]){
     cpSync(join(source,file),join(staging,file),{recursive:true});
   }
-  const dependency='node_modules/playwright-core';
-  cpSync(join(source,dependency),join(staging,dependency),{recursive:true,dereference:true});
-  manifest.bundledDependencies=['playwright-core'];
+  manifest.bundledDependencies=Object.keys(manifest.dependencies);
+  for(const name of manifest.bundledDependencies){
+    const dependency=join('node_modules',name);
+    cpSync(join(source,dependency),join(staging,dependency),{recursive:true,dereference:true});
+  }
   writeFileSync(join(staging,'package.json'),JSON.stringify(manifest,null,2));
   checkPackage(staging);
   const args=['pack','--offline','--ignore-scripts','--loglevel=error','--cache',join(staging,'.cache'),'--pack-destination',destination];

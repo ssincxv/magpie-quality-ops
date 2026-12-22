@@ -1,7 +1,8 @@
-const regions=new Intl.DisplayNames(['zh-CN'],{type:'region'});
+import {t, localized, onLanguageChange, locale} from './i18n.js';
+
 const englishRegions=new Intl.DisplayNames(['en'],{type:'region'});
-const collator=new Intl.Collator('zh-CN');
-const system={id:'',label:'跟随系统',search:'跟随系统 system'};
+
+const system=localized({id:'',label:'跟随系统',search:'跟随系统 system'});
 
 export function regionSettings(form,save){
   const input=form.querySelector('[data-region-zone]');
@@ -32,7 +33,7 @@ export function regionSettings(form,save){
     if(zone.id===selected)return;
     input.value=zone.label;input.readOnly=true;
     try {await save({timeZone:zone.id});}
-    catch {input.value=currentLabel();status.textContent='时区未保存，请重试。';}
+    catch {input.value=currentLabel();status.textContent=t("时区未保存，请重试。");}
     finally {input.readOnly=false;}
   }
 
@@ -48,7 +49,7 @@ export function regionSettings(form,save){
       option.onclick=()=>void choose(zone);
       return option;
     }));
-    status.textContent=visible.length?'':'没有匹配的时区。';
+    status.textContent=visible.length?'':t("没有匹配的时区。");
     list.hidden=!visible.length;
     input.setAttribute('aria-expanded',String(visible.length>0));
     highlight(-1);
@@ -60,22 +61,31 @@ export function regionSettings(form,save){
   }
 
   function load(){
+    const regions=new Intl.DisplayNames([locale()],{type:'region'});
+    const collator=new Intl.Collator(locale());
+    const requestedLocale=locale();
     pending??=fetch(new URL('./zone.tab',import.meta.url)).then(response=>{
       if(!response.ok)throw Error('region_list_unavailable');
       return response.text();
     }).then(text=>{
+      if(requestedLocale!==locale())return;
       const entries=text.split(/\r?\n/).filter(line=>/^[A-Z]{2}\t/.test(line)).flatMap(line=>{
         const [code,,id]=line.split('\t');
         try {new Intl.DateTimeFormat('en',{timeZone:id});} catch {return [];}
         const country=regions.of(code),english=englishRegions.of(code),label=`${country} (${code}) · ${id}`;
         return [{id,label,code:code.toLowerCase(),search:`${code} ${country} ${english} ${id} ${id.replaceAll('_',' ')}`.toLowerCase()}];
       }).sort((left,right)=>collator.compare(left.label,right.label));
-      zones=[system,{id:'UTC',label:'协调世界时 (UTC)',search:'utc 协调世界时'},...entries];
+      zones=[system,{id:'UTC',label:t("协调世界时 (UTC)"),search:t("utc 协调世界时")},...entries];
       input.disabled=false;
       if(!expanded)input.value=currentLabel();
-    }).catch(()=>{status.textContent='无法加载时区列表，请重新打开设置页。';pending=null;});
+    }).catch(()=>{status.textContent=t("无法加载时区列表，请重新打开设置页。");pending=null;});
   }
 
+  onLanguageChange(()=>{
+    const loaded=!!pending;
+    pending=null;zones=[system];close();
+    if(loaded)load();
+  });
   input.onfocus=open;
   input.onclick=open;
   input.onblur=()=>{if(expanded)close();};

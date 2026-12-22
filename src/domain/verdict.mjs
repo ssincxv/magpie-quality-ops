@@ -6,7 +6,7 @@ export function admitsProbe(adapter) {
 
 export function decideRound(before, items, outcomes, {direct = true} = {}) {
   if (!items.length || items.length !== outcomes.length || new Set(items).size !== items.length
-    || !items.every(item => ['probe','candy'].includes(item))) throw Error('invalid_round');
+    || !items.every(item => ['probe','candy','fingerprint'].includes(item))) throw Error('invalid_round');
   const evidence = items.map((item, index) => ({item, outcome:outcomes[index]}));
   const has = value => outcomes.includes(value);
   const failed = direct && has('fail');

@@ -240,6 +240,31 @@ test('手动禁用不会因额度恢复就开启，但有效满血复测会开�
   } finally {db.close();}
 });
 
+test('重新同步账号时保留手动禁用状态',async()=>{
+  const {db,host,engine,clock,drain}=await fixture();
+  try{
+    userAction(db,'A',false,getAccount(db,'A').intent_rev,'relogin-off',clock.now());await drain();
+    host.rows[0].observedOn=true;
+    await engine.reload();
+    expect(getAccount(db,'A')).toMatchObject({observed_on:0,manual:'manual_off'});
+  }finally{await engine.stop();db.close();}
+});
+
+test('手动启用后检测降智会保持质量隔离和关闭调度',async()=>{
+  const {db,host,engine,clock,drain}=await fixture();
+  try{
+    userAction(db,'A',false,getAccount(db,'A').intent_rev,'quality-off',clock.now());await drain();
+    userAction(db,'A',true,getAccount(db,'A').intent_rev,'quality-on',clock.now());await drain();
+    host.textReply={outcome:'completed',text:'18'};
+    engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:'quality-fail'});await drain();
+    expect(getAccount(db,'A')).toMatchObject({observed_on:0,quality:'degraded'});
+    expect(db.query("SELECT 1 FROM holds WHERE account_key='A' AND reason='quality'").get()).toBeTruthy();
+    host.rows[0].observedOn=true;
+    await engine.reload();
+    expect(getAccount(db,'A').observed_on).toBe(0);
+  }finally{await engine.stop();db.close();}
+});
+
 test('五分钟计划等待选择账号，到期探针未知禁用，下个周期通过后恢复',async()=>{
   const {db,engine,clock,host,drain}=await fixture();
   try {

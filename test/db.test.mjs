@@ -28,6 +28,26 @@ test('事务失败时回滚，外键启用，已有数据库可重新打开', ()
   openStore(file).close();
 });
 
+test('v10 升级保留旧分组和请求记录，指纹默认关闭并限制三次请求',()=>{
+  const db=openStore(':memory:');
+  try{
+    db.exec(readFileSync(new URL('../src/db/002.sql',import.meta.url),'utf8'));
+    db.exec(`ALTER TABLE monitor_groups DROP COLUMN fingerprint;
+      INSERT INTO monitor_groups(id,name,probe,candy) VALUES('test','Plus',0,1);
+      INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('A','lab','codex','a','oauth','A');
+      INSERT INTO jobs(job_id,account_key,dedupe_key,source,mode,state,config_rev,intent_rev,history_epoch,image_epoch,options_json,due_at)
+        VALUES('job','A','old','manual','quality','done',1,1,1,1,'{}',1);
+      INSERT INTO attempts VALUES('job','probe',1,'pass',2);
+      PRAGMA user_version=10;`);
+    migrate(db,':memory:');
+    expect(db.query('SELECT probe,candy,fingerprint FROM monitor_groups').get()).toEqual({probe:0,candy:1,fingerprint:0});
+    expect(db.query('SELECT item,result,wire_request_count FROM attempts').get()).toEqual({item:'probe',result:'pass',wire_request_count:2});
+    expect(()=>db.exec("INSERT INTO attempts VALUES('job','fingerprint',2,'pass',4)")).toThrow();
+    db.exec("INSERT INTO attempts VALUES('job','fingerprint',2,'pass',3)");
+    expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+  }finally{db.close();}
+});
+
 test('未知版本和未知旧库拒绝修改', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'quality-ops-old-')), 'test.sqlite');
   const original = new Database(file, {create:true});
@@ -73,7 +93,7 @@ test('迁移取不到写锁时保留旧结构和可读快照',()=>{
     finally {snapshot.close();}
     writer.exec('ROLLBACK');
     migrate(legacy,file);
-    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(10);
+    expect(legacy.query('PRAGMA user_version').get().user_version).toBe(11);
   } finally {writer.close();legacy.close();}
 });
 
@@ -143,7 +163,7 @@ test('v9 账号升级或再次迁移均保留调度与导入时间，不补做�
       insert.run(key,key,key,observed_on,import_ready_at,schedule_suspended,schedule_override);
       expected.push({account_key:key,observed_on,import_ready_at,schedule_suspended,schedule_override,import_pending:0});
     }
-    for(const version of [9,10]){
+    for(const version of [9,11]){
       expect(db.query('PRAGMA user_version').get().user_version).toBe(version);
       migrate(db,':memory:');
       expect(db.query('SELECT account_key,observed_on,import_ready_at,schedule_suspended,schedule_override,import_pending FROM accounts ORDER BY account_key').all()).toEqual(expected);

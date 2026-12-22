@@ -1,3 +1,4 @@
+import {t, onLanguageChange, bindLabels, setLanguage} from './i18n.js';
 import { api } from './api.js';
 import { create } from './appearance.js';
 import { invoke, notify, names, setDisplayTimeZone } from './view.js';
@@ -7,6 +8,7 @@ import { accountPanel } from './accounts.js';
 import { historyPanel } from './history.js';
 import {runProgress} from './run-progress.js';
 
+onLanguageChange(bindLabels(document));
 const view={data:null,page:'accounts',detail:null};
 const root=document.querySelector('#quality-ops-plugin');
 const progress=runProgress(root.querySelector('[data-run-progress]'));
@@ -34,7 +36,7 @@ const connect=async()=>{
   if(pairSubmit.disabled) return;
   const value=pairInput.value.trim();
   if(!value){
-    pairError.textContent='请粘贴网关密钥。';
+    pairError.textContent=t("请粘贴网关密钥。");
     pairInput.focus();return;
   }
   pairError.textContent='';pairSubmit.disabled=pairInput.disabled=true;
@@ -50,14 +52,18 @@ const connect=async()=>{
 pairSubmit.onclick=connect;
 pairInput.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();void connect();}};
 
-let serial=0, lastAccountState='',displayTimeZone;
+let serial=0, applied=0, lastAccountState='',displayTimeZone;
 async function refresh() {
   const sequence=++serial;
-  const data=await api.get('overview');if(sequence!==serial)return;
+  const data=await api.get('overview');
+  if(sequence<=applied)return;
+  applied=sequence;
+  const languageChanged=setLanguage(data.settings.language);
+  if(languageChanged)try{localStorage.setItem('quality-ops-language',data.settings.language)}catch{}
   const zoneChanged=data.settings.timeZone!==displayTimeZone;
   if(zoneChanged){displayTimeZone=data.settings.timeZone;setDisplayTimeZone(displayTimeZone);}
   view.data=data;settings.render();
-  root.querySelector('[data-host-status]').textContent=data.online?'':'网关未连接';
+  root.querySelector('[data-host-status]').textContent=data.online?'':t("网关未连接");
   const stableRows=data.accounts.map(({concurrency,...account})=>({
     ...account,limit:concurrency?.limit,override:concurrency?.override
   }));
@@ -66,7 +72,7 @@ async function refresh() {
   else if(view.page==='accounts' && !view.detail)accounts.updateCountdowns();
   if(view.page==='history') await history.render();
   if(view.page==='accounts' && view.detail) await detail.render();
-  if(zoneChanged)await gallery.refresh();
+  if(zoneChanged || languageChanged)await gallery.refresh();
 }
 async function waitFor(path,pending,success) {
   for(let count=0;count<240;count++) {
@@ -75,7 +81,7 @@ async function waitFor(path,pending,success) {
     if(!pending.includes(status)){if(!success.includes(status)) throw Error(names[item.reasonCode] ?? item.reasonCode ?? status);return item;}
     await new Promise(resolve=>setTimeout(resolve,500));
   }
-  throw Error('任务仍在后台处理，可在历史记录中查看结果。');
+  throw Error(t("任务仍在后台处理，可在历史记录中查看结果。"));
 }
 async function run(source,mode,accountKey,accountKeys,onProgress) {
   if(source!=='manual')await progress.poll().catch(()=>{});
@@ -102,11 +108,11 @@ async function remove(kind,ids,accountKey,message) {
     payload={kind,uploadId,partCount,accountKey};
   }
   const batch=await api.write('deletions','POST',payload);
-  const shelf=root.querySelector('[data-undo-shelf]'),bar=create('div','qo-undo-bar'),text=create('span','',message),undo=create('button','qo-text-button','撤回');
+  const shelf=root.querySelector('[data-undo-shelf]'),bar=create('div','qo-undo-bar'),text=create('span','',message),undo=create('button','qo-text-button',t("撤回"));
   text.setAttribute('role','status');bar.append(text,undo);shelf.hidden=false;shelf.append(bar);
   const timer=setTimeout(()=>dismiss(batch.batchId),Math.max(0,batch.expiresAt-batch.serverNow));notices.set(batch.batchId,{bar,timer,kind});
   undo.onclick=invoke(async()=>{dismiss(batch.batchId);const result=await api.write(`deletions/${batch.batchId}/undo`,'POST',{});
-    await refresh();await gallery.refresh();if(result.retentionExcluded)notify('该图片已达到保留上限。');});
+    await refresh();await gallery.refresh();if(result.retentionExcluded)notify(t("该图片已达到保留上限。"));});
   await refresh();
 }
 
@@ -154,7 +160,7 @@ for(const button of root.querySelectorAll('[data-page]')) button.onclick=invoke(
 const dialog=root.querySelector('[data-confirm]');let cleanup;
 const cleanupText={cache:['清理插件缓存？','释放页面临时数据和预览缓存。'],image:['清理 HTML 截图？','删除全部账号已保存的 HTML 截图，保留测试记录。'],history:['清理测试记录？','删除所有账号的测试记录，保留 HTML 截图。']};
 for(const button of root.querySelectorAll('[data-clean]'))button.onclick=()=>{
-  cleanup=button.dataset.clean;const [title,message]=cleanupText[cleanup];
+  cleanup=button.dataset.clean;const [title,message]=cleanupText[cleanup].map(value=>t(value));
   dialog.querySelector('h2').textContent=title;dialog.querySelector('p').textContent=message;dialog.showModal();
 };
 dialog.querySelector('[value=cancel]').onclick=()=>dialog.close();
@@ -165,9 +171,10 @@ dialog.querySelector('[value=confirm]').onclick=invoke(async()=>{
     for(const [id,entry] of notices)if(entry.kind===kind)dismiss(id);
   }
   if(kind==='cache' || kind==='image'){gallery.clearCache();lastAccountState='';}
-  await refresh();await gallery.refresh();notify('清理完成。');
+  await refresh();await gallery.refresh();notify(t("清理完成。"));
 });
 window.addEventListener('keydown',()=>root.setAttribute('data-keyboard',''));window.addEventListener('pointerdown',()=>root.removeAttribute('data-keyboard'));
+try{setLanguage(localStorage.getItem('quality-ops-language'))}catch{}
 void invoke(connectSaved)();
 setInterval(()=>{if(api.connected && !document.hidden)void refresh().catch(error=>notify(error.message));},5000);
 setInterval(pollGateway,1000);

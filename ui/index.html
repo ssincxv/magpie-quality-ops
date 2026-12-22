@@ -200,7 +200,21 @@
           <legend>检测项目</legend>
           <label class="qo-option cursor-interaction"><input type="checkbox" name="probe" checked><b>Codex 门票探针</b></label>
           <label class="qo-option cursor-interaction"><input type="checkbox" name="candy" checked><b>糖果测试</b></label>
+          <label class="qo-option cursor-interaction"><input type="checkbox" name="fingerprint"><b>指纹检测</b></label>
         </fieldset></div></template>
+        <h3>模型指纹检测 · Dubias</h3>
+        <div class="qo-setting-line qo-number-row">
+          <label for="qo-fingerprint-confidence"><b>最低匹配置信度（%）</b></label>
+          <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-fingerprint-confidence" name="fingerprintConfidence" class="qo-round-input" min="50" max="100" value="95" required></div>
+        </div>
+        <div class="qo-bank" data-bank>
+          <div class="qo-bank-heading"><b data-bank-title>模型指纹库</b><button type="button" class="qo-button" data-bank-update disabled>更新指纹</button></div>
+          <div class="qo-muted" data-bank-status role="status"></div>
+          <div class="qo-bank-tools">
+            <input class="qo-input" type="search" data-bank-search aria-label="搜索指纹模型" placeholder="搜索模型或系列">
+          </div>
+          <ul data-bank-list aria-label="模型指纹列表"></ul>
+        </div>
         <h3>满血监测与冷却规则</h3>
         <div class="qo-fields">
           <label class="qo-field"><span>满血自动检测频率</span><select name="qualityPeriod" class="qo-input qo-picker cursor-interaction" data-period="quality"></select></label>
@@ -251,7 +265,7 @@
         <div class="qo-setting-line qo-number-row"><label for="qo-cap-increase"><b>自动升额所需 5 小时窗口数</b></label>
           <div class="qo-round-wheel" data-round-wheel><input type="number" id="qo-cap-increase" name="usageCapIncreaseWindows" class="qo-round-input" min="1" max="60" value="5" required></div>
         </div>
-        <p class="qo-field-hint">同一个额度窗口只算一次。降额看相近用量下异常后快速恢复的窗口；升额看已结束且实际承载业务的稳定窗口。</p>
+        <p class="qo-field-hint">同一个额度窗口只算一次。降额看相近用量下异常后快速恢复的窗口；升额看已结束且实际承载业务的稳定窗口。稳定触顶后每次最多试升 1 个百分点。</p>
         <p class="qo-field-hint" id="qo-auto-cap-help">关闭后不再自动升降上限，现有上限继续生效，仍可手动修改。账号检测不受影响。</p>
         <p class="qo-field-hint">上限按账号单独设置。在「账号监测」中点击斜杠右侧的百分比，输入 1 到 100，按 Enter 保存或按 Esc 取消。左侧用量未知时也能编辑。</p>
         <p class="qo-field-hint">开启自动调整时，插件根据实际负载谨慎调整上限。达到上限只限制插件代理的新请求，不改变账号路由顺序。</p>
@@ -315,19 +329,28 @@
         <div class="qo-setting-line"><span><b>插件缓存</b></span><button type="button" class="qo-button cursor-interaction" data-clean="cache">清理缓存</button></div>
         <div class="qo-setting-line"><span><b>HTML 截图</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="image">清理截图</button></div>
         <div class="qo-setting-line"><span><b>测试历史</b></span><button type="button" class="qo-button qo-danger cursor-interaction" data-clean="history">清理记录</button></div>
-        <div class="qo-field qo-region-control">
-          <label for="qo-region-zone">显示时区</label>
-          <input class="qo-input" id="qo-region-zone" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qo-region-options" data-region-zone value="跟随系统" placeholder="搜索时区，例如 SG、CN、US" autocomplete="off" spellcheck="false" disabled>
-          <div id="qo-region-options" role="listbox" aria-label="可选时区" hidden></div>
+        <div class="qo-setting-line qo-region-control">
+          <label for="qo-region-zone"><b>显示时区</b></label>
+          <div class="qo-zone-picker">
+            <input class="qo-input" id="qo-region-zone" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qo-region-options" data-region-zone value="跟随系统" placeholder="搜索时区，例如 SG、CN、US" autocomplete="off" spellcheck="false" disabled>
+            <div id="qo-region-options" role="listbox" aria-label="可选时区" hidden></div>
+          </div>
           <p class="qo-field-hint" data-region-status role="status"></p>
         </div>
+        <label class="qo-setting-line" for="qo-language"><b lang="en">Language</b>
+          <select id="qo-language" name="language" class="qo-input qo-picker cursor-interaction" lang="en">
+            <option value="zh">Chinese</option>
+            <option value="en">English</option>
+            <option value="ja">Japanese</option>
+          </select>
+        </label>
       </section>
 
       <section class="qo-settings-panel qo-about" aria-labelledby="qo-about-title">
         <div class="qo-about-row">
           <div class="qo-about-heading">
             <h3 id="qo-about-title">关于质量运维</h3>
-            <span class="qo-muted qo-version">v0.1.8</span>
+            <span class="qo-muted qo-version">v0.1.20</span>
           </div>
           <div class="qo-actions qo-about-actions">
             <a class="qo-button cursor-interaction" aria-disabled="true" aria-label="检查更新" title="本地开发包暂无发布源" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span><span class="qo-update-label">检查更新</span></a>

@@ -18,6 +18,12 @@ export function openStore(path) {
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     migrate(db,path);
+    db.exec('CREATE TABLE IF NOT EXISTS detection_sessions(session TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT');
+    withWrite(db,()=>{
+      if(!db.query('PRAGMA table_info(accounts)').all().some(column=>column.name==='host_reserve')){
+        db.exec('ALTER TABLE accounts ADD COLUMN host_reserve INTEGER NOT NULL DEFAULT 0 CHECK(host_reserve IN (0,1))');
+      }
+    });
     db.exec(`CREATE TABLE IF NOT EXISTS recovery_checks(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       failed_at INTEGER NOT NULL, checked_at INTEGER) STRICT;
       INSERT INTO recovery_checks(account_key,failed_at)
@@ -45,13 +51,26 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS stability_samples(
       account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
       observed_at INTEGER NOT NULL, window_end INTEGER, used REAL, outcome TEXT NOT NULL,
-      context_json TEXT NOT NULL CHECK(json_valid(context_json)), PRIMARY KEY(account_key,observed_at)
+      context_json TEXT NOT NULL CHECK(json_valid(context_json))
     ) STRICT;
     CREATE TABLE IF NOT EXISTS stability_exposure(
       account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
       window_end INTEGER NOT NULL, last_at INTEGER NOT NULL, requests INTEGER NOT NULL,
       PRIMARY KEY(account_key,window_end)
     ) STRICT`);
+    withWrite(db,()=>{
+      if(db.query('PRAGMA table_info(stability_samples)').all().some(column=>column.pk)){
+        db.exec(`ALTER TABLE stability_samples RENAME TO stability_samples_old;
+          CREATE TABLE stability_samples(
+            account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
+            observed_at INTEGER NOT NULL, window_end INTEGER, used REAL, outcome TEXT NOT NULL,
+            context_json TEXT NOT NULL CHECK(json_valid(context_json))
+          ) STRICT;
+          INSERT INTO stability_samples SELECT * FROM stability_samples_old ORDER BY rowid;
+          DROP TABLE stability_samples_old;`);
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS stability_by_time ON stability_samples(account_key,observed_at)');
+    });
     db.exec(`CREATE TABLE IF NOT EXISTS quality_cycles(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       failures INTEGER NOT NULL CHECK(failures>=0), phase TEXT NOT NULL CHECK(phase IN ('healthy','degraded','retry','pending')),
@@ -67,6 +86,11 @@ export function openStore(path) {
     db.exec(`CREATE INDEX IF NOT EXISTS action_latest_enable ON route_actions(account_key,intent_rev,created_at) WHERE desired_on=1;
       CREATE INDEX IF NOT EXISTS history_latest_scheduled ON history(finished_at DESC) WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL;`);
     db.exec('CREATE TABLE IF NOT EXISTS retired_provider_rules(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key)) STRICT');
+    db.exec('CREATE TABLE IF NOT EXISTS fingerprint_exclusions(model TEXT PRIMARY KEY) STRICT');
+    db.exec('CREATE TABLE IF NOT EXISTS fingerprint_bank(id INTEGER PRIMARY KEY CHECK(id=1),metadata TEXT NOT NULL,compressed BLOB NOT NULL) STRICT');
+    db.exec(`CREATE TABLE IF NOT EXISTS fingerprint_versions(hash TEXT PRIMARY KEY,metadata TEXT NOT NULL,compressed BLOB NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS fingerprint_bindings(model TEXT PRIMARY KEY,hash TEXT NOT NULL REFERENCES fingerprint_versions(hash)) STRICT;
+      CREATE TABLE IF NOT EXISTS fingerprint_catalog(id INTEGER PRIMARY KEY CHECK(id=1),metadata TEXT NOT NULL) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS account_speeds(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       model TEXT NOT NULL,measured_at INTEGER NOT NULL,tps REAL NOT NULL CHECK(tps>0)) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS resting_events(account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,

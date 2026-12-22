@@ -1,3 +1,4 @@
+import {t, localized} from './i18n.js';
 let stampFormatter;
 
 export function setDisplayTimeZone(zone=''){
@@ -26,7 +27,7 @@ export function localDayBounds(date){
   const tomorrow=utc+day;
   return [startOf(date,utc),startOf(new Date(tomorrow).toISOString().slice(0,10),tomorrow)];
 }
-export const names={probe:'探针',candy:'糖果',html:'HTML',pass:'满血',fail:'降智',unknown:'无法判断',skip:'跳过',limit:'限流',
+export const names=localized({fingerprint:'指纹',probe:'探针',candy:'糖果',html:'HTML',pass:'满血',fail:'降智',unknown:'无法判断',skip:'跳过',limit:'限流',
   quota_month_full:'30 天额度用尽',
   correct:'通过',incorrect:'答错',known_baseline_missing:'缺少门票基线',probe_unavailable:'无法判定',
   ticket_header_not_exposed:'Magpie 未透传门票响应头',baseline_missing:'缺少门票基线',new_ticket:'上游返回新门票',same_ticket:'门票未变化',
@@ -41,43 +42,54 @@ export const names={probe:'探针',candy:'糖果',html:'HTML',pass:'满血',fail
   html_failed:'渲染失败',html_stream_failed:'模型生成失败',html_output_too_large:'HTML 输出超过大小限制',request_timeout:'模型请求超时',image_saved:'已保存截图',transport_error:'请求未完成',incomplete_response:'响应不完整',no_final:'缺少最终答案',
   budget_violation:'请求次数超出上限',host_unreachable:'宿主不可达',readback_mismatch:'宿主状态与预期不符',
   queued:'等待写回调度',prepared:'准备写回调度',sent:'等待宿主确认',uncertain:'调度待核对',conflict:'调度未改动',refused:'调度写回失败',cancelled:'操作已取消',interrupted:'操作已中断',
-  restore_blocked:'满血 · 恢复前的可用性检查未通过'};
+  restore_blocked:'满血 · 恢复前的可用性检查未通过'});
 export function evidenceText(samples) {
   return (samples ?? []).map(sample=>{
-    if(sample.partial && sample.outcome==='pass')return `${names[sample.item]??sample.item} 单项通过 · 未完成整组检测`;
+    if(sample.item==='fingerprint' && sample.code?.startsWith('fingerprint_')){
+      const reason={fingerprint_match:t("匹配"),fingerprint_mismatch:t("不匹配"),fingerprint_pattern:t("数字序列异常"),
+        fingerprint_samples:t("有效样本不足"),fingerprint_uncertain:t("置信度不足"),fingerprint_unsupported:t("目标模型未收录"),
+        fingerprint_removed:t("模型指纹已移除"),fingerprint_unavailable:t("参考库加载失败")}[sample.code];
+      const label=sample.outcome==='unknown'?t("无法判断 · "):'';
+      const score=Number.isFinite(sample.probability)?(100*sample.probability).toFixed(1)+'%':'';
+      return [t("指纹 ")+label+reason,sample.expected && t("目标 ")+sample.expected,sample.prediction && t("最接近 ")+sample.prediction,
+        score,sample.valid!=null && sample.valid+'/3',sample.partial && t("未完成整组检测")].filter(Boolean).join(' · ');
+    }
+    if(sample.partial && sample.outcome==='pass')return t("{0} 单项通过 · 未完成整组检测", names[sample.item]??sample.item);
     if(sample.code==='quota_unknown' && sample.unavailableWindows?.length){
-      const windows={five:'5 小时',week:'周',month:'30 天'};
-      return `${names[sample.item]} 跳过 · ${sample.unavailableWindows.map(key=>windows[key]).join('、')}额度无有效读数`;
+      const windows={five:t("5 小时"),week:t("周"),month:t("30 天")};
+      return t("{0} 跳过 · {1}额度无有效读数", names[sample.item], sample.unavailableWindows.map(key=>windows[key]).join('、'));
     }
     if(sample.item==='probe' && !['gate_closed','not_sent'].includes(sample.outcome)){
-      if(sample.outcome==='pass')return '探针 满血';
-      if(sample.outcome==='limit')return `探针 限流 · ${names[sample.code]??sample.code}`;
-      if(sample.outcome==='fail')return '探针 降智';
+      if(sample.outcome==='pass')return t("探针 满血");
+      if(sample.outcome==='limit')return t("探针 限流 · {0}", names[sample.code]??sample.code);
+      if(sample.outcome==='fail')return t("探针 降智");
       const reason=names[sample.code];
-      return reason?`探针 无法判定 · ${reason}`:'探针 无法判定';
+      return reason?t("探针 无法判定 · {0}", reason):t("探针 无法判定");
     }
-    return `${names[sample.item] ?? sample.item} ${sample.answer ? `${sample.answer}${sample.outcome==='fail' ? ' ≠ 21':''}` : names[sample.code] ?? names[sample.outcome] ?? sample.code ?? sample.outcome}`;
-  }).map((text,index)=>samples[index].reviewRequired?`${text} · 在途业务待复核`:text).join(' · ');
+    const item=names[sample.item] ?? (sample.item==='检测'?t('检测'):sample.item);
+    const result=sample.answer ? `${sample.answer}${sample.outcome==='fail' ? ' ≠ 21':''}` : names[sample.code] ?? names[sample.outcome] ?? sample.code ?? sample.outcome;
+    return `${item} ${result}`;
+  }).map((text,index)=>samples[index].reviewRequired?t("{0} · 在途业务待复核", text):text).join(' · ');
 }
 export function notify(message) {
   const node=document.querySelector('[data-feedback]'); node.textContent=message;node.hidden=!message;
 }
 export function qualitySchedule(data) {
-  if(!data.settings.enabled)return '自动质量检测已暂停，仍可手动检测';
+  if(!data.settings.enabled)return t("自动质量检测已暂停，仍可手动检测");
   const groups=new Map((data.groups??[]).map(group=>[group.id,group]));
   const enabled=data.accounts.some(account=>{
     const plan=groups.get(account.groupId)??data.settings;
-    return (plan===data.settings ? plan.ungroupedEnabled : plan.enabled) && (plan.probe || plan.candy);
+    return (plan===data.settings ? plan.ungroupedEnabled : plan.enabled) && (plan.probe || plan.candy || plan.fingerprint);
   });
-  if(data.accounts.length && !enabled)return '自动质量检测已关闭';
-  if (!data.online) return '等候网关连接';
-  if (!data.accounts.length) return '等候供应商 ChatGPT 账号';
-  const next=data.nextQualityAt?localStamp(data.nextQualityAt).time:'待排期';
+  if(data.accounts.length && !enabled)return t("自动质量检测已关闭");
+  if (!data.online) return t("等候网关连接");
+  if (!data.accounts.length) return t("等候供应商 ChatGPT 账号");
+  const next=data.nextQualityAt?localStamp(data.nextQualityAt).time:t("待排期");
   if(data.settings.dynamicWindow){
     const {targets,active,retained,reserve,waiting}=data.windowStatus;
-    return `下次质量检测 ${next} · 动态检测 ${targets} 个 · 当前运行 ${active} · 闲置保留 ${retained} · 预备 ${reserve} · 等待 ${waiting}`;
+    return t("下次质量检测 {0} · 动态检测 {1} 个 · 当前运行 {2} · 闲置保留 {3} · 预备 {4} · 等待 {5}", next, targets, active, retained, reserve, waiting);
   }
-  if (!data.nextQualityAt) return '当前没有可定时检测的账号';
-  return `下次质量检测 ${next}`;
+  if (!data.nextQualityAt) return t("当前没有可定时检测的账号");
+  return t("下次质量检测 {0}", next);
 }
 export function invoke(fn) { return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(error=>notify(error.message)); }

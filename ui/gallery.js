@@ -1,3 +1,4 @@
+import {t} from './i18n.js';
 import { api } from './api.js';
 import { create,galleryComponent } from './appearance.js';
 import { invoke,localStamp } from './view.js';
@@ -15,8 +16,8 @@ export function installGallery(view,remove) {
     return urls.get(id);
   };
   function imageFor(picture) {
-    const image=create('img');image.alt=`${picture.date} ${picture.time} HTML 截图`;image.draggable=false;
-    preload(picture.id).then(src=>{image.src=src;}).catch(()=>{image.alt='截图暂时不可用';});return image;
+    const image=create('img');image.alt=t("{0} {1} HTML 截图", picture.date, picture.time);image.draggable=false;
+    preload(picture.id).then(src=>{image.src=src;}).catch(()=>{image.alt=t("截图暂时不可用");});return image;
   }
   function releaseMotion(node) {
     if(node?.tagName==='IMG')URL.revokeObjectURL(node.src);
@@ -43,7 +44,7 @@ export function installGallery(view,remove) {
     if(!content || !current())return null;
     if(typeof content==='string'){
       const frame=create('iframe',thumbnail?'qo-thumb-native':'qo-gallery-native');
-      frame.title='HTML 原生预览';frame.tabIndex=-1;
+      frame.title=t("HTML 原生预览");frame.tabIndex=-1;
       frame.setAttribute('sandbox','');frame.referrerPolicy='no-referrer';
       frame.srcdoc=content;return frame;
     }
@@ -94,7 +95,7 @@ export function installGallery(view,remove) {
     active=slide;syncThumbs();
     if(!slide || !slide.picture.native && !slide.picture.animated)return;
     const {picture,media}=slide;
-    toggle.hidden=false;toggle.textContent=paused?'播放动画':'暂停动画';
+    toggle.hidden=false;toggle.textContent=paused?t("播放动画"):t("暂停动画");
     media.append(toggle);
     if(paused)return;
     const current=()=>generation===sequence && dialog.open;
@@ -107,12 +108,12 @@ export function installGallery(view,remove) {
   reducedMotion.addEventListener('change',()=>{paused=reducedMotion.matches;activatePicture(active);});
   function removePictureButton(account,picture) {
     const button=create('button','qo-image-remove cursor-interaction');button.type='button';button.dataset.removePicture=picture.id;
-    button.setAttribute('aria-label',`删除 ${account.name} ${picture.time} 的 HTML 截图`);
+    button.setAttribute('aria-label',t("删除 {0} {1} 的 HTML 截图", account.name, picture.time));
     button.append(create('span','qo-delete-glyph'));
     button.onclick=invoke(async()=>{
       const inGallery=!!button.closest('[data-gallery]');
       if(inGallery && !await deck.animateRemoval(button)) return;
-      try {await remove('image',[picture.id],account.id,`已删除 ${account.name} ${picture.time} 的 HTML 截图。`);}
+      try {await remove('image',[picture.id],account.id,t("已删除 {0} {1} 的 HTML 截图。", account.name, picture.time));}
       finally {await load(account);if(inGallery) deck.refresh({removedId:picture.id});}
     });return button;
   }
@@ -125,7 +126,7 @@ export function installGallery(view,remove) {
   function thumb(raw,id,capturedAt,motion={}) {
     const account={name:raw.label,id:raw.accountKey}, picture={id,...motion,...localStamp(capturedAt ?? Date.now())};
     const frame=create('div','qo-image-frame'),button=create('button','qo-thumb cursor-interaction');button.type='button';button.dataset.openGallery=id;
-    button.setAttribute('aria-label',`查看 ${raw.label} 的 HTML 截图`);button.append(imageFor(picture));
+    button.setAttribute('aria-label',t("查看 {0} 的 HTML 截图", raw.label));button.append(imageFor(picture));
     if(picture.native || picture.animated)watchThumb(button,picture);
     button.onclick=invoke(()=>open(account,id,button));frame.append(button,removePictureButton(account,picture));return frame;
   }
