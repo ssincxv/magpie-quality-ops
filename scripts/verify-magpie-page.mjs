@@ -192,34 +192,24 @@ try {
   await groupDialog.getByText('该组名已存在。').waitFor();
   await groupDialog.getByRole('button',{name:'取消'}).click();
   await frame.locator('[data-page=settings]').click();
-  await frame.getByRole('group',{name:groupName,exact:true}).getByLabel('测试模型',{exact:true}).waitFor();
-  phase='验证动态窗口设置与探针提示';
+  await frame.getByRole('group',{name:groupName,exact:true}).getByLabel('检测模型',{exact:true}).waitFor();
+  phase='验证单账号模式设置与探针提示';
   const windowCard=frame.getByRole('region',{name:'质量检测',exact:true});
-  const toggle=windowCard.getByRole('switch',{name:'动态检测'});
-  const idle=windowCard.getByRole('spinbutton',{name:'闲置冷却时间（分钟）'});
+  const toggle=windowCard.getByRole('switch',{name:'单账号模式'});
   assert.equal(await toggle.isChecked(),false);
   await toggle.check();
-  await idle.waitFor();
-  assert.equal(await idle.inputValue(),'15');
-  const coldStart=windowCard.getByRole('spinbutton',{name:'冷启动预检账号数'});
-  const frequency=windowCard.getByRole('spinbutton',{name:'低频检测频率（分钟）',exact:true});
-  const minimum=windowCard.getByRole('spinbutton',{name:'最低静置时长（分钟）',exact:true});
-  assert.equal(await frequency.inputValue(),'60');assert.equal(await minimum.inputValue(),'10');
-  assert.equal(await coldStart.inputValue(),'2');
-  for(const input of [coldStart,idle,frequency,minimum])assert.ok(await input.evaluate(node=>!!node.closest('[data-round-wheel]')?.querySelector('.qo-round-track')));
-  await coldStart.press('ArrowUp');
+  const minimum=windowCard.getByRole('spinbutton',{name:'最低静置时间（分钟）',exact:true});
+  await minimum.waitFor();
+  assert.equal(await minimum.inputValue(),'15');
+  await windowCard.locator('[name=singleOrder]').selectOption('week');
   await Bun.sleep(900);
-  await idle.press('ArrowDown');
-  await Bun.sleep(900);
-  await frequency.press('ArrowDown');await Bun.sleep(900);
   await minimum.press('ArrowUp');await Bun.sleep(900);
   assert.equal(await frame.getByLabel('Codex 门票探针').isChecked(),true);
-  assert.equal(await frame.getByLabel('糖果测试',{exact:true}).isChecked(),true);
+  assert.equal(await frame.getByLabel('糖果题检测',{exact:true}).isChecked(),true);
   const verify=openStore(databasePath);
   try{
     const saved=JSON.parse(verify.query('SELECT settings_json FROM app_state WHERE singleton=1').get().settings_json);
-    assert.deepEqual([saved.dynamicWindow,saved.idleMinutes,saved.coldStartCount,saved.probe,saved.candy],[true,14,3,true,true]);
-    assert.deepEqual([saved.recoveryMinutes,saved.minimumRestMinutes],[59,11]);
+    assert.deepEqual([saved.singleAccount,saved.singleOrder,saved.minimumRestMinutes,saved.probe,saved.candy],[true,'week',16,true,true]);
   }finally{verify.close();}
   phase='在嵌入页保存网关密钥';
   const keyInput=frame.getByLabel('Magpie 网关密钥',{exact:true});
@@ -250,7 +240,7 @@ try {
     if(!reconnected)await Bun.sleep(250);
   }
   assert.ok(reconnected,'宿主重启后未免配对连接');
-  console.log(JSON.stringify({embedded:true,profile:'isolated',sandboxOrigin:'null',paired:true,hostAccounts:0,settings:true,dynamicWindowSaved:true,probeEnabled:true,gatewayKeySaved:true,reconnectedAfterRestart:true,productionWrites:0,backgroundBeforePage,backgroundAfterClose}));
+  console.log(JSON.stringify({embedded:true,profile:'isolated',sandboxOrigin:'null',paired:true,hostAccounts:0,settings:true,singleAccountSaved:true,probeEnabled:true,gatewayKeySaved:true,reconnectedAfterRestart:true,productionWrites:0,backgroundBeforePage,backgroundAfterClose}));
   }
   }
 } catch(error) {

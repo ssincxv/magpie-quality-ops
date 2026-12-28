@@ -7,7 +7,7 @@ export async function onRequest(body,ctx){
   if(!await Bun.file(path).exists())return;
   const db=new Database(path,{readonly:true});
   try{
-    const blocked=db.query(`SELECT 1 FROM accounts WHERE present=1 AND provider='codex' AND (host_reserve=1 OR
+    const blocked=db.query(`SELECT 1 FROM accounts WHERE present=1 AND provider='codex' AND (host_reserve=1 OR (import_pending=1 AND observed_on=1) OR
       NOT EXISTS(SELECT 1 FROM accounts a WHERE a.present=1 AND a.provider='codex' AND a.observed_on=1
         AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key AND x.desired_on=0 AND x.status='sent')))
       LIMIT 1`).get();

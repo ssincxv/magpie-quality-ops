@@ -4,6 +4,7 @@ import {create} from './appearance.js';
 
 export function fingerprintSettings(panel){
   const title=panel.querySelector('[data-bank-title]');
+  const summary=panel.querySelector('[data-bank-summary]');
   const status=panel.querySelector('[data-bank-status]');
   const search=panel.querySelector('[data-bank-search]');
   const update=panel.querySelector('[data-bank-update]');
@@ -27,6 +28,40 @@ export function fingerprintSettings(panel){
     update.title=ids.length?ids.join('、'):t("输入具体模型名或勾选模型");
   }
 
+  function stateLabel(model){
+    if(!model.enabled)return model.status==='excluded'?t('已移除'):!model.available?t('上游已下架'):t('未下载');
+    return model.available?'':t('上游已下架');
+  }
+
+  function syncHeading(){
+    const enabled=models.filter(model=>model.enabled).length;
+    title.textContent=t("模型指纹库 · ")+enabled+' / '+models.length;
+    const inactive=models.filter(model=>!model.enabled);
+    summary.textContent=t("已启用 {0} / {1}",enabled,models.length);
+    if(inactive.length){
+      const listed=inactive.slice(0,3).map(model=>stateLabel(model)+' '+model.id).join(' · ');
+      summary.textContent+=' · '+t("未启用 {0}：{1}",inactive.length,listed+(inactive.length>3?' · '+t("等 {0} 个",inactive.length):''));
+    }
+    summary.title=inactive.map(model=>model.id+' · '+stateLabel(model)).join('\n');
+  }
+
+  function iconFor(operation){
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('width','16');
+    svg.setAttribute('height','16');
+    svg.setAttribute('fill','none');
+    svg.setAttribute('stroke','currentColor');
+    svg.setAttribute('stroke-width','1.8');
+    svg.setAttribute('stroke-linecap','round');
+    svg.setAttribute('stroke-linejoin','round');
+    svg.setAttribute('aria-hidden','true');
+    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d',operation==='remove'?'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5':'M12 4v11m0 0 4-4m-4 4-4-4M5 19h14');
+    svg.append(path);
+    return svg;
+  }
+
   function render(){
     const query=search.value.trim().toLowerCase();
     const visible=models.filter(model=>[model.name,model.id,model.family].some(value=>value.toLowerCase().includes(query)));
@@ -44,7 +79,7 @@ export function fingerprintSettings(panel){
         syncButton();
       };
       const info=create('span','',model.name);
-      info.title=[model.id,!model.available?t("上游已下架"):model.outdated?t("可更新"):''].filter(Boolean).join(' · ');
+      info.title=[model.id,stateLabel(model),model.outdated?t("可更新"):''].filter(Boolean).join(' · ');
       const date=create('time','qo-muted',model.date);
       date.dateTime=model.date;
       label.append(box,info);
@@ -56,7 +91,11 @@ export function fingerprintSettings(panel){
       action.title=t(model.enabled?'移除':'下载')+' '+model.id;
       action.setAttribute('aria-label',action.title);
       action.onclick=()=>change(operation,[model.id]);
-      row.append(label,date,action);
+      action.append(iconFor(operation));
+      row.dataset.status=model.enabled?'enabled':model.status??'missing';
+      const tag=stateLabel(model);
+      if(tag)row.append(label,create('em','qo-bank-state',tag),date,action);
+      else row.append(label,date,action);
       return row;
     });
     list.replaceChildren(...(rows.length?rows:[create('li','qo-muted',t("没有匹配的模型"))]));
@@ -67,7 +106,7 @@ export function fingerprintSettings(panel){
     models=data.models.map(model=>({...model,date:(model.installedAt??data.builtAt).slice(0,10)}))
       .sort((left,right)=>left.id.localeCompare(right.id,'en',{numeric:true}));
     for(const id of selected)if(!models.some(model=>model.id===id && model.available))selected.delete(id);
-    title.textContent=t("模型指纹库 · ")+models.filter(model=>model.enabled).length+' / '+models.length;
+    syncHeading();
     status.textContent=message;
     render();
   }
@@ -105,7 +144,7 @@ export function fingerprintSettings(panel){
   }
   onLanguageChange(()=>{
     if(models.length){
-      title.textContent=t('模型指纹库 · ')+models.filter(model=>model.enabled).length+' / '+models.length;
+      syncHeading();
       status.textContent='';
       render();
     }

@@ -14,7 +14,6 @@ const root=document.querySelector('#quality-ops-plugin');
 const progress=runProgress(root.querySelector('[data-run-progress]'));
 const pairing=root.querySelector('[data-pair]');
 const preferred=new URLSearchParams(location.search).get('theme');
-if(['dark','light'].includes(preferred)) document.documentElement.style.colorScheme=preferred;
 const pairInput=pairing.querySelector('[data-pair-key]');
 const pairSubmit=pairing.querySelector('[data-pair-submit]');
 const pairError=pairing.querySelector('[data-pair-error]');
@@ -67,7 +66,7 @@ async function refresh() {
   const stableRows=data.accounts.map(({concurrency,...account})=>({
     ...account,limit:concurrency?.limit,override:concurrency?.override
   }));
-  const digest=JSON.stringify([data.configRev,stableRows,data.online,data.nextQualityAt,data.lastScheduled,data.windowStatus]);
+  const digest=JSON.stringify([data.configRev,stableRows,data.online,data.nextQualityAt,data.lastScheduled,data.singleCurrentKey,data.singleQueue,data.singleCurrents,data.singleQueues,data.settings.language]);
   if(digest!==lastAccountState){accounts.render();lastAccountState=digest;}
   else if(view.page==='accounts' && !view.detail)accounts.updateCountdowns();
   if(view.page==='history') await history.render();
@@ -149,8 +148,51 @@ back.onclick=()=>{
   overview.querySelector(`[data-account="${CSS.escape(key)}"] [data-open-account]`)?.focus({preventScroll:true});
   window.scrollTo({left,top,behavior:'instant'});
 };
+const sources=root.querySelector('[data-history-source]');
+const sourceLinks=root.querySelector('[data-source-links]');
+const settingLinks=root.querySelector('[data-setting-links]');
+let activeSetting='';
+function selectSetting(id){
+  activeSetting=id;
+  const panels=[...root.querySelectorAll('.qo-settings-panel')];
+  for(const panel of panels)panel.hidden=panel.id!==activeSetting;
+  for(const button of settingLinks.children)button.setAttribute('aria-current',button.dataset.settingPanel===activeSetting?'page':'false');
+}
+function syncSidebar(){
+  for(const [index,option] of [...sources.options].entries()){
+    const button=sourceLinks.children[index]??create('button');
+    button.type='button';
+    button.textContent=option.textContent;
+    button.setAttribute('aria-pressed',String(option.selected));
+    button.onclick=()=>{
+      sources.value=option.value;
+      sources.dispatchEvent(new Event('change',{bubbles:true}));
+      window.scrollTo(0,0);
+    };
+    if(!button.parentNode)sourceLinks.append(button);
+  }
+  const panels=[...root.querySelectorAll('.qo-settings-panel')];
+  for(const [index,panel] of panels.entries()){
+    const heading=panel.querySelector('h3[id]');
+    if(!panel.id)panel.id=heading.id.replace(/-title$/,'-panel');
+    const button=settingLinks.children[index]??create('button');
+    button.type='button';
+    button.textContent=heading.textContent;
+    button.dataset.settingPanel=panel.id;
+    button.setAttribute('aria-controls',panel.id);
+    button.onclick=()=>{selectSetting(panel.id);window.scrollTo({top:0,behavior:'instant'});};
+    if(!button.parentNode)settingLinks.append(button);
+  }
+  if(!panels.some(panel=>panel.id===activeSetting))activeSetting=panels[0]?.id??'';
+  if(activeSetting)selectSetting(activeSetting);
+}
+sources.addEventListener('change',syncSidebar);
+onLanguageChange(syncSidebar);
+syncSidebar();
 for(const button of root.querySelectorAll('[data-page]')) button.onclick=invoke(async()=>{
   view.page=button.dataset.page;
+  window.scrollTo(0,0);
+  syncSidebar();
   void pollGateway();
   for(const panel of root.querySelectorAll('[data-panel]'))panel.hidden=panel.dataset.panel!==view.page;
   for(const tab of root.querySelectorAll('[data-page]')){if(tab===button)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');}

@@ -7,6 +7,7 @@ import manifest from '../../package.json' with {type:'json'};
 const publicRoot = new URL('../../ui/', import.meta.url);
 const assets = new Map([['/', 'index.html'], ...['style.css','app.js','api.js','history.js','settings.js','refresh-v2.js','gallery.js','view.js','appearance.js','accounts.js','account-list.js','group-settings.js','group-actions.js'].map(file=>['/'+file,file])]);
 
+assets.set('/geist-latin-wght-normal.woff2','geist-latin-wght-normal.woff2');
 assets.set('/run-progress.js','run-progress.js');
 assets.set('/i18n.js','i18n.js');
 assets.set('/messages.js','messages.js');
@@ -43,7 +44,7 @@ export function startService(options = {}) {
         return new Response(Bun.file(new URL(name, publicRoot)), {headers:{
           ...(request.headers.get('origin')==='null' ? {'Access-Control-Allow-Origin':'null','Vary':'Origin'}:{}),
           'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer', 'X-Content-Type-Options':'nosniff',
-          'Content-Security-Policy':`default-src 'none'; script-src 'self' http://127.0.0.1:${port}; style-src 'self' 'unsafe-inline' http://127.0.0.1:${port}; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:${port}; base-uri 'none'; form-action 'none'`,
+          'Content-Security-Policy':`default-src 'none'; script-src 'self' http://127.0.0.1:${port}; style-src 'self' 'unsafe-inline' http://127.0.0.1:${port}; font-src 'self' http://127.0.0.1:${port}; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:${port}; base-uri 'none'; form-action 'none'`,
         }});
       },
     });

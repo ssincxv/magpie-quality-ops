@@ -8,7 +8,7 @@ import {bindResetMotion,paintResetStack} from './reset-motion.js';
 import { listedAccounts } from './account-list.js';
 import { groupActions } from './group-actions.js';
 
-const roleLabels=localized({active:'当前运行',retained:'闲置保留',reserve:'预备账号'});
+const singleStateLabels=localized({observation:'观察期',healthy:'满血待用',degraded:'降智',import:'待首检',pending:'待检测'});
 const holdLabels=localized({quality:'质量隔离',baseline:'门票基线待核实',limit:'限流保护',quota:'额度保护'});
 
 function paintSubscriptionTerm(node,now){
@@ -129,13 +129,26 @@ function drawWindows(values,quota,estimates) {
       const countdown=create('small','qo-quota-countdown');countdown.dataset.quotaResetAt=String(window.resetAt);
       countdown.title=t("距离本窗口额度刷新");
       line.append(countdown);
-      const estimate=estimates.find(item=>item.label===label && item.resetAt===window.resetAt && item.readAt===quota.report?.readAt && item.used===window.used);
+      const estimate=window.used>0 && estimates.find(item=>item.label===label && item.resetAt===window.resetAt &&
+        item.used>0 && item.readAt<=quota.report?.readAt && Number.isFinite(item.usd) && item.usd>0);
       if(estimate){
         const format=estimate.usd>=1000?largeQuotaCost:quotaCost;
         const text=estimate.usd<0.01?'<$0.01':t("约{0}", format.format(estimate.usd));
         const amount=create('small','qo-quota-estimate',text);
-        amount.title=t("额度用到 100% 的预计总费用（美元）：按本机 Magpie 记录的费用与额度比例推算，不是账单或实际剩余额度。");
-        amount.setAttribute('aria-label',t("预计总费用 {0} 美元", text));
+        const details=[t("额度用到 100% 的预计总费用（美元）：按本机 Magpie 记录的费用与额度比例推算，不是账单或实际剩余额度。"),
+          t("仅统计本机网关的计价请求。其他设备或渠道的用量可能使估算偏低。")];
+        if(estimate.used<5){
+          amount.classList.add('qo-low-confidence');
+          details.push(t("低可信度：估算时用量不足 5%，百分比取整可能放大误差。"));
+        }
+        if(estimate.readAt<quota.report.readAt || estimate.used!==window.used){
+          details.push(t("沿用本窗口上次有效估算，当时已用 {0}%。",estimate.used));
+        }
+        const stamp=localStamp(estimate.readAt);
+        const source=t("估算依据的额度读数时间为 {0} {1}",stamp.date,stamp.time);
+        details.push(source);
+        amount.title=details.join(' ');
+        amount.setAttribute('aria-label',t("预计总费用 {0} 美元", text)+' · '+amount.title);
         line.append(amount);
       }
     }
@@ -246,7 +259,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         if(current)current[property]=value;
         account[property]=value;
         const saved=usageCap?`${result.cap}%`:result.limit===0?t("不限"):result.limit??t("待确认");
-        if(usageCap)button.title=t("手动 · 仅限制插件代理的新业务请求");
+        if(usageCap)button.title=t("{0} · 点击修改 5 小时用量上限",t("手动"));
         button.textContent=saved;button.setAttribute('aria-label',`${account.label} ${label}：${saved}`);
         void refresh().catch(()=>{});
       }catch(error){notify(error.message);}
@@ -304,6 +317,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const collapsed=new Set();
   let runningQuality=null;
   const search=root.querySelector('[data-account-search]');
+  const filters=document.querySelectorAll('#quality-ops-plugin [data-quality-filter]');
+  let qualityFilter='';
+  for(const button of filters)button.onclick=()=>{
+    qualityFilter=button.dataset.qualityFilter;
+    render();
+    window.scrollTo(0,0);
+  };
   const move=root.querySelector('[data-move-selected]'),mobileSort=root.querySelector('[data-mobile-sort]');
   const actions=groupActions(root,view,refresh,keys=>{for(const key of keys)selected.delete(key);render();},keys=>{if(!resetMotion)confirmReset(keys);});
   function confirmReset(keys){
@@ -345,6 +365,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   });
   let sort='',reverse=false,matches=[];
   const selectedKeys=()=>[...selected];
+  const detectionKeys=()=>view.data.accounts.filter(account=>account.kind!=='key' && selected.has(account.accountKey)).map(account=>account.accountKey);
   const detectionScope=(groupId)=>view.data.groups?.find(group=>group.id===groupId)??{
     enabled:view.data.settings.ungroupedEnabled,probe:view.data.settings.probe,candy:view.data.settings.candy,fingerprint:view.data.settings.fingerprint};
   search.oninput=()=>render();
@@ -353,19 +374,18 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     reverse=sort===button.dataset.accountSort?!reverse:false;sort=button.dataset.accountSort;render();
   };
   const startQuality=invoke(async()=>{
-    const keys=selectedKeys();
+    const keys=detectionKeys();
     if(runningQuality || !keys.length || !view.data.online)return;
     runningQuality={running:0,queued:keys.length};syncSelection();
     try{await run('batch','quality',undefined,keys,report=>{runningQuality=report;syncSelection();});}
     finally{runningQuality=null;syncSelection();}
   });
-  for(const button of root.querySelectorAll('[data-run]'))button.onclick=button.dataset.run==='quality'?startQuality:invoke(()=>run('batch','html',undefined,selectedKeys()));
+  for(const button of root.querySelectorAll('[data-run]'))button.onclick=button.dataset.run==='quality'?startQuality:invoke(()=>run('batch','html',undefined,detectionKeys()));
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
     if(row.hostReserve)return t("Magpie 保底连接 · 插件已停调度");
     if(row.owner==='uncertain') return t("调度待核对");
-    if(row.importPending)return '';
-    if(row.observation)return t("等待完整复测通过");
+    if(row.importPending || row.observation)return '';
     if(row.outsideAccountHours)return t("非账号启用时段");
     if(row.observedOn===false && row.quality==='healthy'){
       const reasons=row.holds.filter(reason=>!['limit','quota'].includes(reason));
@@ -389,14 +409,15 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     }
     const last=view.data.lastScheduled;
     const lastTime=last?localStamp(last.finished_at).time:t("暂无");
-    root.querySelector('[data-selected]').textContent=t("共 {0} 个账号{1} · 批量操作已选 {2} 个 · 上次质量检测 {3} · {4}", accounts.length, search.value?t(" · 匹配 {0} 个", matches.length):'', picked, lastTime, qualitySchedule(view.data));
+    root.querySelector('[data-selected]').textContent=t("共 {0} 个账号{1} · 批量操作已选 {2} 个 · 上次质量检测 {3} · {4}", accounts.length, (qualityFilter || search.value)?t(" · 匹配 {0} 个", matches.length):'', picked, lastTime, qualitySchedule(view.data));
+    const canDetect=detectionKeys().length>0;
     const hasMethods=accounts.some(account=>{
       const scope=detectionScope(account.groupId);
-      return selected.has(account.accountKey) && (scope.probe || scope.candy || scope.fingerprint);
+      return account.kind!=='key' && selected.has(account.accountKey) && (scope.probe || scope.candy || scope.fingerprint);
     });
     for(const button of root.querySelectorAll('[data-run]')){
       const quality=button.dataset.run==='quality';
-      button.disabled=!picked || !view.data.online || quality && (!hasMethods || !!runningQuality);
+      button.disabled=!canDetect || !view.data.online || quality && (!hasMethods || !!runningQuality);
       if(quality){
         const label=button.querySelector('[data-quality-run-label]');
         const text=runningQuality?t("执行 {0} · 排队 {1}", runningQuality.running, runningQuality.queued):t("降智检测");
@@ -428,7 +449,14 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     const {accounts,settings,groups=[]}=view.data;
     const present=new Set(accounts.map(account=>account.accountKey));
     for(const key of selected)if(!present.has(key))selected.delete(key);
-    matches=listedAccounts(accounts,search.value,sort,reverse);
+    const listed=listedAccounts(accounts,search.value,sort,reverse);
+    const qualityOf=account=>['healthy','degraded'].includes(account.quality)?account.quality:'pending';
+    for(const button of filters){
+      const state=button.dataset.qualityFilter;
+      button.setAttribute('aria-pressed',String(state===qualityFilter));
+      button.querySelector('b').textContent=state?listed.filter(account=>qualityOf(account)===state).length:listed.length;
+    }
+    matches=qualityFilter?listed.filter(account=>qualityOf(account)===qualityFilter):listed;
     mobileSort.value=(reverse?'-':'')+(sort || 'name');
     for(const button of root.querySelectorAll('[data-account-sort]')){
       const active=button.dataset.accountSort===sort;
@@ -445,7 +473,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     function accountRow(account){
       const key=account.accountKey,row=previousRows.get(key)??create('tr');row.dataset.account=key;
       row.toggleAttribute('data-routing-off',account.observedOn===false);
-      const directEnable=account.importPending && account.observedOn===false && !account.observation && !account.holds.length;
+      const directEnable=(account.importPending || account.quality==='healthy') && account.observedOn===false && !account.observation && !account.holds.length;
       const writeRouting=async()=>{
         const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
         await waitAction(result.actionId);
@@ -462,7 +490,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       box.onchange=()=>{if(box.checked)selected.add(key);else selected.delete(key);syncSelection();};label.append(box);pick.append(label);
       const plan=create('span','qo-account-plan');syncPlan(plan,account);
       const name=create('th','qo-cell-name qo-account-name'),heading=create('div','qo-account-identity'),details=create('div','qo-account-main');
-      const open=create('button','qo-account-link cursor-interaction',account.label);open.dataset.openAccount='';open.onclick=invoke(()=>openHistory(key));
+      const open=create('button','qo-account-link cursor-interaction',account.label);open.dataset.openAccount='';open.title=account.label;open.onclick=invoke(()=>openHistory(key));
       const metrics=create('div','qo-seat-metrics');
       syncSubscriptionTerm(metrics,account);
       const {lastSpeed}=account;
@@ -497,13 +525,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         const button=create('button','qo-seat-limit',`${cap.percent}%`);
         button.type='button';
         button.setAttribute('aria-label',t("{0} 5 小时用量上限：{1}%", account.label, cap.percent));
-        button.title=t("{0} · 仅限制插件代理的新业务请求", {default:t("默认"),manual:t("手动"),auto:cap.reason==='stable_exposure'?t("自动：实载窗口稳定"):t("自动：相近用量反复异常后恢复")}[cap.source]);
+        button.title=t("{0} · 点击修改 5 小时用量上限", {default:t("默认"),manual:t("手动"),auto:t("旧版上限")}[cap.source]);
         button.onclick=()=>editAccountLimit(button,account,100,true);
         limit.append(button);metrics.append(limit);
-      }
-      if(account.windowRole){
-        const role=create('span','qo-window-role',roleLabels[account.windowRole]);
-        role.dataset.role=account.windowRole;role.prepend(create('i','qo-monitor-glyph'));metrics.append(role);
       }
       details.append(open,metrics);heading.append(plan,details);name.append(heading);
       const quota=create('td','qo-cell-quota');
@@ -579,9 +603,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         try{
           if(needsCheck)return await run('manual','quality',key);
           await writeRouting();
-        }finally{await refresh();}
+        }finally{toggle.disabled=false;await refresh();}
       });
-      control.append(create('small','qo-route-detail',detailText(account)),toggle);route.append(control);
+      const single=account.singleState==='current'?t("使用中"):Number.isInteger(account.singlePosition)?t("排队 {0} · {1}",account.singlePosition,singleStateLabels[account.singleState]??singleStateLabels.pending):'';
+      const routeText=[single,detailText(account)].filter(Boolean).join(' · ');
+      control.append(create('small','qo-route-detail',routeText),toggle);route.append(control);
       const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,settings.language,gallery.thumbnailRevision]);
       let pic=row.querySelector('.qo-cell-html');
       if(pic?.dataset.pictureStamp!==pictureStamp){
@@ -589,8 +615,9 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty',t("暂无截图")));
       }
       const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
-      tests.append(group);
-      const modes=[['html','HTML'],['probe',t("探针")],['candy',t("糖果题")],['fingerprint',t("指纹检测")]];
+      const manualOnly=account.kind==='key';
+      tests.append(manualOnly?create('small','qo-muted',t('API Key 仅支持手动调度')):group);
+      const modes=manualOnly?[]:[['html','HTML'],['probe',t("探针")],['candy',t("糖果题")],['fingerprint',t("指纹检测")]];
       for(const [mode,title] of modes){
         const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
         button.type='button';
@@ -623,11 +650,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         lastTest.replaceChildren(t("上次检测时间："),timestamp);
       }
       restCell.append(create('span','qo-mobile-label',t("静置时间")),rest,lastTest);
-      const stage=create('small','qo-cycle-stage',cycleLabel(account,settings));
+      const stage=create('small','qo-cycle-stage',manualOnly?'':cycleLabel(account,settings));
       restCell.append(stage);
       if(Number.isFinite(account.nextQualityAt) && (account.observation || !account.qualityBlocker) && !account.qualityRunState){
         const stamp=localStamp(account.nextQualityAt);
-        const title=account.outsideAccountHours?t("时段内最早"):account.observation?t("观察复测"):settings.dynamicWindow && account.qualityPhase==='healthy'?t("最早巡检"):t("下次检测");
+        const title=account.outsideAccountHours?t("时段内最早"):account.observation?t("观察复测"):t("下次检测");
         const due=create('time','qo-cycle-due',`${title}：${stamp.date} ${stamp.time.slice(0,5)}`);
         due.dateTime=new Date(account.nextQualityAt).toISOString();restCell.append(due);
       }
@@ -654,7 +681,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     groupChecks.clear();
     for(const group of [...groups,{id:null,name:t("未分组")}]){
       const members=matches.filter(account=>(account.groupId??null)===group.id);
-      if(!members.length && (!group.id || search.value.trim()))continue;
+      if(!members.length && (!group.id || search.value.trim() || qualityFilter))continue;
       if(groups.length){
         const expanded=!!search.value.trim() || !collapsed.has(group.id);
         const row=create('tr','qo-group-row'),cell=create('td');cell.colSpan=8;
@@ -680,7 +707,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       }
       rows.push(...members.map(accountRow));
     }
-    if(!matches.length){const row=create('tr'),cell=create('td','qo-empty',search.value.trim()?t("没有匹配的账号。"):view.data.online?t("供应商中暂无可用的 ChatGPT 账号。"):t("暂时无法读取本机 Magpie 网关。"));cell.colSpan=8;row.append(cell);rows.push(row);}
+    if(!matches.length){const row=create('tr'),cell=create('td','qo-empty',(qualityFilter || search.value.trim())?t("没有匹配的账号。"):view.data.online?t("供应商中暂无可用的 ChatGPT 账号。"):t("暂时无法读取本机 Magpie 网关。"));cell.colSpan=8;row.append(cell);rows.push(row);}
     const replacement=selector ? rows.find(row=>row.dataset.account===focused.getAttribute(selector))?.querySelector(`[${selector}]`):null;
     const retained=new Set(rows);
     for(const previous of [...body.rows])if(!retained.has(previous))previous.remove();

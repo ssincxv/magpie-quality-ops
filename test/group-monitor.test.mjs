@@ -56,8 +56,11 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
         const original=detail.textContent;
         const center=selector=>{const bounds=row.querySelector(selector).getBoundingClientRect();return bounds.top+bounds.height/2;};
         try{
+          detail.textContent='';
+          const middle=center('.qo-cell-route');
+          const emptyOffsets=[center('.qo-cell-quality .qo-status-image'),center('.qo-route-toggle')].map(value=>Math.abs(value-middle));
           detail.textContent='调度说明\n第二行';detail.style.whiteSpace='pre-line';
-          return Math.abs(center('.qo-cell-quality .qo-status-image')-center('.qo-route-toggle'));
+          return Math.max(...emptyOffsets,Math.abs(center('.qo-cell-quality .qo-status-image')-center('.qo-route-toggle')));
         }finally{detail.textContent=original;detail.style.removeProperty('white-space');}
       }),`routing and quality centers at ${width}px`).toBeLessThan(1);
       expect(await quotaCell.evaluate(cell=>{
@@ -84,25 +87,15 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     expect((await (await capSaved).json()).cap).toBe(85);
     await page.locator('[data-account="A"]').getByRole('button',{name:/5 小时用量上限：85%/}).waitFor();
     await page.locator('[data-page=settings]').click();
-    expect(await page.getByRole('region',{name:'账号 5 小时动态限额'}).isVisible()).toBe(true);
-    const autoCap=page.getByRole('region',{name:'账号 5 小时动态限额'}).getByRole('switch',{name:'自动调整 5 小时上限'});
-    expect(await autoCap.isChecked()).toBe(true);
-    for(const [setting,label,initial] of [['usageCapDecreaseWindows','自动降额所需 5 小时窗口数',3],['usageCapIncreaseWindows','自动升额所需 5 小时窗口数',5]]){
-      const field=page.getByRole('region',{name:'账号 5 小时动态限额'}).getByRole('spinbutton',{name:label});
-      expect(await field.inputValue()).toBe(String(initial));
-      const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.[setting]===initial+1);
-      await field.press('ArrowUp');
-      expect((await (await saved).json()).settings[setting]).toBe(initial+1);
-    }
-    const autoCapSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.autoUsageCap===false);
-    await autoCap.click();
-    expect((await (await autoCapSaved).json()).settings.autoUsageCap).toBe(false);
-    expect(await page.getByRole('spinbutton',{name:'几个时段检测失败后确认降智'}).inputValue()).toBe('2');
+    expect(await page.locator('[data-setting-panel=qo-usage-cap-panel],[name=autoUsageCap],[data-cap-options]').count()).toBe(0);
+    await page.locator('[data-setting-panel=qo-observation-panel]').click();
+    expect(await page.getByRole('spinbutton',{name:'质量下降判定阈值（失败时段数）'}).inputValue()).toBe('2');
     const observationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationMinutes===2);
-    await page.getByRole('spinbutton',{name:'观察复测间隔（分钟）'}).press('ArrowUp');
+    await page.getByRole('spinbutton',{name:'观察期复测间隔（分钟）'}).press('ArrowUp');
     expect((await (await observationSaved).json()).settings.observationMinutes).toBe(2);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.detectionConcurrency===1);
-    await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'并发'}).press('ArrowDown');
+    await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'质量检测并发上限'}).press('ArrowDown');
     expect((await (await saved).json()).settings.detectionConcurrency).toBe(1);
     await page.locator('[data-page=accounts]').click();
     const groupRow=page.locator('.qo-group-row').filter({hasText:'测试池'});
@@ -156,7 +149,7 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await page.locator('[data-run-progress][data-state=idle]').waitFor();
     await page.locator('[data-page=settings]').click();
     const secondSave=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.detectionConcurrency===2);
-    await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'并发'}).press('ArrowUp');
+    await page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'质量检测并发上限'}).press('ArrowUp');
     expect((await (await secondSave).json()).settings.detectionConcurrency).toBe(2);
     await page.locator('[data-page=accounts]').click();
     expect(await groupRow.getByText(/质量并发上限/).count()).toBe(0);
@@ -168,13 +161,47 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     expect(calls.slice(2).sort()).toEqual(['A','C']);
     for(const gate of holds.values())gate.resolve();
     await btn.waitFor();
+    host.rows.push({...host.rows[1],accountKey:'D',hostId:'D',label:'ChatGPT D',observedOn:false});
+    syncAccounts(db,host.rows,'lab');
+    db.query("UPDATE accounts SET quality='healthy' WHERE account_key='D'").run();
+    db.query("INSERT INTO quality_cycles(account_key,failures,phase,finished_at) VALUES('D',0,'healthy',?)").run(Date.now());
+    change({action:'assign',id:group.id,accountKeys:['D']});
     await page.locator('[data-page=settings]').click();
-    await page.getByRole('switch',{name:'动态检测',exact:true}).check();
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+    const mode=page.getByRole('combobox',{name:'账号模式',exact:true});
+    expect(await mode.inputValue()).toBe('multi');
+    expect(await page.locator('[data-single-options]').isVisible()).toBe(false);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    expect(await page.locator('[data-single-options]').isVisible()).toBe(false);
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+    await mode.selectOption('single');
+    expect(await page.locator('[data-single-options]').isVisible()).toBe(false);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    expect(await page.locator('#qo-minimumRestMinutes').isVisible()).toBe(true);
+    const order=page.getByRole('combobox',{name:'账号排序规则',exact:true});
+    await order.waitFor();
+    expect(await order.locator('option').allTextContents()).toEqual(['账号名称（升序）','5 小时剩余额度（降序）','周剩余额度（降序）','自定义顺序']);
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:780});
+      await order.click();
+      expect(await order.evaluate(field=>field.scrollWidth<=field.clientWidth && field.parentElement.scrollWidth<=field.parentElement.clientWidth &&
+        [...field.options].every(option=>option.scrollWidth<=option.clientWidth))).toBe(true);
+      await page.keyboard.press('Escape');
+    }
     await page.locator('[data-page=accounts]').click();
-    await page.locator('[data-account="A"] [data-role=active]').getByText('当前运行').waitFor();
-    await page.locator('[data-account="B"] [data-role=reserve]').getByText('预备账号').waitFor();
-    expect(await page.locator('[data-account="C"] [data-role]').count()).toBe(0);
+    await page.locator('[data-account="A"] .qo-route-detail').filter({hasText:'使用中'}).waitFor();
+    const queued=page.locator('[data-account="B"] .qo-route-detail');
+    await queued.filter({hasText:'排队 1 ·'}).waitFor();
+    await page.locator('[data-account="D"] .qo-route-detail').filter({hasText:'排队 2 ·'}).waitFor();
+    await page.locator('[data-account="C"] .qo-route-detail').filter({hasText:'使用中'}).waitFor();
+    await queued.click({button:'right'});
+    await page.getByText('排队下移',{exact:true}).click();
+    await queued.filter({hasText:'排队 2 ·'}).waitFor();
+    await page.locator('[data-account="D"] .qo-route-detail').filter({hasText:'排队 1 ·'}).waitFor();
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    expect(await page.locator('[name=detectionConcurrency]').isVisible()).toBe(false);
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     const groupSwitch=page.getByRole('group',{name:'测试池',exact:true}).getByRole('switch',{name:'自动检测'});
     expect(await groupSwitch.isChecked()).toBe(true);
     expect(await groupSwitch.evaluate(node=>{
@@ -189,6 +216,8 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     const changed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/groups' && response.request().postDataJSON()?.fingerprint);
     await fingerprint.check();
     expect((await (await changed).json()).groups[0]).toMatchObject({enabled:false,fingerprint:true});
+    await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-fingerprints-panel]').click();
     const confidence=page.getByRole('spinbutton',{name:'最低匹配置信度（%）'});
     const bank=page.locator('[data-bank]');
     await bank.locator('[data-bank-list] time').first().waitFor();
@@ -228,17 +257,15 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await searchBank.fill('gpt-6-luna');
     expect(await updateBank.isEnabled()).toBe(true);
     const remove=bank.getByRole('button',{name:'移除 gpt-6-luna',exact:true});
-    const checkIcon=async button=>button.evaluate(async node=>{
-      const style=getComputedStyle(node,'::before');
-      const image=new Image();
-      image.src=style.maskImage.slice(5,-2);
-      await image.decode();
-      return [node.textContent,node.title,style.maskPosition,image.naturalWidth/image.naturalHeight];
-    });
-    expect(await checkIcon(remove)).toEqual(['','移除 gpt-6-luna','0% 50%',2]);
+    const checkIcon=button=>button.evaluate(node=>[node.title,node.querySelector('svg').getBoundingClientRect().width,node.querySelector('svg path').getAttribute('d')]);
+    const icon=await checkIcon(remove);
+    expect(icon.slice(0,2)).toEqual(['移除 gpt-6-luna',16]);
     await remove.click();
     const download=bank.getByRole('button',{name:'下载 gpt-6-luna',exact:true});
-    expect(await checkIcon(download)).toEqual(['','下载 gpt-6-luna','100% 50%',2]);
+    const arrow=await checkIcon(download);
+    expect(arrow.slice(0,2)).toEqual(['下载 gpt-6-luna',16]);
+    expect(arrow[2]).not.toBe(icon[2]);
+    expect(await bank.locator('[data-bank-summary]').textContent()).toContain('已移除 gpt-6-luna');
     await download.click();
     await bank.getByText(/下载失败/).waitFor();
     expect(updates).toEqual([['gpt-6-luna'],['gpt-6-luna']]);

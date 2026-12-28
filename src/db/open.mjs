@@ -18,6 +18,30 @@ export function openStore(path) {
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     migrate(db,path);
+    db.exec(`CREATE TABLE IF NOT EXISTS single_scope_state(scope TEXT PRIMARY KEY,current_key TEXT,initial INTEGER NOT NULL DEFAULT 1) STRICT;
+      CREATE TABLE IF NOT EXISTS single_scope_parked(scope TEXT NOT NULL,account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
+        PRIMARY KEY(scope,account_key)) STRICT;`);
+    withWrite(db,()=>{
+      const tables=new Set(db.query("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
+      if(tables.has('single_state')){
+        const legacy=db.query('SELECT current_key,initial FROM single_state WHERE id=1').get();
+        if(legacy?.current_key){
+          const scope=db.query('SELECT CAST(group_id AS TEXT) AS scope FROM group_members WHERE account_key=?').get(legacy.current_key)?.scope??'';
+          db.query('INSERT OR IGNORE INTO single_scope_state(scope,current_key,initial) VALUES(?,?,?)').run(scope,legacy.current_key,legacy.initial);
+        }
+      }
+      if(tables.has('single_parked')){
+        db.exec(`INSERT OR IGNORE INTO single_scope_parked(scope,account_key)
+          SELECT coalesce((SELECT CAST(group_id AS TEXT) FROM group_members WHERE account_key=p.account_key),''),p.account_key FROM single_parked p`);
+      }
+      if(tables.has('single_state'))db.exec('DROP TABLE single_state');
+      if(tables.has('single_parked'))db.exec('DROP TABLE single_parked');
+    });
+    db.exec(`CREATE TABLE IF NOT EXISTS single_switch_stops(
+      stop_id TEXT PRIMARY KEY REFERENCES route_actions(action_id) ON DELETE CASCADE,
+      target_id TEXT NOT NULL REFERENCES route_actions(action_id) ON DELETE CASCADE,
+      scope TEXT NOT NULL
+    ) STRICT`);
     db.exec('CREATE TABLE IF NOT EXISTS detection_sessions(session TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT');
     withWrite(db,()=>{
       if(!db.query('PRAGMA table_info(accounts)').all().some(column=>column.name==='host_reserve')){
@@ -47,30 +71,7 @@ export function openStore(path) {
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       cap INTEGER NOT NULL CHECK(cap BETWEEN 1 AND 100), source TEXT NOT NULL CHECK(source IN ('manual','auto')),
       manual_at INTEGER NOT NULL, adjusted_window INTEGER, reason TEXT NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS stability_samples(
-      account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
-      observed_at INTEGER NOT NULL, window_end INTEGER, used REAL, outcome TEXT NOT NULL,
-      context_json TEXT NOT NULL CHECK(json_valid(context_json))
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS stability_exposure(
-      account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
-      window_end INTEGER NOT NULL, last_at INTEGER NOT NULL, requests INTEGER NOT NULL,
-      PRIMARY KEY(account_key,window_end)
     ) STRICT`);
-    withWrite(db,()=>{
-      if(db.query('PRAGMA table_info(stability_samples)').all().some(column=>column.pk)){
-        db.exec(`ALTER TABLE stability_samples RENAME TO stability_samples_old;
-          CREATE TABLE stability_samples(
-            account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
-            observed_at INTEGER NOT NULL, window_end INTEGER, used REAL, outcome TEXT NOT NULL,
-            context_json TEXT NOT NULL CHECK(json_valid(context_json))
-          ) STRICT;
-          INSERT INTO stability_samples SELECT * FROM stability_samples_old ORDER BY rowid;
-          DROP TABLE stability_samples_old;`);
-      }
-      db.exec('CREATE INDEX IF NOT EXISTS stability_by_time ON stability_samples(account_key,observed_at)');
-    });
     db.exec(`CREATE TABLE IF NOT EXISTS quality_cycles(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       failures INTEGER NOT NULL CHECK(failures>=0), phase TEXT NOT NULL CHECK(phase IN ('healthy','degraded','retry','pending')),
@@ -78,6 +79,9 @@ export function openStore(path) {
     ) STRICT`);
     if(!db.query('PRAGMA table_info(quality_cycles)').all().some(column=>column.name==='rest_started_at')){
       db.exec('ALTER TABLE quality_cycles ADD COLUMN rest_started_at INTEGER');
+    }
+    if(!db.query('PRAGMA table_info(quality_cycles)').all().some(column=>column.name==='activated_at')){
+      db.exec('ALTER TABLE quality_cycles ADD COLUMN activated_at INTEGER');
     }
     db.exec(`INSERT OR IGNORE INTO quality_cycles(account_key,failures,phase,finished_at)
       SELECT c.account_key,1,'degraded',c.failed_at FROM recovery_checks c JOIN holds h USING(account_key) WHERE h.reason='quality'`);

@@ -41,12 +41,12 @@ test('总览用当前修订中最新的启用动作，同毫秒按插入顺序�
   }finally{db.close();}
 });
 
-for(const dynamicWindow of [false,true])test('总览优先显示观察复测，暂停分组后取消时间提示 '+dynamicWindow,async()=>{
+test('总览优先显示观察复测，暂停分组后取消时间提示',async()=>{
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
   try{
     const catalog=host.rows.slice(0,1);
     syncAccounts(db,catalog,'lab');
-    saveSettings(db,1,{dynamicWindow,model:'gpt-test',effort:'medium'},clock.now());
+    saveSettings(db,1,{model:'gpt-test',effort:'medium'},clock.now());
     syncProviderRules(db,catalog,clock.now());
     const due=clock.now()+60000;
     db.query("INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at) VALUES ('A',?,60000,0,1,?)").run(clock.now(),due);

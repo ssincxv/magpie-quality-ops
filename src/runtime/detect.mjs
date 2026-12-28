@@ -3,6 +3,7 @@ import { candyPrompt, scoreCandy } from '../domain/candy.mjs';
 import { runFingerprint } from '../domain/fingerprint.mjs';
 import { modelIssue } from '../domain/settings.mjs';
 import { preflight, requiredWindowKeys } from '../host/eligibility.mjs';
+import { capReached } from '../db/stability.mjs';
 
 function blocked(snapshot, settings, account, context) {
   return preflight(snapshot,context) ?? modelIssue(settings,account);
@@ -20,7 +21,8 @@ export async function runChecks({db,host, account, settings, items, before, cont
     if (!stillCurrent() || signal.aborted) throw Error('job_cancelled');
     snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
     if (preflight(snapshot,context)==='quota_unknown') snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
-    const reason=blocked(snapshot,settings,account,{...context,now:now()});
+    const capped=!context.manual && (settings.singleAccount || settings.quotaProtection) && capReached(db,account.accountKey,snapshot.quota);
+    const reason=blocked(snapshot,settings,account,{...context,now:now()}) ?? (capped?'usage_cap_reached':null);
     if (reason) {
       skipReason=reason; stopped=true;
       const unavailable=reason==='quota_unknown' ? requiredWindowKeys(snapshot.quota).filter(key=>snapshot.quota[key]?.state==='unknown') : [];

@@ -33,7 +33,7 @@ test('两个 HTTP 入口在检测后才转发，保留流、长对话、账号�
     session=(await (await command('pair','POST',{gatewayKey:key})).json()).token;
     const overview=await (await command('overview','GET')).json();
     expect(overview.selectedKeys.sort()).toEqual(['A','B']);
-    const setup=await (await command('settings','PATCH',{requestId:'setup',expectedRev:overview.configRev,patch:{dynamicWindow:true,candy:true,probe:false,htmlAuto:false}})).json();
+    const setup=await (await command('settings','PATCH',{requestId:'setup',expectedRev:overview.configRev,patch:{singleAccount:true,candy:true,probe:false,htmlAuto:false}})).json();
     const large='x'.repeat(70000);
     expect((await command('runs','POST',{extra:large})).status).toBe(413);
     const pending=send('/v1/responses',{model:'gpt-test',input:large});

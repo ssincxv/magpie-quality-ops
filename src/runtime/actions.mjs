@@ -1,8 +1,10 @@
 import { appState, getAccount,getSettings } from '../db/catalog.mjs';
 import { withWrite } from '../db/open.mjs';
 import { once } from './queue.mjs';
-import { requiredWindows } from '../host/eligibility.mjs';
+import { quotaIsCurrent,requiredWindows } from '../host/eligibility.mjs';
 import { inAccountHours } from '../domain/account-schedule.mjs';
+import { withinCap } from '../db/stability.mjs';
+import { accountPlan, accountScope } from '../db/groups.mjs';
 
 export const holdsFor = (db,key) => db.query('SELECT reason FROM holds WHERE account_key=? ORDER BY reason').all(key).map(row=>row.reason);
 export const quotaHeldSince = (db,key) => db.query("SELECT since_at FROM holds WHERE account_key=? AND reason='quota'").get(key)?.since_at ?? null;
@@ -23,7 +25,28 @@ export function userAction(db,key,enabled,revision,requestId,now) {
     if(enabled && row.import_pending && holdsFor(db,key).length)throw Error('import_quality_pending');
     db.query('UPDATE accounts SET intent_rev=intent_rev+1 WHERE account_key=?').run(key);
     db.query("UPDATE route_actions SET status='cancelled' WHERE account_key=? AND status IN ('queued','prepared','uncertain')").run(key);
+    const settings=getSettings(db);
+    const stops=[];
+    if(enabled && settings.singleAccount){
+      const scope=accountScope(db,key);
+      const queued=db.query("SELECT action_id,account_key FROM route_actions WHERE desired_on=1 AND status='queued'").all();
+      for(const action of queued)if(accountScope(db,action.account_key)===scope)db.query("UPDATE route_actions SET status='cancelled' WHERE action_id=?").run(action.action_id);
+      const others=db.query(`SELECT a.account_key,a.intent_rev FROM accounts a JOIN rules r USING(account_key)
+        WHERE a.account_key<>? AND a.present=1 AND a.kind='oauth' AND a.provider='codex' AND a.host_reserve=0
+          AND r.selected=1 AND a.observed_on=1 AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=a.account_key),'')=?`).all(key,scope);
+      for(const other of others){
+        const actionId=queueAction(db,{key:other.account_key,enabled:false,origin:'auto',revision:other.intent_rev,epoch:appState(db).worker_epoch},now);
+        db.query("UPDATE route_actions SET reason_code='single_switch' WHERE action_id=?").run(actionId);
+        stops.push(actionId);
+      }
+      db.query(`INSERT INTO single_scope_state(scope,current_key,initial) VALUES (?,?,0)
+        ON CONFLICT(scope) DO UPDATE SET current_key=excluded.current_key,initial=0`).run(scope,key);
+      db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
+    }else if(!enabled){
+      db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
+    }
     const actionId=queueAction(db,{key,enabled,origin:'user',revision:revision+1,epoch:appState(db).worker_epoch,requestId},now);
+    for(const stop of stops)db.query('INSERT INTO single_switch_stops(stop_id,target_id,scope) VALUES (?,?,?)').run(stop,actionId,accountScope(db,key));
     return {actionId,intentRev:revision+1,observedOn:row.observed_on,actionStatus:'queued'};
   });
 }
@@ -37,7 +60,8 @@ function passedDirectQuality(db,action){
   if(!action.job_id)return false;
   return !!db.query(`SELECT 1 FROM jobs j WHERE j.job_id=? AND j.account_key=? AND j.mode='quality' AND j.state='done'
     AND coalesce(json_extract(j.options_json,'$.channel'),'direct')='direct' AND json_array_length(j.options_json,'$.items')>0
-    AND (SELECT count(*) FROM attempts WHERE job_id=j.job_id AND result='pass')=json_array_length(j.options_json,'$.items')`).get(action.job_id,action.account_key);
+    AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id AND result='pass')
+    AND NOT EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id AND result IN ('fail','limit'))`).get(action.job_id,action.account_key);
 }
 
 function failedDirectQuality(db,action){
@@ -47,7 +71,17 @@ function failedDirectQuality(db,action){
     AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id AND result='fail')`).get(action.job_id,action.account_key);
 }
 
-export function resolveUncertain(db,listed,protectedRouting){
+function startServing(db,key,time){
+  const settings=getSettings(db);
+  if(!settings.singleAccount || !db.query('SELECT 1 FROM single_scope_state WHERE current_key=? AND scope=?').get(key,accountScope(db,key)))return;
+  if(!db.query("UPDATE quality_cycles SET activated_at=?,blocker=NULL WHERE account_key=? AND phase='healthy'").run(time,key).changes)return;
+  const plan=accountPlan(db,key,settings);
+  if(settings.enabled && plan.autoEnabled && (plan.probe || plan.candy || plan.fingerprint)){
+    db.query('UPDATE rules SET next_quality=? WHERE account_key=? AND selected=1').run(time+plan.qualityMinutes*60000,key);
+  }
+}
+
+export function resolveUncertain(db,listed,protectedRouting,time){
   const actions=db.query("SELECT * FROM route_actions WHERE status='uncertain'").all();
   if(!actions.length)return;
   const observed=new Map(listed.map(row=>[row.accountKey,row.observedOn]));
@@ -77,7 +111,48 @@ export function resolveUncertain(db,listed,protectedRouting){
         schedule_suspended=CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE schedule_suspended END,
         import_pending=CASE WHEN ? THEN 0 ELSE import_pending END WHERE account_key=?`)
         .run(on,owner,manual,Number(manual==='manual_on'),Number(user || on),action.schedule_action,Number(user && on),key);
+      if(on && !user)startServing(db,key,time);
       settle(db,action,'confirmed',on);
+    }
+  });
+}
+
+function validSwitchStop(db,action,scope){
+  const target=db.query(`SELECT target.account_key FROM single_switch_stops link
+    JOIN route_actions target ON target.action_id=link.target_id
+    JOIN accounts account ON account.account_key=target.account_key AND account.intent_rev=target.intent_rev
+    JOIN single_scope_state state ON state.scope=link.scope AND state.current_key=target.account_key
+    WHERE link.stop_id=? AND link.scope=? AND target.origin='user' AND target.desired_on=1
+      AND target.status='queued' AND account.present=1
+      AND NOT EXISTS(SELECT 1 FROM quality_observations WHERE account_key=target.account_key)`).get(action.action_id,scope);
+  return !!target && accountScope(db,target.account_key)===scope && accountScope(db,action.account_key)===scope;
+}
+
+export function reconcileSwitches(db,epoch,now){
+  const settled=db.query(`SELECT link.stop_id,link.scope,stop.account_key AS previous,stop.intent_rev,
+      stop.status AS stopped,target.status,target.account_key AS destination
+    FROM single_switch_stops link JOIN route_actions stop ON stop.action_id=link.stop_id
+    JOIN route_actions target ON target.action_id=link.target_id
+    WHERE target.status IN ('confirmed','refused','conflict','cancelled')
+      AND stop.status NOT IN ('prepared','sent','uncertain')`).all();
+  if(!settled.length)return;
+  withWrite(db,()=>{
+    const settings=getSettings(db);
+    for(const item of settled){
+      db.query('DELETE FROM single_switch_stops WHERE stop_id=?').run(item.stop_id);
+      if(item.status==='confirmed' || !settings.singleAccount)continue;
+      const {previous,scope,destination}=item;
+      const row=getAccount(db,previous);
+      if(!row?.present || row.intent_rev!==item.intent_rev || accountScope(db,previous)!==scope ||
+        row.manual==='manual_off' || row.owner==='uncertain' || row.quality!=='healthy' || row.import_pending ||
+        holdsFor(db,previous).length || !accountPlan(db,previous,settings).autoEnabled ||
+        !db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(previous) ||
+        db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(previous))continue;
+      if(!row.observed_on && item.stopped!=='confirmed')continue;
+      if(!db.query('UPDATE single_scope_state SET current_key=? WHERE scope=? AND current_key=?').run(previous,scope,destination).changes)continue;
+      if(row.observed_on)continue;
+      const restore=queueAction(db,{key:previous,enabled:true,origin:'auto',revision:row.intent_rev,epoch},now);
+      db.query("UPDATE route_actions SET reason_code='single_restore' WHERE action_id=?").run(restore);
     }
   });
 }
@@ -91,7 +166,7 @@ function replacement(db,key){
         AND pending.status IN ('queued','prepared','sent','uncertain'))
       AND EXISTS(SELECT 1 FROM route_actions enabled WHERE enabled.account_key=a.account_key
         AND enabled.intent_rev=a.intent_rev AND enabled.status='confirmed' AND enabled.desired_on=1
-        AND (enabled.origin='user' OR (a.quality='healthy' AND enabled.job_id IS NOT NULL))
+        AND (enabled.origin='user' OR (a.quality='healthy' AND (enabled.job_id IS NOT NULL OR a.account_key IN (SELECT current_key FROM single_scope_state WHERE current_key IS NOT NULL))))
         AND (a.manual='manual_on' OR NOT EXISTS(SELECT 1 FROM holds WHERE account_key=a.account_key)))
     ORDER BY a.account_key LIMIT 1`).get(key)?.account_key;
 }
@@ -108,17 +183,40 @@ export function queueReserveStops(db,epoch,now){
   }
 }
 
-export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
+export async function dispatchAction(db,host,action,epoch,signal,now=Date.now,statusByKey,updateStatus) {
   const key=action.account_key;
+  const scope=accountScope(db,key);
   const retiring=action.reason_code==='reserve';
+  const switching=action.reason_code==='single_switch';
+  const restoring=action.reason_code==='single_restore';
+  const singleAction=action.reason_code==='single' || switching || restoring;
   const successor=retiring && replacement(db,key);
   const current=(checkHours=true) => {
     const state=appState(db);
     const account=getAccount(db,key);
     if(signal?.aborted || state.worker_epoch!==epoch || !account?.present || account.intent_rev!==action.intent_rev)return false;
+    if(account.kind==='key' && action.origin==='auto')return false;
     if(retiring)return !!successor && successor===replacement(db,key);
     const observing=!!db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
     if(observing && action.desired_on)return false;
+    const settings=getSettings(db);
+    const single=settings.singleAccount;
+    const chosen=single && Boolean(db.query('SELECT 1 FROM single_scope_state WHERE scope=? AND current_key=?').get(scope,key));
+    if(single && action.desired_on && (!chosen || db.query(`SELECT 1 FROM accounts JOIN rules USING(account_key)
+      WHERE accounts.account_key<>? AND selected=1 AND present=1 AND kind='oauth' AND provider='codex' AND host_reserve=0
+        AND (observed_on=1 OR owner='uncertain')
+        AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=accounts.account_key),'')=?`).get(key,scope)))return false;
+    if(singleAction){
+      if(!single || action.desired_on && !chosen)return false;
+      if(switching && !validSwitchStop(db,action,scope))return false;
+      if(action.desired_on){
+        if(accountScope(db,key)!==scope || holdsFor(db,key).length || !db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key))return false;
+        if(!accountPlan(db,key,settings).autoEnabled)return false;
+        const cycle=db.query('SELECT * FROM quality_cycles WHERE account_key=?').get(key);
+        if(account.quality!=='healthy' || account.import_pending || account.owner==='uncertain' || cycle?.phase!=='healthy' ||
+          cycle.finished_at==null)return false;
+      }
+    }
     if(action.origin==='user')return true;
     if(account.import_pending)return !action.desired_on;
     const open=inAccountHours(getSettings(db),now());
@@ -128,13 +226,14 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
     const policy=action.job_id ? db.query('SELECT policy_rev,rule_rev,source FROM jobs WHERE job_id=?').get(action.job_id):null;
     const manualDirect=action.job_id && ['manual','batch'].includes(policy?.source)
       && (action.desired_on ? passedDirectQuality(db,action) : failedDirectQuality(db,action));
-    if(state.paused && !(!action.desired_on && observing) && !manualDirect)return false;
+    if(state.paused && !(!action.desired_on && observing) && !manualDirect && !switching && !restoring)return false;
+    if(action.desired_on && account.manual==='manual_off' && !manualDirect)return false;
     if(policy && policy.policy_rev!==state.policy_rev)return false;
     if(action.rule_id){
       const rule=db.query('SELECT selected,rule_rev FROM rules WHERE rule_id=? AND account_key=?').get(action.rule_id,key);
       if(!rule || (!rule.selected && policy?.source!=='manual') || policy && policy.rule_rev!==rule.rule_rev)return false;
     }
-    if(!action.desired_on && (account.manual==='manual_on' || !holdsFor(db,key).length))return false;
+    if(!singleAction && !action.desired_on && (account.manual==='manual_on' || !holdsFor(db,key).length))return false;
     return true;
   };
   const grabbed=withWrite(db,()=>{
@@ -161,19 +260,25 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
         db.query("UPDATE accounts SET observed_on=?,owner='external' WHERE account_key=?").run(before,key);
       });return;
     }
-    let readback=before;
-    if(action.origin==='auto' && action.desired_on===1 && (passed || !before)){
+    let readback=before,restoreQuota=null;
+    const canWrite=()=>current() && (!restoreQuota || quotaIsCurrent(restoreQuota,statusByKey?.get(key),now()) &&
+      withinCap(db,key,restoreQuota) && !holdsFor(db,key).length);
+    if(action.origin==='auto' && action.desired_on===1 && (passed || !before || singleAction)){
       const model=action.job_id?db.query("SELECT json_extract(options_json,'$.model') AS model FROM jobs WHERE job_id=?").get(action.job_id)?.model:null;
       const snapshot=await host.eligibility(actual,model,{refresh:true});
+      updateStatus?.(key,snapshot);
+      restoreQuota=snapshot.quota;
       if(!current()){settle(db,action,'cancelled',null);return;}
       const allows=snapshot.providerOn===true && snapshot.login==='ok' && snapshot.cooldown==='clear'
-        && requiredWindows(snapshot.quota).every(window=>['ok','unlimited'].includes(window.state));
-      if(!allows || holdsFor(db,key).length || (!passed && getAccount(db,key).owner!=='plugin')) {settle(db,action,'conflict',before,'restore_blocked');return;}
+        && quotaIsCurrent(restoreQuota,statusByKey?.get(key),now())
+        && requiredWindows(restoreQuota).every(window=>['ok','unlimited'].includes(window.state))
+        && withinCap(db,key,restoreQuota);
+      if(!allows || holdsFor(db,key).length || (!passed && !singleAction && getAccount(db,key).owner!=='plugin')) {settle(db,action,'conflict',before,'restore_blocked');return;}
     }
     if(before!==action.desired_on){
       db.query("UPDATE route_actions SET status='sent',before_on=? WHERE action_id=?").run(before,action.action_id);
       wasSent=true;
-      readback=Number((await host.setRouting(key,!!action.desired_on,current,successor||null)).observedOn);
+      readback=Number((await host.setRouting(key,!!action.desired_on,canWrite,successor||null)).observedOn);
     }
     return withWrite(db,()=>{
       if(!current(!action.schedule_action)){settle(db,action,'conflict',readback,'intent_changed');return;}
@@ -183,7 +288,8 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
         const time=now();
         db.query(`UPDATE rules SET next_quality=? WHERE account_key=? AND next_quality<=?
           AND NOT EXISTS(SELECT 1 FROM holds WHERE account_key=rules.account_key)`).run(time+getSettings(db).qualityMinutes*60000,key,time);
-        settle(db,action,'confirmed',readback);return 'reserve_closed';
+        if(readback)db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
+      settle(db,action,'confirmed',readback);return 'reserve_closed';
       }
       const lastReopened=readback===1 && !action.desired_on && wasSent && !db.query(`SELECT 1 FROM accounts
         WHERE host_instance=? AND provider=? AND account_key<>? AND present=1 AND observed_on=1`).get(prior.host_instance,prior.provider,key);
@@ -199,7 +305,7 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
       if(action.origin==='user') {
         manual=readback ? (held ? 'manual_on':'auto') : 'manual_off';
         owner=readback ? 'none':'external';
-      } else if(wasSent || passed){
+      } else if(wasSent || passed || restoring){
         owner=readback ? 'none':'plugin';
         if(readback && passed)manual='auto';
       }
@@ -209,6 +315,9 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
       db.query(`UPDATE accounts SET host_reserve=?,observed_on=?,manual=?,owner=?,override_risk_rev=?,schedule_suspended=?,schedule_override=?,
         import_pending=CASE WHEN ? THEN 0 ELSE import_pending END WHERE account_key=?`)
         .run(Number(lastReopened),readback,manual,owner,manual==='manual_on' ? account.risk_rev:null,suspended,override,Number(directEnable),key);
+      if(singleAction && !readback)db.query('INSERT OR IGNORE INTO single_scope_parked(scope,account_key) VALUES (?,?)').run(scope,key);
+      if(readback || action.origin==='user')db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
+      if(readback && singleAction)startServing(db,key,now());
       settle(db,action,'confirmed',readback);
     });
   } catch(error) {
@@ -224,7 +333,7 @@ export async function dispatchAction(db,host,action,epoch,signal,now=Date.now) {
 export function queueImportStops(db,epoch,now){
   withWrite(db,()=>{
     const pending=db.query(`SELECT a.account_key,a.intent_rev FROM accounts a
-      WHERE a.present=1 AND a.import_pending=1 AND a.observed_on=1
+      WHERE a.present=1 AND a.kind='oauth' AND a.import_pending=1 AND a.observed_on=1
       AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key AND (
         x.status IN ('queued','prepared','sent','uncertain') OR (x.desired_on=0 AND x.intent_rev=a.intent_rev
         AND x.status IN ('refused','conflict') AND x.created_at>?)))`).all(now-60000);

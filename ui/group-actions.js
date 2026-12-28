@@ -61,8 +61,49 @@ export function groupActions(root,view,refresh,afterMove,afterReset){
     menu.firstElementChild.focus({preventScroll:true});
     if(window.scrollX!==scrollLeft || window.scrollY!==scrollTop)window.scrollTo({left:scrollLeft,top:scrollTop,behavior:'instant'});
   }
+  async function reorderSingle(keys,kind){
+    if(!view.data.settings.singleAccount)return;
+    const scopes=new Map((view.data.accounts??[]).map(account=>[account.accountKey,String(account.groupId??'')]));
+    const queues={...(view.data.singleQueues??{})};
+    const touched=new Set();
+    let changed=false;
+    for(const scope of new Set(keys.map(key=>scopes.get(key)).filter(value=>value!==undefined))){
+      const current=view.data.singleCurrents?.[scope]??null;
+      const full=queues[scope]??[];
+      const list=full.filter(key=>key!==current);
+      const picked=new Set(keys.filter(key=>key!==current && scopes.get(key)===scope && list.includes(key)));
+      if(!picked.size)continue;
+      let next=list.slice();
+      if(kind==='top')next=[...list.filter(key=>picked.has(key)),...list.filter(key=>!picked.has(key))];
+      else if(kind==='bottom')next=[...list.filter(key=>!picked.has(key)),...list.filter(key=>picked.has(key))];
+      else if(kind==='up'){
+        for(let index=1;index<next.length;index++)if(picked.has(next[index])&&!picked.has(next[index-1]))[next[index-1],next[index]]=[next[index],next[index-1]];
+      }else if(kind==='down'){
+        for(let index=next.length-2;index>=0;index--)if(picked.has(next[index])&&!picked.has(next[index+1]))[next[index+1],next[index]]=[next[index],next[index+1]];
+      }
+      if(next.every((key,index)=>key===list[index]))continue;
+      queues[scope]=[...(current?[current]:[]),...next];
+      for(const key of full)touched.add(key);
+      changed=true;
+    }
+    if(!changed)return;
+    const replaced=new Set(Object.entries(queues).filter(([scope])=>touched.has(view.data.singleCurrents?.[scope]) || queues[scope]?.some(key=>touched.has(key))).flatMap(([,list])=>list));
+    const singleQueue=[...(view.data.singleQueue??[]).filter(key=>!replaced.has(key)),...replaced];
+    await api.write('settings','PATCH',{expectedRev:view.data.configRev,patch:{singleOrder:'manual',singleQueue}});
+    await refresh();
+  }
   const move=(event,keys,enable)=>openMenu(event,[
     ...(enable?[{name:t('手动启用'),action:enable}]:[]),
+    ...(view.data.settings.singleAccount && keys.some(key=>{
+      const scope=String((view.data.accounts??[]).find(account=>account.accountKey===key)?.groupId??'');
+      const current=view.data.singleCurrents?.[scope]??null;
+      return key!==current && (view.data.singleQueues?.[scope]??[]).includes(key);
+    })?[
+      {name:t("排队置顶"),action:()=>reorderSingle(keys,'top')},
+      {name:t("排队上移"),action:()=>reorderSingle(keys,'up')},
+      {name:t("排队下移"),action:()=>reorderSingle(keys,'down')},
+      {name:t("排队置底"),action:()=>reorderSingle(keys,'bottom')},
+    ]:[]),
     {name:t("使用重置卡"),action:()=>afterReset(keys)},
     ...[...(view.data.groups??[]),{id:null,name:t("未分组")}].map(group=>({
       name:t("移动到{0}", group.name),action:async()=>{await write({action:'assign',id:group.id,accountKeys:keys});afterMove(keys);},

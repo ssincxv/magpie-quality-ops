@@ -18,14 +18,15 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
   const model=body.model.replace(/^codex\//,'');
   const {engine,db,host}=app;
   const settings=getSettings(db);
-  if(!settings.enabled || !settings.dynamicWindow)return failure(503,'window_disabled');
+  if(!settings.enabled || !settings.singleAccount)return failure(503,'single_disabled');
   let signal=AbortSignal.any([request.signal,engine.admission.signal,engine.controller.signal]);
   let lease;
   try {
-    lease=await engine.window.acquire(digest(session).toString('hex'),model,AbortSignal.any([signal,AbortSignal.timeout(120000)]));
+    lease=await engine.single.acquire(model,AbortSignal.any([signal,AbortSignal.timeout(120000)]));
     signal=AbortSignal.any([signal,lease.signal]);
     signal.throwIfAborted();
-    if(appState(db).paused)throw Error('window_disabled');
+    if(appState(db).paused)throw Error('single_disabled');
+    if(!lease.ready())throw Error('single_not_ready');
     const reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,new URL(request.url).pathname);
     const headers=new Headers({'cache-control':'no-store','content-type':reply.headers.get('content-type') || 'application/json'});
     if(!reply.body){lease.release();return new Response(null,{status:reply.status,headers});}
@@ -38,7 +39,7 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
         try {
           const part=await reader.read();
           signal.throwIfAborted();
-          if(part.done){if(reply.ok)lease.noteSuccess?.();release();controller.close();}else {lease.touch();controller.enqueue(part.value);}
+          if(part.done){release();controller.close();}else {lease.touch();controller.enqueue(part.value);}
         } catch(error){release();void reader.cancel().catch(()=>{});controller.error(error);}
       },
       async cancel(){try{await reader.cancel();}finally{release();}},
@@ -46,7 +47,7 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
     return new Response(stream,{status:reply.status,headers});
   } catch(error){
     lease?.release();
-    const code=['window_queue_full','window_no_accounts','window_disabled'].includes(error.message)?error.message:'window_not_ready';
-    return failure(code==='window_queue_full'?429:503,code);
+    const code=['single_queue_full','single_no_accounts','single_disabled'].includes(error.message)?error.message:'single_not_ready';
+    return failure(code==='single_queue_full'?429:503,code);
   }
 }

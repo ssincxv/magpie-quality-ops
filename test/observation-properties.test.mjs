@@ -7,19 +7,19 @@ import {syncAccounts} from '../src/db/catalog.mjs';
 import {observeCycle} from '../src/db/quality-cycle.mjs';
 import {FakeHost} from './support/fakes.mjs';
 
-test('穷举四次观察结果：失败计数等于独立失败桶，只有完整通过或阈值可退出',()=>{
+test('穷举四次观察结果：失败计数等于独立失败桶，单项通过或阈值可退出',()=>{
   const db=openStore(':memory:');
   try{
     syncAccounts(db,new FakeHost().rows,'lab');
     const read=db.query('SELECT failures FROM quality_observations WHERE account_key=?');
-    const outcomes=['fail','limit','unknown','partial','pass'];
+    const outcomes=['fail','limit','unknown','single','pass'];
     const original={quality:'healthy',rest_until:null};
     for(const threshold of [2,3,4])for(let sequence=0;sequence<outcomes.length**4;sequence++){
       db.exec('DELETE FROM quality_observations');
       const plan={probe:true,candy:true,qualityMinutes:2,observationMinutes:1,observationFailureBuckets:threshold};
       const apply=(outcome,minute)=>observeCycle(db,'A',plan,{
-        category:outcome==='partial'?'pass':outcome,
-        evidence:outcome==='pass'?[{item:'probe',outcome:'pass'},{item:'candy',outcome:'pass'}]:[{item:'probe',outcome}],
+        category:outcome==='single'?'pass':outcome,
+        evidence:outcome==='pass'?[{item:'probe',outcome:'pass'},{item:'candy',outcome:'pass'}]:[{item:'probe',outcome:outcome==='single'?'pass':outcome}],
       },minute*60000,original);
       apply('fail',0);
       const buckets=new Set([0]);
@@ -27,7 +27,7 @@ test('穷举四次观察结果：失败计数等于独立失败桶，只有完�
         const outcome=outcomes[Math.floor(sequence/outcomes.length**(minute-1))%outcomes.length];
         const result=apply(outcome,minute);
         if(outcome==='fail')buckets.add(Math.floor(minute/2));
-        if(outcome==='pass' || buckets.size>=threshold){
+        if(outcome==='pass' || outcome==='single' || buckets.size>=threshold){
           expect(result).toBeNull();expect(read.get('A')).toBeNull();break;
         }
         expect(result?.observing).toBe(true);

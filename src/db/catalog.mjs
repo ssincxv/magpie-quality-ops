@@ -7,7 +7,8 @@ import {cycleSettings,recalculateCycles,restSteps} from './quality-cycle.mjs';
 export const appState = db => db.query('SELECT * FROM app_state WHERE singleton=1').get();
 export const getSettings = db => {
   const stored=JSON.parse(appState(db).settings_json);
-  const settings={...defaults,...stored,repository:stored.repository||defaultRepository};
+  for(const key of Object.keys(stored))if(!Object.hasOwn(defaults,key))delete stored[key];
+  const settings={...defaults,...stored,repository:defaultRepository};
   const [,second,third,last]=restSteps(settings);
   return {...settings,secondRestMinutes:second,thirdRestMinutes:third,lastRestMinutes:last};
 };
@@ -20,27 +21,36 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
     const closed=settings && !inAccountHours(settings,now);
     const importReadyAt=settings && (appState(db).catalog_seen || db.query('SELECT 1 FROM accounts LIMIT 1').get())?now+settings.importCooldownMinutes*60000:null;
     if(now!==null)db.exec('UPDATE app_state SET catalog_seen=1 WHERE catalog_seen=0');
-    const previous=db.query(`SELECT count(*) AS total,sum(observed_on=0) AS disabled FROM accounts
-      WHERE host_instance=? AND provider='codex' AND present=1`).get(instance);
     const enabled=rows.filter(row=>row.provider==='codex' && row.observedOn);
-    const fallback=previous.total>0 && previous.disabled===previous.total && enabled.length===1 ? enabled[0].accountKey:null;
+    const fallback=enabled.length===1 ? db.query(`SELECT account_key FROM accounts WHERE account_key=?
+      AND host_instance=? AND provider='codex' AND present=1 AND observed_on=0
+      AND NOT EXISTS(SELECT 1 FROM route_actions action WHERE action.account_key=accounts.account_key
+        AND action.intent_rev=accounts.intent_rev AND action.desired_on=1 AND action.status='uncertain')
+      AND NOT EXISTS(
+        SELECT 1 FROM accounts WHERE host_instance=? AND provider='codex' AND present=1 AND observed_on IS NOT 0)`)
+      .get(enabled[0].accountKey,instance,instance)?.account_key:null;
     db.query('UPDATE accounts SET present=0 WHERE host_instance=?').run(instance);
     const externalChange=db.query(`UPDATE accounts SET intent_rev=intent_rev+1,owner=?,manual=?,override_risk_rev=NULL,
-      schedule_suspended=0,schedule_override=?
+      schedule_suspended=0,schedule_override=?,quota_check_at=NULL
       WHERE account_key=? AND observed_on IS NOT NULL AND observed_on<>? AND NOT EXISTS
       (SELECT 1 FROM route_actions WHERE account_key=accounts.account_key AND status IN ('prepared','sent','uncertain'))`);
     const save = db.query(`INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label,observed_on,owner,import_ready_at,import_pending)
-      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET present=1,label=excluded.label,kind=excluded.kind,observed_on=excluded.observed_on`);
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET present=1,label=excluded.label,kind=excluded.kind,observed_on=excluded.observed_on,
+      import_ready_at=CASE WHEN excluded.kind='oauth' THEN accounts.import_ready_at END,
+      import_pending=CASE WHEN excluded.kind='oauth' THEN accounts.import_pending ELSE 0 END`);
     return rows.map(row=>{
       const current=getAccount(db,row.accountKey);
       const held=!!db.query('SELECT 1 FROM holds WHERE account_key=?').get(row.accountKey);
-      const preserveDisabled=!!current && current.observed_on===0 &&
-        (current.manual==='manual_off' || held);
+      const preserveDisabled=current?.observed_on===0 && current.manual==='manual_off' && !held;
       const known=protectedRouting.has(row.accountKey)?current:null;
-      const reserve=known ? !!known.host_reserve : row.observedOn && (current?.host_reserve===1 || row.accountKey===fallback);
+      const reserve=row.kind==='oauth' && (known ? !!known.host_reserve : row.observedOn && (current?.host_reserve===1 || row.accountKey===fallback));
       const observedOn=known?.observed_on!=null ? !!known.observed_on : row.observedOn && !reserve && !preserveDisabled;
-      if(!known && !reserve && !preserveDisabled)externalChange.run(observedOn ? 'none':'external',observedOn ? held ? 'manual_on':'auto':'manual_off',Number(closed && observedOn),row.accountKey,Number(observedOn));
-      save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',importReadyAt,Number(importReadyAt!==null && row.provider==='codex'));
+      if(!known && !reserve && !preserveDisabled){
+        const manual=!observedOn || held && current?.manual==='manual_off' ? 'manual_off':'auto';
+        externalChange.run(observedOn ? 'none':'external',manual,Number(closed && observedOn && !held),row.accountKey,Number(observedOn));
+      }
+      const readyAt=row.provider==='codex' && row.kind==='oauth'?importReadyAt:null;
+      save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',readyAt,Number(readyAt!==null));
       if(!!current?.host_reserve!==reserve)db.query('UPDATE accounts SET host_reserve=? WHERE account_key=?').run(Number(reserve),row.accountKey);
       return observedOn===row.observedOn?row:{...row,observedOn};
     });
@@ -66,7 +76,7 @@ function resizeActiveRests(db, beforeMinutes, minutes, now) {
 
 export function syncProviderRules(db, catalog, now) {
   const retired=new Set(db.query('SELECT account_key FROM retired_provider_rules').all().map(row=>row.account_key));
-  const keys=catalog.filter(account=>account.provider==='codex' && !retired.has(account.accountKey)).map(account=>account.accountKey);
+  const keys=catalog.filter(account=>account.provider==='codex' && account.kind==='oauth' && !retired.has(account.accountKey)).map(account=>account.accountKey);
   const selected=new Set(db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key));
   if(keys.length!==selected.size || keys.some(key=>!selected.has(key))) {
     selectAccounts(db,appState(db).config_rev,keys,catalog,now);
@@ -84,7 +94,6 @@ export function clearImportCooldown(db,now){
 
 export function saveSettings(db, revision, patch, now=Date.now()) {
   validateSettings(patch);
-  if(patch.repository==='')patch={...patch,repository:defaultRepository};
   return withWrite(db, () => {
     checkRevision(db, revision);
     const before = getSettings(db);
@@ -94,7 +103,7 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     const changed = Object.keys(patch).filter(field => JSON.stringify(before[field]) !== JSON.stringify(settings[field]));
     if (!changed.length) return {settings,configRev:revision};
     const methodsChanged=changed.includes('probe') || changed.includes('candy') || changed.includes('fingerprint');
-    const policy = changed.some(field => ![...cycleSettings,'enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','repository','detectionConcurrency','htmlConcurrency','recoveryMinutes','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
+    const policy = changed.some(field => ![...cycleSettings,'enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
     db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
     if(changed.includes('restMinutes'))resizeActiveRests(db,before.restMinutes,settings.restMinutes,now);
@@ -105,8 +114,14 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
       db.exec("UPDATE route_actions SET status='cancelled' WHERE origin='auto' AND status='queued'");
       if(!settings.enabled)db.exec('DELETE FROM resting_events');
     }
-    if (changed.includes('dynamicWindow')) db.exec("UPDATE jobs SET state='cancelled' WHERE mode='quality' AND source IN ('scheduled','event') AND state IN ('queued','running')");
-    const resetQuality=changed.some(field=>['enabled','dynamicWindow','qualityMinutes'].includes(field));
+    if(changed.includes('singleAccount')){
+      db.exec(`DELETE FROM single_scope_state;
+        UPDATE jobs SET state='cancelled' WHERE state IN ('queued','running');
+        UPDATE route_actions SET status='cancelled' WHERE status='queued' AND origin='auto';
+        UPDATE accounts SET quota_check_at=NULL WHERE account_key IN (SELECT account_key FROM single_scope_parked);`);
+      if(settings.singleAccount)db.exec('DELETE FROM single_scope_parked');
+    }
+    const resetQuality=changed.some(field=>['enabled','singleAccount','qualityMinutes'].includes(field));
     if(methodsChanged){
       db.exec(`UPDATE rules SET rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL WHERE selected=1 AND account_key NOT IN (SELECT account_key FROM group_members);
         UPDATE jobs SET state='cancelled' WHERE state='queued' AND mode='quality' AND account_key NOT IN (SELECT account_key FROM group_members)`);
@@ -133,8 +148,28 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     }
     if(resetQuality || methodsChanged || resetHtml || scopeChanged)restoreImportDue(db);
     if(clearCooldown || resetQuality || methodsChanged || scopeChanged || changed.some(field=>cycleSettings.includes(field)))recalculateCycles(db,settings,now);
+    if(changed.includes('singleAccount') && !settings.singleAccount && settings.enabled)restoreSingleParked(db,settings,now);
     return {settings,configRev:revision+1};
   });
+}
+
+function restoreSingleParked(db,settings,now){
+  const parked=db.query(`SELECT a.*,r.rule_id,c.phase AS quality_phase,c.finished_at AS quality_finished_at FROM single_scope_parked p JOIN accounts a USING(account_key)
+    JOIN rules r USING(account_key) LEFT JOIN quality_cycles c USING(account_key) WHERE a.present=1 AND a.kind='oauth' AND a.provider='codex' AND r.selected=1
+      AND a.host_reserve=0 AND a.observed_on=0 AND a.quality='healthy' AND a.import_pending=0
+      AND a.manual!='manual_off' AND a.owner='plugin'
+      AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key)
+      AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key
+        AND x.status IN ('queued','prepared','sent','uncertain'))`).all();
+  const epoch=appState(db).worker_epoch;
+  for(const row of parked){
+    if(row.quality_phase!=='healthy' || row.quality_finished_at==null)continue;
+    const plan=accountPlan(db,row.account_key,settings);
+    if(!plan.autoEnabled || !(plan.probe||plan.candy||plan.fingerprint))continue;
+    if(!inAccountHours(plan,now) && !row.schedule_override)continue;
+    db.query(`INSERT INTO route_actions(action_id,account_key,rule_id,origin,desired_on,intent_rev,worker_epoch,status,created_at,schedule_action)
+      VALUES(?,?,?,'auto',1,?,?,'queued',?,0)`).run(crypto.randomUUID(),row.account_key,row.rule_id,row.intent_rev,epoch,now);
+  }
 }
 
 export function selectAccounts(db, revision, keys, catalog, now=Date.now()) {

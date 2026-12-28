@@ -21,18 +21,18 @@ export function decideRound(before, items, outcomes, {direct = true} = {}) {
     category = 'fail';
     afterQuality = 'degraded';
     holdsToAdd.push('quality');
+  } else if (direct && has('pass') && !limited) {
+    category = 'pass';
+    afterQuality = 'healthy';
+    holdsToRelease.push('quality','baseline');
   } else if (limited) {
     category = 'limit';
   } else if (unresolvedProbe) {
     afterQuality = 'pending';
-  } else if (direct && outcomes.every(value => value === 'pass')) {
-    category = 'pass';
-    afterQuality = 'healthy';
-    holdsToRelease.push('quality','baseline');
   } else if (outcomes.every(value => ['model_unavailable','not_sent','gate_closed'].includes(value))) {
     category = 'skip';
   }
-  if (unresolvedProbe && !failed) holdsToAdd.push('baseline');
+  if (unresolvedProbe && !failed && category !== 'pass') holdsToAdd.push('baseline');
   if (limited) holdsToAdd.push('limit');
   return {category, afterQuality, holdsToAdd, holdsToRelease, evidence};
 }

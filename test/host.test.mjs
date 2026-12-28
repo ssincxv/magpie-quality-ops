@@ -8,6 +8,18 @@ import {detectionHeaders} from '../src/host/detection-session.mjs';
 import {quotaEstimates} from '../src/host/quota-estimates.mjs';
 import {readHtmlStream} from '../src/host/html-stream.mjs';
 
+test('quota snapshot isolates malformed windows from healthy accounts',async()=>{
+  const accounts=['one','two'].map(user=>({accountKey:user,provider:'codex',kind:'oauth',user}));
+  const now=Date.now();
+  for(const invalid of [null,{name:42},{name:'week',resetsAt:{toString:null}}]){
+    const data=accounts.map(({user},index)=>({provider:'codex',user,readAt:new Date(now).toISOString(),
+      windows:index?[invalid]:[{name:'week',used:10}]}));
+    const snapshot=await MagpieHost.prototype.quotaSnapshot.call({now:()=>now,json:async()=>({data})},accounts);
+    expect(snapshot.get('one').quota.week.state).toBe('ok');
+    expect(snapshot.get('two').quota.week.state).toBe('unknown');
+  }
+});
+
 const now = Date.UTC(2026,11,3);
 const row = {id:'test',provider:'codex',pin:'codex/test',on:false,kind:'account',user:'test@example.test',models:[{id:'codex/demo',reasoning_levels:['high']}]};
 const [account] = listChatGptAccounts({data:[row]},'lab');
@@ -23,27 +35,97 @@ test('用本机账本按账号和窗口估算总费用，不发模型请求',asy
   expect(estimates([account],status).size).toBe(0);
   expect(estimates([account],status).size).toBe(0);
   await Bun.sleep(0);
-  expect(requests).toEqual(['/v1/magpie/usage/requests?period=30d&provider=codex&via=gateway&limit=500&offset=0']);
+  expect(requests).toEqual(['/v1/magpie/usage/requests?period=30d&provider=codex&via=through&limit=500&offset=0']);
   expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt,usd:8},{...windows[1],readAt,usd:12}]);
   expect(estimates([account,{...account,accountKey:'other'}],status).size).toBe(0);
   rows=[usage(-1,2,{priced:false}),usage(-4,4)];
   time+=61000;
-  expect(estimates([account],status).size).toBe(0);
+  const amounts=()=>estimates([account],status).get(account.accountKey)?.map(item=>item.usd);
+  expect(amounts()).toEqual([8,12]);
   await Bun.sleep(0);
-  expect(estimates([account],status).size).toBe(0);
+  expect(amounts()).toEqual([8,12]);
+  rows=[usage(-1,3),usage(-4,5)];
+  time+=61000;
+  expect(amounts()).toEqual([8,12]);
+  await Bun.sleep(0);
+  expect(amounts()).toEqual([12,16]);
+  windows[0].used=0;
+  expect(amounts()).toEqual([16]);
+  windows[0].used=1;
+  expect(amounts()).toEqual([16]);
 });
 
-test('账本达到页数上限时，只估算已覆盖完整时间范围的额度窗口',async()=>{
+test('两个窗口独立重置，未计价只沿用同一套餐同一窗口的估算',async()=>{
+  const hour=3600000;
+  let time=now,priced=true;
+  const windows=[{label:'5 小时',resetAt:now+hour,used:4},{label:'周额度',resetAt:now+2*hour,used:20}];
+  const report={readAt:now,plan:'plus',windows};
+  const status=new Map([[account.accountKey,{quota:{report}}]]);
+  const estimates=quotaEstimates(async()=>({total:1,offset:0,rows:[{t:new Date(time-1000).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced,cost:2}]}),()=>time);
+  const read=()=>estimates([account],status).get(account.accountKey)?.map(item=>item.usd)??[];
+  const advance=async()=>{time+=hour;report.readAt=time;read();await Bun.sleep(0);return read();};
+  read();await Bun.sleep(0);expect(read()).toEqual([50,10]);
+  priced=false;windows[0].resetAt+=5*hour;windows[0].used=1;
+  expect(await advance()).toEqual([10]);
+  windows[1].resetAt+=168*hour;
+  expect(await advance()).toEqual([]);
+  priced=true;expect(await advance()).toEqual([200,10]);
+  report.plan='pro';expect(read()).toEqual([]);
+  priced=false;expect(await advance()).toEqual([]);
+});
+
+test('旧账本读取晚于归零返回时不回填旧金额',async()=>{
+  const window={label:'5 小时',resetAt:now+3600000,used:10};
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows:[window]}}}]]);
+  const pending=Promise.withResolvers();
+  const estimates=quotaEstimates(()=>pending.promise,()=>now);
+  const read=()=>estimates([account],status).size;
+  expect(read()).toBe(0);window.used=0;expect(read()).toBe(0);
+  pending.resolve({total:1,offset:0,rows:[{t:new Date(now-1000).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1}]});
+  await Bun.sleep(0);window.used=2;expect(read()).toBe(0);
+});
+
+test('多账号周账本超过一万六千条，按账号汇总并在覆盖窗口后停止翻页',async()=>{
+  const resetAt=now+168*3600000-16500*1000;
+  const windows=[{label:'周额度',resetAt,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
+  let pages=0;
+  const estimates=quotaEstimates(async path=>{
+    const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
+    pages++;
+    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-(offset+index)*1000).toISOString(),provider:'codex',providerAccount:index%2?'other':account.user,status:200,priced:true,cost:1}));
+    return {rows,offset,total:40000};
+  },()=>now);
+  estimates([account],status);await Bun.sleep(0);
+  expect(estimates([account],status).get(account.accountKey)?.[0].usd).toBe(16502);
+  expect(pages).toBe(34);
+});
+
+test('周账本翻页中断仍显示完整的五小时估算',async()=>{
+  const minute=60000,resetAt=now+240*minute;
+  const windows=[{label:'5 小时',resetAt,used:25},{label:'周额度',resetAt,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
+  const estimates=quotaEstimates(async path=>{
+    if(!path.endsWith('offset=0'))throw Error('timeout');
+    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-index*minute).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1}));
+    return {offset:0,rows,total:2500};
+  },()=>now);
+  estimates([account],status);await Bun.sleep(0);
+  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt:now,usd:244}]);
+});
+
+test('翻页时新增网关请求不重复计费，周额度覆盖超过两千条记录',async()=>{
   const minute=60000,resetAt=now+5*60*minute;
   const windows=[{label:'5 小时',resetAt:resetAt-60*minute,used:25},{label:'周额度',resetAt,used:50}];
   const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
   const estimates=quotaEstimates(async path=>{
     const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
-    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-(offset+index)*minute).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1}));
-    return {offset,rows,total:2500};
+    const added=offset?1:0,total=2500+added;
+    const rows=Array.from({length:Math.min(500,total-offset)},(_,index)=>({t:new Date(now-(offset+index-added)*minute).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1}));
+    return {offset,rows,total};
   },()=>now);
   estimates([account],status);await Bun.sleep(0);
-  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt:now,usd:244}]);
+  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt:now,usd:244},{...windows[1],readAt:now,usd:5000}]);
 });
 
 test('额度估算只计窗口闭区间内已定价的同账号成功请求',async()=>{

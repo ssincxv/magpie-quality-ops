@@ -4,6 +4,7 @@ The original project code is distributed under the MIT License. The files identi
 
 | Component | Use | License and notice shipped with the package |
 | --- | --- | --- |
+| [Geist](https://github.com/vercel/geist-font) | Settings typography, Latin variable font via @fontsource-variable/geist 6.0.0 | SIL OFL 1.1. See [Geist-LICENSE.txt](ui/Geist-LICENSE.txt). |
 | [Dubias](https://github.com/Ikaleio/dubias) | Model fingerprint scoring and reference bank | MIT. See node_modules/lmfpd-sdk/LICENSE and node_modules/lmfpd-data/LICENSE. |
 | [UI Moments Strength Meter](https://github.com/guanmo-ai/ui-moments/blob/main/gallery/originals/inputs.html) | Adapted strength meter behavior and styles | MIT. See [UI-Moments-LICENSE.txt](ui/UI-Moments-LICENSE.txt). |
 | [useAnimations Refresh V2](https://useanimations.com/icons/refresh-v2) | Adapted refresh icon and animation | MIT. See [UseAnimations-LICENSE.txt](ui/UseAnimations-LICENSE.txt). |

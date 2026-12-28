@@ -176,7 +176,7 @@ test('HTML 请求超时与截图失败分别记入历史',async()=>{
   } finally {await engine.stop();db.close();}
 });
 
-test('组合要求下 A 单项通过仍停用，完整复测恢复；未选择的 B 可以单独检测', async()=>{
+test('组合要求下 A 单项通过恢复；未选择的 B 可以单独检测', async()=>{
   const {db,host,run}=await fixture();
   try {
     host.textReply={outcome:'completed',text:'18'};
@@ -184,7 +184,7 @@ test('组合要求下 A 单项通过仍停用，完整复测恢复；未选择�
     expect(getAccount(db,'A')).toMatchObject({quality:'degraded',owner:'plugin',observed_on:0});
     host.textReply={outcome:'completed',text:'21'};
     await run();
-    expect(getAccount(db,'A')).toMatchObject({quality:'degraded',observed_on:0});
+    expect(getAccount(db,'A')).toMatchObject({quality:'healthy',observed_on:1});
     await run('quality');await run('probe','B');
     expect(host.writes).toEqual([['A',false],['A',true]]);
     expect(host.calls).toEqual([['A','candy'],['A','candy'],['A','probe'],['A','candy'],['B','probe']]);
@@ -216,9 +216,9 @@ test('超过两次上限时探针零发送，糖果结果仍影响组合',async(
     host.capabilities.probe={maxWire:3,coversHostRetries:true,accountBoundVerdict:true};
     await run('quality','A','batch');
     expect(host.calls).toEqual([['A','candy']]);
-    expect(host.writes).toEqual([['A',false]]);
+    expect(host.writes).toEqual([]);
     expect(listHistory(db).items[0].evidence.map(sample=>sample.outcome)).toEqual(['unknown','pass']);
-    expect(listHistory(db).items[0].category).toBe('unknown');
+    expect(listHistory(db).items[0].category).toBe('pass');
     host.textReply={outcome:'completed',text:'18'};
     await run('quality','A','batch');
     expect(host.calls).toEqual([['A','candy'],['A','candy']]);
@@ -261,6 +261,9 @@ test('手动启用后检测降智会保持质量隔离和关闭调度',async()=>
     expect(db.query("SELECT 1 FROM holds WHERE account_key='A' AND reason='quality'").get()).toBeTruthy();
     host.rows[0].observedOn=true;
     await engine.reload();
+    expect(getAccount(db,'A')).toMatchObject({observed_on:1,manual:'auto',quality:'degraded'});
+    await drain();
+    expect(host.rows[0].observedOn).toBe(false);
     expect(getAccount(db,'A').observed_on).toBe(0);
   }finally{await engine.stop();db.close();}
 });

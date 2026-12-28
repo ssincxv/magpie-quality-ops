@@ -21,7 +21,7 @@ test('指纹需要三份有效样本和足够的置信度',()=>{
   }
   for(const value of [49,101,85.5,'99'])expect(()=>validateSettings({fingerprintConfidence:value})).toThrow();
   const items=['probe','candy','fingerprint'];
-  expect(decideRound('degraded',items,['pass','pass','unknown']).holdsToRelease).toEqual([]);
+  expect(decideRound('degraded',items,['pass','pass','unknown']).holdsToRelease).toEqual(['quality','baseline']);
   expect(decideRound('healthy',items,['pass','pass','fail']).holdsToAdd).toContain('quality');
 });
 test('本地移除与恢复可跨重启，移除的目标零请求',async()=>{
@@ -35,6 +35,7 @@ test('本地移除与恢复可跨重启，移除的目标零请求',async()=>{
     removeFingerprint(db,id);
     db.close();db=openStore(file);
     expect(enabled()).toBe(false);
+    expect(fingerprintCatalog(db).models.find(model=>model.id===id).status).toBe('excluded');
     expect(await runFingerprint({db,settings:{model:id}})).toMatchObject({code:'fingerprint_removed',wireRequestCount:0});
     expect(()=>removeFingerprint(db,'bad-id')).toThrow();
     const manifest=await Bun.file(new URL(import.meta.resolve('lmfpd-data/bundle.json'))).json();
@@ -91,7 +92,7 @@ test('目录同步只读清单，新模型默认待下载，断网保留目录',
       return Response.json(manifest);
     });
     expect(result.online).toBe(true);
-    expect(result.models.at(-1)).toMatchObject({id:'new-model',enabled:false,available:true});
+    expect(result.models.at(-1)).toMatchObject({id:'new-model',enabled:false,status:'missing',available:true});
     const offline=await syncFingerprintCatalog(db,async()=>{throw Error('offline');});
     expect(offline.online).toBe(false);
     expect(offline.models).toEqual(result.models);

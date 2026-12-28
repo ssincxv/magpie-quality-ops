@@ -2,9 +2,7 @@ export const cycleSettings=['restEnabled','restMinutes','secondRestMinutes','thi
 
 export function observeCycle(db,key,plan,result,finished,original){
   const active=db.query('SELECT * FROM quality_observations WHERE account_key=?').get(key);
-  const required=['probe','candy','fingerprint'].filter(item=>plan[item]);
-  const complete=result.category==='pass' && required.length && required.every(item=>result.evidence.some(sample=>sample.item===item && sample.outcome==='pass'));
-  if(complete && active){
+  if(result.category==='pass'){
     db.query('DELETE FROM quality_observations WHERE account_key=?').run(key);
     return null;
   }
@@ -23,7 +21,7 @@ export function observeCycle(db,key,plan,result,finished,original){
     return null;
   }
   const deadline=finished+plan.observationMinutes*60000;
-  const due=active?.next_at>finished?Math.min(active.next_at,deadline):deadline;
+  const due=!plan.singleAccount && active?.next_at>finished?Math.min(active.next_at,deadline):deadline;
   if(failed && original.import_ready_at>finished){
     db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(key);
   }
@@ -31,11 +29,9 @@ export function observeCycle(db,key,plan,result,finished,original){
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET
     last_bucket=excluded.last_bucket,failures=excluded.failures,next_at=excluded.next_at,bucket_state=excluded.bucket_state`)
     .run(key,started,width,Math.max(active?.last_bucket??0,failed?bucket:0),failures,due,JSON.stringify(buckets));
-  result.afterQuality=original.quality;
+  result.afterQuality=failed?'degraded':original.quality;
   result.holdsToRelease=[];
-  const partial=result.category==='pass';
-  if(partial)for(const sample of result.evidence)sample.partial=true;
-  return {passed:false,partial,rest:original.rest_until,due,observing:true,first:!active};
+  return {passed:false,rest:original.rest_until,due,observing:true,first:!active};
 }
 
 export function restSteps(settings){
@@ -54,62 +50,50 @@ export function readCycle(db,key){
 
 function nextDue(settings,phase,finished,rest){
   const minutes=phase==='retry'?settings.unknownRetryMinutes:settings.qualityMinutes;
+  if(settings.singleAccount && phase==='degraded')return Math.max(rest??0,finished+settings.minimumRestMinutes*60000);
   if(phase==='degraded' && rest!==null)return rest;
   return Math.max(rest??0,finished+minutes*60000);
 }
 
-export function updateCycle(db,job,plan,result,finished,original){
+export function updateCycle(db,job,plan,result,finished,original,wasObserving=false){
   const key=job.account_key;
   const prior=readCycle(db,key);
   const required=['probe','candy','fingerprint'].filter(item=>plan[item]);
-  const complete=required.length>0 && required.every(item=>result.evidence.some(sample=>sample.item===item && sample.outcome==='pass'));
-  const partial=result.category==='pass' && !complete;
-  const passed=result.category==='pass' && complete;
   const failed=result.category==='fail';
   const manual=['manual','batch'].includes(job.source);
-  const importWaiting=!!original.import_pending || (original.import_ready_at??0)>finished;
-  const earlyPartial=partial && manual && importWaiting && !prior?.failures && !prior?.blocker;
-  let failures=prior?.failures??(original.quality==='degraded'?1:0);
+  const passed=result.category==='pass';
+  let failures=prior?.failures??(original.quality==='degraded' && !wasObserving?1:0);
   let rest=plan.restEnabled?original.rest_until:null;
   let restStarted=prior?.rest_started_at??null;
   let phase=prior?.phase??(failures?'degraded':'pending');
   let blocker=null;
   let anchor=finished;
-  if(partial){
-    result.afterQuality=original.quality;
-    result.holdsToRelease=[];
-    for(const sample of result.evidence)sample.partial=true;
-    if((original.import_pending && !earlyPartial) || !manual || prior?.blocker)return {passed:false,rest,partial:true};
-    if(failures){
-      restStarted=finished;
-      rest=plan.restEnabled?finished+failureDelay(plan,failures):null;
-    }
-  }else if(passed){
+  if(passed){
     failures=0;rest=null;restStarted=null;phase='healthy';
   }else if(failed){
     failures++;phase='degraded';restStarted=finished;
     rest=plan.restEnabled?finished+failureDelay(plan,failures):null;
   }else{
     if(failures)result.afterQuality='degraded';
+    if(plan.singleAccount && manual && failures){
+      restStarted=finished;
+      rest=plan.restEnabled?finished+failureDelay(plan,failures):null;
+    }
     if(result.skipReason==='login_required')blocker='login';
     else if(result.category==='limit' || result.skipReason==='known_429')blocker='limit';
-    else if(['quota5h_full','quota_week_full','quota_month_full'].includes(result.skipReason))blocker='quota';
-    if(blocker)anchor=prior?.finished_at??finished;
+    else if(['quota5h_full','quota_week_full','quota_month_full','usage_cap_reached'].includes(result.skipReason))blocker='quota';
+    if(blocker)anchor=plan.singleAccount&&manual?finished:prior?.finished_at??finished;
     else phase='retry';
   }
   db.query(`INSERT INTO quality_cycles(account_key,failures,phase,finished_at,blocker,rest_started_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(account_key) DO UPDATE SET failures=excluded.failures,phase=excluded.phase,
-    finished_at=excluded.finished_at,blocker=excluded.blocker,rest_started_at=excluded.rest_started_at`).run(key,failures,phase,anchor,blocker,restStarted);
-  if((earlyPartial || passed || failed) && original.import_ready_at!=null){
+    finished_at=excluded.finished_at,activated_at=NULL,blocker=excluded.blocker,rest_started_at=excluded.rest_started_at`).run(key,failures,phase,anchor,blocker,restStarted);
+  if((passed || failed) && original.import_ready_at!=null){
     db.query('UPDATE accounts SET import_ready_at=NULL WHERE account_key=?').run(key);
   }
-  const importFloor=passed || failed || earlyPartial?0:original.import_ready_at??0;
+  const importFloor=passed || failed?0:original.import_ready_at??0;
   const due=blocker?null:Math.max(importFloor,nextDue(plan,phase,anchor,rest));
   if(job.rule_id && plan.enabled && plan.autoEnabled && required.length){
-    if(partial){
-      db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='quality' AND state='queued'
-        AND source='scheduled' AND coalesce(json_extract(options_json,'$.channel'),'direct')='direct'`).run(finished,key);
-    }
     db.query('UPDATE rules SET next_quality=? WHERE rule_id=? AND selected=1').run(due,job.rule_id);
   }
   if(passed){
@@ -117,7 +101,7 @@ export function updateCycle(db,job,plan,result,finished,original){
     db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='quality' AND state='queued'
       AND source IN ('scheduled','event') AND coalesce(json_extract(options_json,'$.channel'),'direct')='direct'`).run(finished,key);
   }
-  return {passed,rest,due,partial};
+  return {passed,rest,due};
 }
 
 export function recalculateCycles(db,settings,now,{restart=false}={}){
@@ -156,8 +140,9 @@ export function recalculateCycles(db,settings,now,{restart=false}={}){
         WHERE account_key=?`).run(rest,row.rest_until,rest??now,row.account_key);
     }
     if(row.next_quality===null)continue;
-    let due=row.blocker?null:nextDue(settings,row.phase,row.finished_at,rest);
-    if(restart && due!==null && due<=now && row.phase==='healthy')due=staleImport?now:now+settings.qualityMinutes*60000;
+    const anchor=settings.singleAccount && row.phase==='healthy'?row.activated_at??row.finished_at:row.finished_at;
+    let due=row.blocker?null:nextDue(settings,row.phase,anchor,rest);
+    if(restart && !settings.singleAccount && due!==null && due<=now && row.phase==='healthy')due=staleImport?now:now+settings.qualityMinutes*60000;
     if(due!==null)due=Math.max(row.import_ready_at??0,due);
     db.query('UPDATE rules SET next_quality=? WHERE account_key=?').run(due,row.account_key);
   }

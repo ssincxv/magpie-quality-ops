@@ -34,6 +34,14 @@ function displayResets(resets) {
 
 export function readQuota(cards, account, now, quotaSince = null) {
   const unknown = {five:unknownWindow(),week:unknownWindow()};
+  try{return parseQuota(cards,account,now,quotaSince,unknown);}
+  catch(error){
+    if(error instanceof TypeError || error instanceof RangeError)return unknown;
+    throw error;
+  }
+}
+
+function parseQuota(cards,account,now,quotaSince,unknown){
   if (!Array.isArray(cards?.data) || !account.user) return unknown;
   const matches = cards.data.filter(row => row?.provider === account.provider && !row.from && typeof row.user === 'string'
     && row.user.toLowerCase() === account.user.toLowerCase());
@@ -41,6 +49,7 @@ export function readQuota(cards, account, now, quotaSince = null) {
   const card = matches[0];
   const readAt = Date.parse(card.readAt ?? card.asOf);
   if (card.error || card.readError || !Number.isFinite(readAt) || readAt > now || !Array.isArray(card.windows)) return unknown;
+  if(card.windows.some(window=>typeof window?.name!=='string' || !window.name.trim()))return unknown;
   const report = {readAt, windows:card.windows.map(displayWindow).filter(Boolean)};
   const resetInfo=account.provider==='codex' && account.kind==='oauth' && displayResets(card.resets);
   if(resetInfo)report.resets=resetInfo;
@@ -79,6 +88,13 @@ export function requiredWindowKeys(quota) {
 }
 
 export const requiredWindows=quota=>requiredWindowKeys(quota).map(key=>quota[key]);
+
+export function quotaIsCurrent(quota,status,now){
+  const readAt=quota.report?.readAt;
+  if(Number.isFinite(status?.quotaReadAt) && !(readAt>=status.quotaReadAt))return false;
+  if(Number.isFinite(readAt) && (readAt>now || now-readAt>60000))return false;
+  return requiredWindows(quota).every(window=>!Number.isFinite(window.resetAt) || window.resetAt>now);
+}
 
 export function readHostStatus(payload, account, model, now) {
   const unknown = {login:'unknown', cooldown:'unknown', until:null, providerOn:null};

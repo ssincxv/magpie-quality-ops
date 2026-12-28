@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appState, getAccount, getRule, getSettings } from '../db/catalog.mjs';
 import { withWrite } from '../db/open.mjs';
-import { accountPlan } from '../db/groups.mjs';
+import { accountPlan, accountScope } from '../db/groups.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 
 export function onceWithState(db, requestId, payload, now, operation) {
@@ -71,19 +71,26 @@ export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=n
     const state=appState(db);
     if (state.worker_epoch !== epoch) return null;
     const busy=new Map(activeAccounts);
-    for(const row of db.query("SELECT account_key,mode FROM jobs WHERE state='running'").all())busy.set(row.account_key,row.mode);
+    const running=db.query(`SELECT j.account_key,j.mode,coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=j.account_key),'') AS scope
+      FROM jobs j WHERE j.state='running'`).all();
+    for(const row of running)busy.set(row.account_key,row.mode);
+    const busyScopes=new Set(running.map(row=>row.scope));
+    for(const key of activeAccounts.keys())busyScopes.add(accountScope(db,key));
     const html=[...busy.values()].filter(mode=>mode==='html').length;
-    const qualityReady=busy.size-html<settings.detectionConcurrency;
-    const htmlReady=html<settings.htmlConcurrency;
+    const qualityReady=settings.singleAccount || busy.size-html<settings.detectionConcurrency;
+    const htmlReady=settings.singleAccount || html<settings.htmlConcurrency;
     if(!qualityReady && !htmlReady)return null;
     const open=inAccountHours(settings,now);
+    const scope=`coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=j.account_key),'')`;
     const job=db.query(`SELECT j.* FROM jobs j WHERE j.state='queued' AND due_at<=?
       AND ((mode='quality' AND ? AND (? OR j.source IN ('manual','batch'))) OR (mode='html' AND ?)) AND account_key NOT IN (SELECT value FROM json_each(?))
+      AND (NOT ? OR ${scope} NOT IN (SELECT value FROM json_each(?)))
       AND EXISTS(SELECT 1 FROM accounts a WHERE a.account_key=j.account_key AND (? OR a.schedule_override=1)
         AND (a.import_pending=0 OR a.observed_on=0)
         AND (j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))
       ORDER BY CASE WHEN source IN ('manual','batch') THEN 0 WHEN source='event' THEN 1 ELSE 2 END,due_at,rowid LIMIT 1`)
-      .get(now,Number(qualityReady),Number(!state.paused),Number(htmlReady),JSON.stringify([...busy.keys()]),+open,now);
+      .get(now,Number(qualityReady),Number(!state.paused),Number(htmlReady),JSON.stringify([...busy.keys()]),
+        Number(settings.singleAccount),JSON.stringify([...busyScopes]),+open,now);
     if (!job) return null;
     db.query("UPDATE jobs SET state='running',worker_epoch=?,lease_until=? WHERE job_id=?").run(epoch,now+180000,job.job_id);
     return {...job,state:'running',worker_epoch:epoch};

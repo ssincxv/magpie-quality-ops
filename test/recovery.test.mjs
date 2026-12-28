@@ -53,9 +53,9 @@ for(const providerOn of [true,false,null])test('糖果通过后重新核对供�
   if(providerOn!==true)expect(db.query("SELECT reason_code FROM route_actions WHERE desired_on=1").get()?.reason_code).toBe('restore_blocked');
 }));
 
-for(const dynamicWindow of [false,true])test('满血巡检到期时标识限流，宿主解除后只补测一轮 '+dynamicWindow,()=>lab(async({db,engine,host,clock,drain})=>{
+test('满血巡检到期时标识限流，宿主解除后只补测一轮',()=>lab(async({db,engine,host,clock,drain})=>{
   clock.advance(firstCandy-clock.now());
-  saveSettings(db,3,{qualityMinutes:2,dynamicWindow},clock.now());
+  saveSettings(db,3,{qualityMinutes:2},clock.now());
   engine.submit({source:'manual',accountKey:'A',mode:'candy',requestId:'candy'});await drain();
   expect(getRule(db,'A').next_quality).toBe(firstCandy+120000);
   host.status.cooldown='active';host.status.until=firstCandy+3600000;
@@ -220,6 +220,23 @@ test('只有周额度的账号可运行探针，周额度耗尽后停用，新�
   clock.advance(60000);readAt=clock.now();await drain();expect(host.writes).toEqual([['A',false],['A',true]]);
 }));
 
+test('官方额度提前恢复且宿主解除 429 后不等旧截止时间即自动复测',()=>lab(async({db,engine,host,clock,drain})=>{
+  const normal=host.status;
+  host.eligibility=async account=>account.accountKey==='A'?structuredClone(host.status):normal;
+  host.status={...normal,cooldown:'active',until:clock.now()+3600000,quota:{...normal.quota,five:{state:'full'}}};
+  engine.updateAccountStatus('A',host.status);
+  await drain();
+  expect(getAccount(db,'A').observed_on).toBe(0);
+  host.status.quota=normal.quota;
+  clock.advance(60000);await drain();
+  const checks=()=>host.calls.filter(([key])=>key==='A');
+  expect(checks()).toHaveLength(0);
+  host.status=normal;
+  clock.advance(60000);await drain();
+  expect(checks()).toEqual([['A','candy']]);
+  expect(getAccount(db,'A').observed_on).toBe(1);
+}));
+
 test('429 到期后先复测，静置不会直接恢复调度',()=>lab(async({db,engine,host,clock,drain})=>{
   host.textReply={outcome:'limit',code:'upstream_429'};
   engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:'limited'});await drain();
@@ -248,17 +265,18 @@ test('配置真实发行源后才比较版本和生成该仓库的链接',async(
   }
 });
 
-test('新设置与旧版空仓库使用官方默认源，自定义源保留',()=>{
+test('官方仓库固定，忽略旧自定义源并拒绝修改',()=>{
   const db=openStore(':memory:');
   try{
     const update=db.query('UPDATE app_state SET settings_json=?');
-    for(const stored of [{},{repository:''}]){
+    for(const stored of [{},{repository:''},{repository:'owner/old-release'}]){
       update.run(JSON.stringify(stored));
       expect(getSettings(db).repository).toBe('ssincxv/magpie-quality-ops');
     }
-    const custom=saveSettings(db,1,{repository:'owner/custom-release'});
-    expect(getSettings(db).repository).toBe('owner/custom-release');
-    expect(saveSettings(db,custom.configRev,{repository:''}).settings.repository).toBe('ssincxv/magpie-quality-ops');
+    for(const repository of ['owner/custom-release','',null]){
+      expect(()=>saveSettings(db,1,{repository})).toThrow('invalid_setting:repository');
+    }
+    expect(getSettings(db).repository).toBe('ssincxv/magpie-quality-ops');
   }finally{db.close();}
 });
 

@@ -159,9 +159,6 @@ export function apiHandler(app,port,pageAccess) {
         if(activity?.size)storeAccountSpeeds(db,activity);
         const estimates=online?app.host.quotaEstimates?.(engine.catalog,engine.statusByKey):null;
         const settings=getSettings(db);
-        const windowRoles=settings.enabled && settings.dynamicWindow ? engine.window.roles() : new Map();
-        const roleCounts={active:0,retained:0,reserve:0};
-        for(const role of windowRoles.values())roleCounts[role]++;
         const activeManualModes=new Map(),activeHtml=new Map(),activeQuality=new Map();
         for(const {account_key,mode,state,source,request_id,options_json} of db.query(`SELECT account_key,mode,state,source,request_id,options_json
           FROM jobs WHERE state IN ('queued','running')`).iterate()){
@@ -183,6 +180,7 @@ export function apiHandler(app,port,pageAccess) {
           FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`);
         const accounts=[];
         const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
+        const single=settings.singleAccount?engine.single.overview(settings,observedAt):null;
         let nextQualityAt=null;
         for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
@@ -202,8 +200,10 @@ export function apiHandler(app,port,pageAccess) {
           const followUp=observation || account.import_pending || ['retry','degraded'].includes(account.phase);
           const holds=holdsFor(db,key);
           const blocker=account.blocker || (!followUp && holds.includes('limit')?'limit':null);
-          const due=scheduled.has(key) && !account.host_reserve && (!blocker || observation)?observation?.next_at??account.next_quality:null;
-          if(due!==null && (!settings.dynamicWindow || followUp) && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
+          const singleRow=single?.accounts.get(key);
+          const due=single?(scheduled.has(key)&&(!account.host_reserve || account.import_pending)?singleRow?.nextAt??null:null):
+            scheduled.has(key) && !account.host_reserve && (!blocker || observation)?observation?.next_at??account.next_quality:null;
+          if((!single || singleRow?.state==='current') && due!==null && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
           const routing=account.observed_on===0?latestEnable.get(key,account.intent_rev):null;
           const last=evidence.get(key),latestPicture=picture.get(key);
           accounts.push({accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
@@ -217,23 +217,17 @@ export function apiHandler(app,port,pageAccess) {
             scheduleSuspended:!!account.schedule_suspended,outsideAccountHours:!hoursOpen && !account.schedule_override,
             importReadyAt:account.import_ready_at>observedAt?account.import_ready_at:null,
             importPending:!!account.import_pending,
+            singleState:singleRow?.state??null,singlePosition:singleRow?.position??null,
             htmlAutoState:settings.htmlAuto?activeHtml.get(key)??null:null,activeManualModes:activeManualModes.get(key)??[],
             concurrency:concurrency?.get(key)??null,activity:activity?.get(key)?.display??null,
-            lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},windowRole:windowRoles.get(key)??null,
+            lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},
             latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
             quota:status?.quota ?? null,resetCredits:status?.resetCredits??null,login:status?.login ?? 'unknown',
             latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null,
             latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated});
         }
-        if(settings.enabled && settings.dynamicWindow){
-          for(const [key,slot] of engine.window.slots){
-            if(!scheduled.has(key))continue;
-            const due=Math.max(slot.readyUntil,slot.retryAt);
-            if(due>observedAt && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
-          }
-        }
         const lastScheduled=db.query("SELECT category,finished_at FROM history WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC LIMIT 1").get();
-        return json({accounts,online,nextQualityAt,lastScheduled,windowStatus:{...roleCounts,targets:windowRoles.size,waiting:engine.window.waiters.size,trace:engine.window.traceStatus,port},settings,configRev:appState(db).config_rev,capabilities:{...app.host.capabilities,html:!!engine.render,accountConcurrencyMax:app.host.setAccountConcurrency?maxAccountConcurrency:null},
+        return json({accounts,online,nextQualityAt,lastScheduled,settings,singleCurrentKey:single?.currentKey??null,singleQueue:single?.queue??[],singleCurrents:single?.currents??{},singleQueues:single?.queues??{},configRev:appState(db).config_rev,capabilities:{...app.host.capabilities,html:!!engine.render,accountConcurrencyMax:app.host.setAccountConcurrency?maxAccountConcurrency:null},
           groups:listGroups(db),selectedKeys:db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key)});
       }
       if(path==='/api/settings') {
@@ -307,7 +301,9 @@ export function apiHandler(app,port,pageAccess) {
         if(!app.host.setAccountConcurrency)throw Error('account_concurrency_unavailable');
         const {limit}=body;
         if(limit!==null && (!Number.isSafeInteger(limit) || limit<0 || limit>maxAccountConcurrency))return fail('invalid_account_concurrency',422);
-        return json(await app.host.setAccountConcurrency(segments[3],limit,engine.controller.signal));
+        const reading=await app.host.setAccountConcurrency(segments[3],limit,engine.controller.signal);
+        engine.single.reading=null;
+        return json(reading);
       }
       if(segments[2]==='accounts') return json(userAction(db,segments[3],body.enabled,body.expectedIntentRev,body.requestId,now()),202);
       if(path==='/api/history') {

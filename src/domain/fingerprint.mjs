@@ -45,8 +45,10 @@ export function fingerprintCatalog(db){
   const models=Array.from(ids,id=>{
     const local=installed.get(id);
     const enabled=!!local && !removed.has(id);
+    const excluded=removed.has(id);
     const model=enabled?local.model:latest.get(id)??local.model;
     return {id,name:model.display_name,family:model.family_name,samples:model.response_count,enabled,
+      installed:!!local,removed:excluded,status:enabled?'enabled':excluded?'excluded':'missing',
       installedAt:enabled?local.bank.built_at:null,available:!remote || latest.has(id),
       outdated:enabled && latest.has(id) && fileOf(local.bank).sha256!==fileOf(remote).sha256};
   });

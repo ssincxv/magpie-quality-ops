@@ -80,8 +80,48 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
     await page.locator('[data-close-account]').click();
     expect(await box.isChecked()).toBe(true);
     const settings=page.locator('[data-page=settings]');
-    const picker=page.getByRole('combobox',{name:'Language',exact:true});
+    const picker=page.locator('#qo-language');
     await settings.click();
+    await page.locator('[data-setting-panel=qo-display-panel]').click();
+    expect(await page.getByRole('combobox',{name:'界面语言',exact:true}).count()).toBe(1);
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+    for(const name of ['modelChoice','reasoningEffort']){
+      const control=page.locator('[name='+name+']').first();
+      await control.evaluate(element=>element.scrollIntoView({block:'center',behavior:'instant'}));
+      const bounds=await control.boundingBox();
+      await page.mouse.move(bounds.x+bounds.width-17,bounds.y+bounds.height/2);
+      const colors=()=>control.evaluate(element=>[
+        getComputedStyle(element).backgroundColor,getComputedStyle(element).borderColor,
+        getComputedStyle(element.closest('.qo-settings-panel')).borderColor
+      ]);
+      const before=await colors();
+      await page.mouse.down();
+      const arrowScale=scale=>page.waitForFunction(({name,scale})=>
+        getComputedStyle(document.querySelector('[name='+name+']'),'::picker-icon').scale===scale,{name,scale});
+      await arrowScale('0.75');
+      await page.mouse.up();
+      await arrowScale('none');
+      expect(await control.evaluate(element=>element.matches(':open') &&
+        element.options[0].getBoundingClientRect().top>=element.getBoundingClientRect().bottom)).toBe(true);
+      await page.mouse.click(bounds.x+bounds.width-17,bounds.y+bounds.height/2);
+      expect(await control.evaluate(element=>element.matches(':open'))).toBe(false);
+      expect(await colors()).toEqual(before);
+    }
+    expect(await page.locator('[data-setting-panel=qo-usage-cap-panel]').count()).toBe(0);
+    const typography=await page.evaluate(async()=>{
+      await document.fonts.ready;
+      const style=element=>getComputedStyle(element);
+      return {
+        loaded:[...document.fonts].some(font=>font.family.replace(/['"]/g,'')==='Geist'&&font.status==='loaded'),
+        family:style(document.querySelector('#qo-settings')).fontFamily,
+        heading:[style(document.querySelector('#qo-settings .qo-section-head h2')).fontSize,style(document.querySelector('#qo-settings .qo-section-head h2')).fontWeight],
+        label:[style(document.querySelector('#qo-settings .qo-setting-line b')).fontSize,style(document.querySelector('#qo-settings .qo-setting-line b')).fontWeight],
+        lead:[style(document.querySelector('.qo-settings-lead')).fontSize,style(document.querySelector('.qo-settings-lead')).fontWeight],
+        numeric:[style(document.querySelector('.qo-round-input')).fontSize,style(document.querySelector('.qo-round-input')).fontWeight]
+      };
+    });
+    expect(typography).toMatchObject({loaded:true,heading:['24px','600'],label:['13px','500'],lead:['14px','400'],numeric:['12px','400']});
+    expect(typography.family).toContain('Geist');
     expect(await picker.locator('option').allTextContents()).toEqual(['Chinese','English','Japanese']);
     expect(await picker.inputValue()).toBe('zh');
     for(const [language,tab,group,history,origin] of [
@@ -89,10 +129,13 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
       ['ja','プラグイン設定','未分類','テスト履歴','手動テスト'],
       ['zh','插件设置','未分组','测试历史','手动单测']
     ]){
+    await page.locator('[data-setting-panel=qo-display-panel]').click();
       await picker.selectOption(language);
       await settings.filter({hasText:tab}).waitFor();
+      await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
       await page.locator('[data-group-name-label]').filter({hasText:group}).waitFor();
-      for(const width of [320,390,768,1152,1280,1440]){
+      await page.locator('[data-setting-panel=qo-display-panel]').click();
+      for(const width of [320,390,768,1024,1152,1280,1440]){
         await page.setViewportSize({width,height:820});
         const layout=await page.locator('#qo-region-zone').evaluate(input=>{
           const field=input.getBoundingClientRect(),label=input.labels[0].getBoundingClientRect();
@@ -101,11 +144,57 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
         });
         expect(layout.offset,language+' '+width).toBeLessThan(1);
         expect(layout.width).toBeLessThanOrEqual(272);
-        expect(layout.right).toBeLessThan(1);
+        await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+        const geometry=await page.locator('.qo-model-fields').first().evaluate(fields=>{
+          const model=fields.querySelector('.qo-model-control').getBoundingClientRect();
+          const effort=fields.querySelector('[name=reasoningEffort]').getBoundingClientRect();
+          const form=fields.closest('form').getBoundingClientRect();
+          const layout=fields.closest('.qo-settings-layout').getBoundingClientRect();
+          const start=innerWidth>900?document.querySelector('[data-setting-links]').getBoundingClientRect().right+parseFloat(getComputedStyle(fields.closest('.qo-settings-layout')).columnGap):layout.left;
+          const left=innerWidth>900?start:(layout.left+layout.right-form.width)/2;
+          return [model.height,effort.height,Math.round(Math.abs(model.top-effort.top)),Math.round(Math.abs(form.left-left))];
+        });
+        expect(geometry,language+' '+width).toEqual([28,28,0,0]);
+        await page.locator('[data-setting-panel=qo-about-panel]').click();
+        const about=await page.locator('.qo-about').evaluate(panel=>{
+          const version=panel.querySelector('.qo-version').getBoundingClientRect();
+          const repository=panel.querySelector('[data-repository-name]').getBoundingClientRect();
+          const update=panel.querySelector('[data-update]').getBoundingClientRect();
+          const project=panel.querySelector('[data-repository]').getBoundingClientRect();
+          return {aligned:Math.abs(update.left-project.left)<1,separate:update.bottom<repository.top,
+            fits:innerWidth<=480 ? update.top>=version.bottom && project.top>=repository.bottom : update.left>version.right && project.left>repository.right};
+        });
+        expect(about,language+' '+width).toEqual({aligned:true,separate:true,fits:true});
+        const checks=await page.locator('[data-setting-links]').evaluate(menu=>{
+          const overflow=[],sizes=new Set(),weights=new Set(),buttonWeights=new Set();
+          for(const button of menu.children){
+            button.click();
+            const panel=document.getElementById(button.getAttribute('aria-controls'));
+            if(!panel.clientWidth || panel.scrollWidth>panel.clientWidth+1)overflow.push(panel.id);
+            for(const control of panel.querySelectorAll('.qo-input:not(.qo-model-picker,textarea),.qo-button,.qo-text-button,.qo-round-wheel,.qo-bank-action')){
+              if(!control.offsetWidth)continue;
+              const style=getComputedStyle(control);
+              sizes.add(control.offsetHeight+'x'+style.fontSize);
+              (control.matches('.qo-button,.qo-text-button')?buttonWeights:weights).add(style.fontWeight);
+            }
+          }
+          menu.querySelector('[data-setting-panel=qo-display-panel]').click();
+          return {overflow,sizes:[...sizes],weights:[...weights],buttonWeights:[...buttonWeights]};
+        });
+        expect(checks,language+' '+width).toEqual({overflow:[],sizes:['28x12px'],weights:['400'],buttonWeights:['500']});
       }
       expect(await page.locator('[name=htmlPrompt]').inputValue()).toBe(prompt);
       if(language==='en'){
-        const untranslated=await page.locator('#qo-settings').evaluate(node=>node.innerText.split('\n').filter(line=>/[一-龥]/.test(line)));
+        const untranslated=await page.locator('[data-setting-links]').evaluate(menu=>{
+          const found=[];
+          for(const button of menu.children){
+            button.click();
+            const panel=document.getElementById(button.getAttribute('aria-controls'));
+            found.push(...panel.innerText.split('\n').filter(line=>/[一-龥]/.test(line)));
+          }
+          menu.querySelector('[data-setting-panel=qo-display-panel]').click();
+          return found;
+        });
         expect(untranslated).toEqual([]);
       }
       await page.locator('[data-page=history]').filter({hasText:history}).click();

@@ -102,6 +102,7 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     saveSettings(db,1,{model:'gpt-test',effort:'medium',enabled:false,htmlAuto:false,importCooldownMinutes:120});
     const protectedRow={...host.rows[0],accountKey:'C',hostId:'C',label:'ChatGPT C',pin:'codex/C',observedOn:false};
     host.rows.push(protectedRow);
+    host.rows.push({...host.rows[0],kind:'key',user:'',accountKey:'K',hostId:'K',label:'Test Key',pin:'codex/K'});
     syncAccounts(db,[host.rows[0],protectedRow],'lab');
     db.exec("UPDATE accounts SET quality='healthy' WHERE account_key='C'; INSERT INTO holds VALUES ('C','limit',NULL,0),('C','quota',NULL,0)");
   }finally{db.close();}
@@ -117,6 +118,11 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     const row=page.locator('[data-account="B"]');
     await row.locator('[data-import-ready-at]').waitFor();
     await row.locator('[data-route-toggle][aria-checked=false]').waitFor();
+    const keyRow=page.locator('[data-account="K"]');
+    expect(await keyRow.locator('[data-manual-run]').count()).toBe(0);
+    expect(await keyRow.locator('[data-route-toggle]').getAttribute('aria-checked')).toBe('true');
+    await keyRow.locator('.qo-cell-check input').check();
+    expect(await page.locator('[data-panel=accounts] .qo-section-head [data-run=quality]').isDisabled()).toBe(true);
     expect(await page.locator('[data-account="C"] .qo-route-detail').textContent()).toBe('');
     expect(await row.locator('[data-route-toggle]').textContent()).toBe('检测后启用');
     expect(await row.locator('.qo-route-detail').textContent()).toBe('');
@@ -137,7 +143,8 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     await row.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
     await row.locator('[data-import-ready-at]').waitFor({state:'detached'});
     await page.locator('[data-page=settings]').click();
-    const input=page.getByLabel('新导入账号冷却（分钟）');
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    const input=page.getByLabel('新账号首次检测等待时间（分钟）');
     const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===0);
     await input.fill('0');await input.dispatchEvent('change');await saved;
     await page.locator('[data-page=accounts]').click();
@@ -145,11 +152,21 @@ test('暂停自动检测时，新账号可直接启用、手动单测和清零�
     await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
     expect(host.calls).toEqual([['B','probe'],['B','candy'],['B','probe'],['B','candy']]);
     expect(host.writes).toEqual([['B',false],['B',true]]);
+    await row.locator('[data-route-toggle]').click();
+    await row.locator('[data-route-toggle][aria-checked=false]').waitFor();
+    await row.locator('.qo-cell-rest').click({button:'right'});
+    await page.locator('[data-group-menu]').waitFor();
+    expect(await page.locator('[data-group-menu]').getByRole('button',{name:'手动启用'}).count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await keyRow.locator('.qo-cell-check input').uncheck();
+    await row.locator('.qo-cell-rest').click({button:'right'});
+    await page.locator('[data-group-menu]').getByRole('button',{name:'手动启用'}).click();
+    await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
     host.probeReply={outcome:'fail'};
     await row.locator('[data-manual-run=probe]').click();
     await row.locator('.qo-cycle-stage').filter({hasText:'观察期'}).waitFor();
     await row.locator('[data-route-toggle]').filter({hasText:'检测后启用'}).waitFor();
-    expect(await row.locator('.qo-route-detail').textContent()).toBe('等待完整复测通过');
+    expect(await row.locator('.qo-route-detail').textContent()).toBe('');
     expect(await row.locator('.qo-cycle-due').count()).toBe(0);
     expect(await row.locator('.qo-cycle-stage').textContent()).not.toContain('满血巡检');
     host.probeReply={outcome:'pass'};
@@ -215,7 +232,10 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     {label:'5 小时',used:12,resetAt:now+4*3600000+20*60000},{label:'周额度',used:27,resetAt:now+2*86400000+3*3600000+20*60000},
   ]}};
   host.quotaSnapshot=async()=>new Map([['A',{quota}]]);
-  host.quotaEstimates=()=>new Map([['A',quota.report.windows.map(window=>({...window,readAt:now,usd:123.45}))]]);
+  host.quotaEstimates=()=>new Map([['A',quota.report.windows.flatMap(window=>[
+    {...window,resetAt:now-1,readAt:now-60000,usd:999},
+    {...window,readAt:now-60000,used:window.label==='5 小时'?4:5,usd:123.45},
+  ])]]);
   host.eligibility=async account=>account.accountKey==='A'?{...host.status,quota}:host.status;
   host.verifyManagementKey=async()=>{};
   syncAccounts(db,host.rows,'lab');
@@ -239,6 +259,10 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
       await countdowns.last().waitFor();
       expect(await countdowns.allTextContents(),`quota countdowns at ${width}px`).toEqual(['4小时20分钟','2天3小时20分钟']);
       expect(await estimates.allTextContents()).toEqual(['约$123.45','约$123.45']);
+      expect(await estimates.first().getAttribute('title')).toContain('低可信度');
+      expect(await estimates.first().getAttribute('title')).toContain('当时已用 4%');
+      expect(await estimates.last().getAttribute('title')).not.toContain('低可信度');
+      expect(await estimates.last().getAttribute('aria-label')).toContain('其他设备');
       const layout=await estimates.last().evaluate(node=>{
         const amount=node.getBoundingClientRect(),countdown=node.previousElementSibling.getBoundingClientRect();
         return {amountLeft:amount.left,amountRight:amount.right,countdownRight:countdown.right,cellRight:node.closest('td').getBoundingClientRect().right,aligned:Math.abs(amount.top-countdown.top)<1};
@@ -325,15 +349,20 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     await page.clock.setFixedTime(originalEnd-30000);
     await rest.getByText('自动检测剩余不足 1 分钟',{exact:true}).waitFor();
     await account.locator('[data-manual-run=probe]').click();
+    await account.locator('.qo-cycle-stage').filter({hasText:'满血巡检'}).waitFor();
+    expect(await rest.getAttribute('data-rest-until')).toBe('0');
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(candyTime));
+    await account.locator('[data-manual-run=candy]').click();
     await page.waitForFunction(previous=>Number(document.querySelector('[data-account="A"] [data-rest-until]')?.dataset.restUntil)>previous,originalEnd);
     const extendedEnd=Number(await rest.getAttribute('data-rest-until'));
-    const probeTime=await latest.getAttribute('datetime');
-    expect(extendedEnd).toBe(Date.parse(probeTime)+20*60000);
-    expect(Number(await rest.getAttribute('data-rest-since'))).toBe(Date.parse(probeTime));
-    await page.clock.setFixedTime(new Date(probeTime));
+    const failureTime=await latest.getAttribute('datetime');
+    expect(extendedEnd).toBe(Date.parse(failureTime)+20*60000);
+    expect(Number(await rest.getAttribute('data-rest-since'))).toBe(Date.parse(failureTime));
+    await page.clock.setFixedTime(new Date(failureTime));
     await rest.getByText('自动检测剩余 20 分钟',{exact:true}).waitFor();
     expect(await account.locator('.qo-cycle-stage').textContent()).toContain('连续降智 1 次');
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-observation-panel]').click();
     const restMinutes=page.locator('#qo-rest-minutes');
     const saved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().method()==='PATCH');
     await restMinutes.fill('35');await restMinutes.blur();
@@ -351,10 +380,10 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     await page.locator('[data-page=accounts]').click();
     await rest.getByText('自动检测剩余 35 分钟',{exact:true}).waitFor();
     expect(Number(await rest.getAttribute('data-rest-until'))).toBe(extendedEnd+15*60000);
-    expect(await latest.getAttribute('datetime')).toBe(probeTime);
+    expect(await latest.getAttribute('datetime')).toBe(failureTime);
     await account.locator('[data-manual-run=html]').click();
-    await page.waitForFunction(previous=>Date.parse(document.querySelector('[data-account="A"] .qo-last-quality time')?.dateTime)>Date.parse(previous),probeTime);
-    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(probeTime));
+    await page.waitForFunction(previous=>Date.parse(document.querySelector('[data-account="A"] .qo-last-quality time')?.dateTime)>Date.parse(previous),failureTime);
+    expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(failureTime));
     expect(Number(await htmlCountdown.getAttribute('data-next-html-at'))).toBeGreaterThan(htmlAt);
     host.textReply={outcome:'completed',text:'21'};
     expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题','指纹']);
@@ -534,7 +563,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.getByRole('button',{name:'创建',exact:true}).click();
     await accountsPanel.locator('[data-group-dialog]').waitFor({state:'hidden'});
     await page.locator('[data-page=settings]').click();
-    const testImportCooldown=page.getByLabel('新导入账号冷却（分钟）');
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    const testImportCooldown=page.getByLabel('新账号首次检测等待时间（分钟）');
     const initialCooldownSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.ok() && response.request().postDataJSON()?.patch?.importCooldownMinutes===10080);
     await testImportCooldown.fill('10080');
     await testImportCooldown.dispatchEvent('change');
@@ -582,11 +612,15 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
       expect(await deepAccount.evaluate(node=>{
         const range=document.createRange();range.selectNodeContents(node);
         const box=node.getBoundingClientRect(),lines=[...range.getClientRects()];
-        return node.textContent.endsWith('@example.test') && lines.length>1 && lines.every(line=>line.right<=box.right+1 && line.bottom<=box.bottom+1);
+        return node.textContent.endsWith('@example.test') && node.title===node.textContent && node.scrollWidth>node.clientWidth &&
+          getComputedStyle(node).textOverflow==='ellipsis' && lines.length>0 && lines.every(line=>line.top===lines[0].top && line.bottom<=box.bottom+1);
       })).toBe(true);
       await deepAccount.evaluate(node=>node.scrollIntoView({block:'center'}));
       const listOffset=await page.evaluate(()=>scrollY);
+      const fullName=await deepAccount.textContent();
       await deepAccount.click();
+      await page.locator('[data-detail-title]').filter({hasText:fullName}).waitFor();
+      expect(await page.locator('[data-detail-title]').textContent()).toBe(fullName);
       await page.locator('[data-close-account]').click();
       expect(await page.evaluate(()=>scrollY)).toBe(listOffset);
       expect(await deepAccount.evaluate(node=>node===document.activeElement)).toBe(true);
@@ -613,15 +647,16 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.getByRole('button',{name:'创建',exact:true}).click();
     await accountsPanel.locator('[data-group-dialog]').waitFor({state:'hidden'});
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     const groupRow=page.getByRole('group',{name:'Free',exact:true});
-    const groupModel=groupRow.getByLabel('测试模型',{exact:true});
+    const groupModel=groupRow.getByLabel('检测模型',{exact:true});
     await groupModel.dblclick();await groupModel.fill('gpt-test-group');await groupModel.press('Tab');
     await page.waitForFunction(()=>document.querySelector('[aria-label="Free"] [name=modelChoice]')?.value==='gpt-test-group');
-    expect(await page.getByRole('group',{name:'Plus',exact:true}).getByLabel('测试模型',{exact:true}).inputValue()).toBe('gpt-test');
-    expect(await page.getByRole('group',{name:'未分组',exact:true}).getByLabel('测试模型',{exact:true}).inputValue()).toBe('gpt-test');
-    await groupRow.getByLabel('糖果测试').uncheck();
+    expect(await page.getByRole('group',{name:'Plus',exact:true}).getByLabel('检测模型',{exact:true}).inputValue()).toBe('gpt-test');
+    expect(await page.getByRole('group',{name:'未分组',exact:true}).getByLabel('检测模型',{exact:true}).inputValue()).toBe('gpt-test');
+    await groupRow.getByLabel('糖果题检测').uncheck();
     await page.waitForFunction(()=>!document.querySelector('[aria-label="Free"]').inert);
-    expect(await page.getByRole('group',{name:'Plus',exact:true}).getByLabel('糖果测试').isChecked()).toBe(true);
+    expect(await page.getByRole('group',{name:'Plus',exact:true}).getByLabel('糖果题检测').isChecked()).toBe(true);
     await page.locator('[data-page=accounts]').click();
     await fold.click({button:'right'});await accountsPanel.getByRole('button',{name:'删除分组',exact:true}).click();
     await accountsPanel.getByRole('dialog').getByRole('button',{name:'删除分组',exact:true}).click();
@@ -773,19 +808,22 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"]').waitFor();
     expect(await page.locator('[data-account="A"] .qo-account-plan').textContent()).toBe('free');
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     await page.getByText('门票透传待配置',{exact:true}).waitFor();
-    const concurrency=page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'并发'});
+    const concurrency=page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'质量检测并发上限'});
     expect(await concurrency.inputValue()).toBe('2');
     const savedLimit=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.detectionConcurrency===3);
     await concurrency.press('ArrowUp');
     expect((await (await savedLimit).json()).settings.detectionConcurrency).toBe(3);
-    const htmlWheel=page.getByRole('region',{name:'HTML 检测',exact:true}).getByRole('spinbutton',{name:'并发'});
+    await page.locator('[data-setting-panel=qo-html-panel]').click();
+    const htmlWheel=page.getByRole('region',{name:'HTML 检测',exact:true}).getByRole('spinbutton',{name:'HTML 检测并发上限'});
     expect(await htmlWheel.inputValue()).toBe('2');
     const htmlSave=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.htmlConcurrency===1);
     await htmlWheel.press('ArrowDown');
     expect((await (await htmlSave).json()).settings).toMatchObject({detectionConcurrency:3,htmlConcurrency:1});
     expect(passthroughEnabled).toBe(false);
-    const enableTicket=page.getByRole('button',{name:'一键配置门票透传'});
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    const enableTicket=page.getByRole('button',{name:'配置门票透传',exact:true});
     const restoreTicket=page.getByRole('button',{name:'还原门票透传配置'});
     expect(await restoreTicket.isVisible()).toBe(true);
     expect(await restoreTicket.isDisabled()).toBe(true);
@@ -854,7 +892,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     host.eligibility=readEligibility;
     const previewDirectory=process.env.QUALITY_OPS_LAYOUT_PREVIEWS;
     if(previewDirectory)mkdirSync(previewDirectory,{recursive:true});
-    for(const width of [320,768,1024,1200,1440]){
+    for(const width of [320,768,1024,1200,1280,1440]){
       await page.setViewportSize({width,height:850});
       for(const section of ['accounts','history','settings']){
         await page.locator(`[data-page=${section}]`).click();
@@ -866,6 +904,16 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
           expect(new Set(buttons).size,`manual buttons at ${width}px`).toBe(1);
         }
         if(section==='accounts' && width===1440){
+          const allAccounts=page.locator('[data-quality-filter=""]');
+          const total=await names.count();
+          expect(await allAccounts.locator('b').textContent()).toBe(String(total));
+          const healthy=page.locator('[data-quality-filter=healthy]');
+          await healthy.focus();
+          await page.keyboard.press('Enter');
+          expect(await healthy.getAttribute('aria-pressed')).toBe('true');
+          expect(await names.count()).toBe(Number(await healthy.locator('b').textContent()));
+          await allAccounts.click();
+          expect(await names.count()).toBe(total);
           const accountRow=page.locator('[data-account="A"]');
           const columns=await accountRow.evaluate(row=>({
             account:row.querySelector('.qo-cell-name').getBoundingClientRect().width,
@@ -904,9 +952,23 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
           expect(Math.max(...hovered.map((channel,index)=>Math.abs(channel-idle[index])))).toBeGreaterThan(2);
         }
         if(section==='settings'){
-          const gaps=await page.locator('.qo-settings-stack > section').evaluateAll(cards=>cards.slice(1).map((card,index)=>card.getBoundingClientRect().top-cards[index].getBoundingClientRect().bottom));
-          expect(gaps.length).toBe(4);
-          for(const gap of gaps){expect(gap).toBeGreaterThanOrEqual(8);expect(gap).toBeLessThanOrEqual(24);}
+          expect(await page.locator('.qo-settings-panel:visible').count()).toBe(1);
+          expect(await page.locator('[data-setting-links] button').count()).toBe(9);
+          expect(await page.locator('[data-setting-links] [aria-current=page]').getAttribute('aria-controls')).toBe(await page.locator('.qo-settings-panel:visible').getAttribute('id'));
+        }
+        if(section==='history' && width===1440){
+          const links=page.locator('[data-source-links] button');
+          await links.nth(1).click();
+          expect(await page.locator('[data-history-source]').inputValue()).toBe('manual');
+          await links.first().click();
+        }
+        if(section==='settings' && width===1440){
+          await page.locator('[data-setting-links] button').last().click();
+          expect(await page.locator('#qo-about-title').isVisible()).toBe(true);
+          await page.evaluate(()=>window.scrollTo(0,0));
+        }
+        if(previewDirectory && width===1280 && section==='accounts'){
+          await page.screenshot({path:join(previewDirectory,'compact.png'),animations:'disabled'});
         }
         if(previewDirectory && width===1440){
           await page.screenshot({path:join(previewDirectory,`${section}.png`),animations:'disabled'});
@@ -918,10 +980,11 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await page.locator('#qo-settings').getByLabel('Magpie 网关密钥',{exact:true}).count()).toBe(0);
     expect(await page.locator('#qo-settings').getByText('密钥强度').count()).toBe(0);
     expect(await page.getByRole('button',{name:'保存设置',exact:true}).count()).toBe(0);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     const qualityChange=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().method()==='PATCH' && response.ok());
     await page.locator('select[name=qualityPeriod]').selectOption('10');
     expect((await (await qualityChange).json()).settings.qualityMinutes).toBe(10);
-    const importCooldown=page.getByLabel('新导入账号冷却（分钟）');
+    const importCooldown=page.getByLabel('新账号首次检测等待时间（分钟）');
     expect(await importCooldown.inputValue()).toBe('10080');
     expect(await page.locator('[name=qualityPeriod],[name=importCooldownMinutes],[name=detectionConcurrency]').evaluateAll(fields=>fields.map(field=>field.name))).toEqual(['qualityPeriod','importCooldownMinutes','detectionConcurrency']);
     expect(await page.getByText('从发现新账号开始计时。',{exact:false}).count()).toBe(0);
@@ -931,12 +994,20 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await importCooldown.fill('1');
     await importCooldown.dispatchEvent('change');
     expect((await (await cooldownChange).json()).settings.importCooldownMinutes).toBe(1);
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.21'}}),{times:1});
-    await page.getByRole('link',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.21 已是最新。'}).waitFor();
-    expect(await page.getByRole('link',{name:'插件项目'}).getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.22'}}),{times:1});
+    await page.locator('[data-setting-panel=qo-about-panel]').click();
+    await page.getByRole('button',{name:'检查更新'}).click();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.22 已是最新。'}).waitFor();
+    const project=page.getByRole('link',{name:'打开仓库'});
+    expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
+    expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');
+    expect(await page.locator('.qo-about input,[data-repository-edit]').count()).toBe(0);
+    await project.evaluate(link=>link.addEventListener('click',event=>event.preventDefault(),{once:true}));
+    await project.click({modifiers:['Shift']});
+    expect(await page.locator('.qo-about input').count()).toBe(0);
     const sampleKey=crypto.randomUUID();
     managedKeys.add(sampleKey);
     managedKeys.delete(gatewayKey);
@@ -953,6 +1024,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await pairingField.inputValue()).toBe('');
     expect(values.get('shared-gateway')).toBe(sampleKey);
     expect(await page.locator('[data-feedback]').textContent()).not.toContain('请重新配对');
+    await page.locator('[data-setting-panel=qo-html-panel]').click();
     await page.locator('#qo-html-prompt').fill('制作一张测试图');await page.locator('#qo-settings-title').click();
     await page.locator('[data-page=accounts]').click();
     for(let index=0;index<3;index++){
@@ -1012,7 +1084,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await historyHtml.uncheck();await captured.first().waitFor({state:'detached'});
     await historyHtml.check();await captured.first().waitFor();expect(await captured.count()).toBe(3);
     const clean=async kind=>{
-      await page.locator('[data-page=settings]').click();await page.locator(`[data-clean=${kind}]`).click();
+      await page.locator('[data-page=settings]').click();
+      await page.locator('[data-setting-panel=qo-storage-panel]').click();
+      await page.locator(`[data-clean=${kind}]`).click();
       await page.locator('[data-confirm] [value=confirm]').click();await page.getByText('清理完成。',{exact:true}).waitFor();
     };
     await clean('cache');await page.locator('[data-page=accounts]').click();
@@ -1022,8 +1096,9 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"] [data-open-gallery]').waitFor({state:'detached'});
     await page.locator('[data-page=history]').click();await captured.first().waitFor();expect(await captured.count()).toBe(3);
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-observation-panel]').click();
     const confirmationSaved=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.observationFailureBuckets===1);
-    await page.getByRole('spinbutton',{name:'几个时段检测失败后确认降智'}).press('ArrowDown');
+    await page.getByRole('spinbutton',{name:'质量下降判定阈值（失败时段数）'}).press('ArrowDown');
     expect((await confirmationSaved).ok()).toBe(true);
     await page.locator('[data-page=accounts]').click();
     host.textReply={outcome:'completed',text:'18'};
@@ -1076,9 +1151,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     expect(await rest.locator('time').count()).toBe(0);
     expect(await latest.getAttribute('datetime')).toBe(lastBeforePause);
     await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-display-panel]').click();
     const regionZone=page.getByRole('combobox',{name:'显示时区'});
-    expect(await regionZone.evaluate(node=>node.closest('section')?.getAttribute('aria-labelledby')==='qo-storage-title' &&
-      !!node.closest('.qo-region-control')?.previousElementSibling?.querySelector('[data-clean=history]'))).toBe(true);
+    expect(await regionZone.evaluate(node=>node.closest('section')?.getAttribute('aria-labelledby')==='qo-display-title' &&
+      !!node.closest('section').querySelector('#qo-language') && !node.closest('section').querySelector('[data-clean]'))).toBe(true);
     const zoneOptions=page.getByRole('listbox',{name:'可选时区'});
     await regionZone.fill('sg');
     expect(await zoneOptions.getByRole('option',{name:/Asia\/Singapore/}).count()).toBe(1);

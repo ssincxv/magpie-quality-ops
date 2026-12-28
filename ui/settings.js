@@ -12,11 +12,22 @@ const defaultPrompt='创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自�
 export function settingsPanel(view,refresh) {
   const renderGroups=groupEditor(view,refresh,persist);
   const form=document.querySelector('#qo-settings-form'), fields=form.elements;
+  function makePickerSpace(event){
+    const picker=event.target.closest('.qo-model-fields select.qo-picker');
+    if(!picker || picker.matches(':open'))return;
+    if(innerHeight-picker.getBoundingClientRect().bottom<Math.min(160,innerHeight*.4)){
+      picker.scrollIntoView({block:'center',behavior:'instant'});
+    }
+  }
+  form.addEventListener('pointerdown',makePickerSpace);
+  form.addEventListener('keydown',event=>{
+    if(['Enter',' ','ArrowDown','ArrowUp'].includes(event.key))makePickerSpace(event);
+  });
   const wheels=[...form.querySelectorAll('.qo-round-input')].map(setupRoundsWheel);
-  const flags=['restEnabled','quotaProtection','trigger5xx','htmlAuto','accountHoursEnabled','autoUsageCap'];
+  const flags=['restEnabled','quotaProtection','trigger'+'5xx','htmlAuto','accountHoursEnabled'];
   const hourFields=['accountHoursStart','accountHoursEnd'];
   const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
-  const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',recoveryMinutes:'recoveryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};
+  const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};
   for(const name of [...steps,'fingerprintConfidence'])nums[name]=name;
   const region=regionSettings(form,persist);
   const loadBank=fingerprintSettings(form.querySelector('[data-bank]'));
@@ -97,6 +108,9 @@ export function settingsPanel(view,refresh) {
     form.querySelector('[data-rest-field]').hidden=!fields.restEnabled.checked;
     form.querySelector('[data-html-frequency]').hidden=!fields.htmlAuto.checked;
     form.querySelector('[data-account-hours]').hidden=!fields.accountHoursEnabled.checked;
+    const singleMode=fields.accountMode.value==='single';
+    form.querySelector('[data-single-options]').hidden=!singleMode;
+    for(const row of form.querySelectorAll('[data-multi-options]'))row.hidden=singleMode;
   };
   const about=form.querySelector('.qo-about'),github=about.querySelector('[data-repository]'),check=about.querySelector('[data-update]');
   const updateStatus=about.querySelector('[data-update-status]');
@@ -110,29 +124,15 @@ export function settingsPanel(view,refresh) {
       address.value=link.href;address.setAttribute('aria-label',t("GitHub 链接"));updateStatus.append(address);address.focus();address.select();
     });
   }
-  const repositoryField=document.createElement('input');repositoryField.className='qo-input';repositoryField.placeholder='owner/repository';repositoryField.setAttribute('aria-label',t("插件 GitHub 仓库"));
-  const repositoryEditor=document.createElement('label');repositoryEditor.className='qo-field';repositoryEditor.hidden=true;repositoryEditor.append(t("插件 GitHub 仓库"),repositoryField);about.append(repositoryEditor);
-  function toggleRepository(){repositoryEditor.hidden=false;repositoryField.focus();}
   function renderAbout(settings){
-    const repository=settings.repository;
-    github.href=repository?`https://github.com/${repository}`:'#';github.title=repository || t("设置插件 GitHub 仓库");github.setAttribute('aria-disabled','false');github.target='_blank';github.rel='noopener noreferrer';
-    check.href='#';check.setAttribute('aria-disabled','false');check.title=t("检查插件更新");
-    if(repositoryEditor.hidden)repositoryField.value=repository;
-    github.onclick=event=>{
-      if(!repository || event.shiftKey){event.preventDefault();toggleRepository();}
-      else followGitHub(event,github,'project');
-    };
+    about.querySelector('[data-repository-name]').textContent=settings.repository;
+    github.href=`https://github.com/${settings.repository}`;
+    check.title=t("检查插件更新");
   }
-  repositoryField.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();repositoryField.blur();}};
-  repositoryField.onblur=invoke(async()=>{
-    const value=repositoryField.value.trim().replace(/^https:\/\/github\.com\//,'').replace(/\/$/,'').replace(/\.git$/,'');
-    if(value!==view.data.settings.repository)await persist({repository:value});
-    repositoryEditor.hidden=true;renderAbout(view.data.settings);
-  });
-  check.onclick=event=>{event.preventDefault();return invoke(async()=>{
-    playRefresh(check);
-    if(!view.data.settings.repository){toggleRepository();return;}
+  github.onclick=event=>followGitHub(event,github,'project');
+  check.onclick=invoke(async()=>{
     if(check.getAttribute('aria-busy')==='true')return;
+    playRefresh(check);
     check.setAttribute('aria-busy','true');showUpdateStatus(t("正在检查更新…"));
     try{
       const result=await api.get('updates');
@@ -143,7 +143,7 @@ export function settingsPanel(view,refresh) {
       }
     }catch(error){showUpdateStatus(error.message);}
     finally{check.removeAttribute('aria-busy');}
-  })();};
+  });
   function renderPeriods(){
     for(const key of ['quality','html']) fields[`${key}Period`].replaceChildren(...periods.map(value=>new Option(formatInterval(value),value)),new Option(t("自定义"),'custom'));
   }
@@ -153,8 +153,6 @@ export function settingsPanel(view,refresh) {
     renderPeriods();
     showSetup(setupStateKey);
     showUpdateStatus('');
-    repositoryEditor.firstChild.data=t('插件 GitHub 仓库');
-    repositoryField.setAttribute('aria-label',t('插件 GitHub 仓库'));
   });
   fields.language.onchange=invoke(async()=>{
     fields.language.disabled=true;
@@ -171,20 +169,17 @@ export function settingsPanel(view,refresh) {
     if(!master.hasAttribute('data-initialized')){master.disabled=false;master.dataset.initialized='';}
     document.querySelector('[data-master-label]').textContent=master.checked?t("已开启"):t("已暂停");
     syncSetupButtons();
-    form.querySelector('[data-window-options]').hidden=!view.data.settings.dynamicWindow;
     if(renderedRevision===view.data.configRev) return;
     renderedRevision=view.data.configRev;
     const settings=view.data.settings;
     fields.language.value=settings.language??'zh';
+    fields.accountMode.value=settings.singleAccount?'single':'multi';
     region.sync(settings.timeZone??'');
-    fields.dynamicWindow.checked=settings.dynamicWindow;
-    fields.idleMinutes.value=settings.idleMinutes;
-    fields.coldStartCount.value=settings.coldStartCount;
+    fields.singleOrder.value=settings.singleOrder??'name';
     renderAbout(settings);
     for(const name of flags) fields[name].checked=settings[name];
     for(const name of hourFields)fields[name].value=settings[name];
     for(const [key,name] of Object.entries(nums)) fields[name].value=settings[key];
-    for(const name of ['usageCapDecreaseWindows','usageCapIncreaseWindows'])fields[name].value=settings[name];
     for(const [index,name] of steps.entries())fields[name].min=String(index?settings[steps[index-1]]:1);
     for(const key of ['quality','html']) {
       const minutes=settings[`${key}Minutes`];fields[`${key}Period`].value=periods.includes(minutes) ? String(minutes):'custom';fields[`${key}Custom`].value=minutes;
@@ -211,11 +206,9 @@ export function settingsPanel(view,refresh) {
     input.addEventListener('change',commit);
   }
   for(const [setting,name] of Object.entries(nums))saveNumber(fields[name],setting);
-  for(const name of ['usageCapDecreaseWindows','usageCapIncreaseWindows'])saveNumber(fields[name],name);
-  fields.dynamicWindow.onchange=invoke(()=>persist({dynamicWindow:fields.dynamicWindow.checked}));
-  saveNumber(fields.idleMinutes,'idleMinutes');
-  saveNumber(fields.coldStartCount,'coldStartCount');
-  for(const name of ['detectionConcurrency','htmlConcurrency','unknownRetryMinutes','importCooldownMinutes','recoveryMinutes','minimumRestMinutes','fingerprintConfidence',...steps])fields[name].onblur=()=>{
+  fields.singleOrder.onchange=invoke(()=>persist({singleOrder:fields.singleOrder.value}));
+  fields.accountMode.onchange=invoke(()=>{sync();return persist({singleAccount:fields.accountMode.value==='single'});});
+  for(const name of ['detectionConcurrency','htmlConcurrency','unknownRetryMinutes','importCooldownMinutes','minimumRestMinutes','fingerprintConfidence',...steps])fields[name].onblur=()=>{
     if(fields[name].validity.valid)return;
     fields[name].value=view.data.settings[name];wheels.forEach(wheel=>wheel.sync());
     if(name!=='lastRestMinutes')notify(t("{0}须为 {1} 至 {2} 的整数。", fields[name].labels[0].textContent, fields[name].min, fields[name].max));
