@@ -148,7 +148,6 @@ export const messages={
   "模型指纹库": ["Fingerprint library","フィンガープリント一覧"],
   "更新指纹": ["Update fingerprints","指紋を更新"],
   "搜索指纹模型": ["Search fingerprint models","指紋モデルを検索"],
-  "搜索模型或系列": ["Search models or families","モデルまたはシリーズを検索"],
   "模型指纹列表": ["Fingerprint models","指紋モデル一覧"],
   "分组自动检测": ["Group auto-checks","グループ自動検査"],
   "检测计划": ["Check schedule","定期チェック"],

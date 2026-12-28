@@ -237,7 +237,9 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
           !/份样本|已同步 Dubias|目录版本/.test(panel.textContent);
       }),'fingerprint layout at '+width).toBe(true);
     }
-    const searchBank=bank.getByRole('searchbox');
+    const searchBank=bank.getByRole('searchbox',{name:'搜索指纹模型'});
+    expect(await searchBank.getAttribute('placeholder')).toBeNull();
+    expect(await searchBank.evaluate(input=>getComputedStyle(input).backgroundImage)).toBe('none');
     const updateBank=bank.getByRole('button',{name:'更新指纹'});
     expect(await bank.getByRole('combobox').count()).toBe(0);
     expect(await updateBank.isDisabled()).toBe(true);
