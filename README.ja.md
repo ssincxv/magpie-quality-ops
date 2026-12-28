@@ -9,7 +9,7 @@
 プローブ、キャンディ問題、モデルのフィンガープリントで Codex アカウントをチェックします。<br>
 明確な失敗があれば振り分けを停止し、再検査に合格したら利用枠、ログイン状態、利用時間帯を確認して復帰させます。
 
-[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![Stars](https://img.shields.io/github/stars/ssincxv/magpie-quality-ops?style=flat&color=111111)](https://github.com/ssincxv/magpie-quality-ops/stargazers) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
 [中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 

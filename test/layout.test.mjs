@@ -102,6 +102,9 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
     for(const hasTouch of [false,true]){
       const page=await browser.newPage({hasTouch,reducedMotion:'reduce'});page.setDefaultTimeout(8000);
       await page.goto('http://127.0.0.1:'+port);
+      const logo=page.locator('.qo-location img');
+      expect(await logo.getAttribute('src')).toBe('q-short-tail.png');
+      expect(await logo.evaluate(image=>[image.naturalWidth,image.naturalHeight])).toEqual([256,256]);
       await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
       const account=page.locator('[data-account="A"]');
       await page.locator('[data-account="B"] [data-check-required]').waitFor();

@@ -4,12 +4,13 @@
 
 # Magpie 质量运维
 
-### 检测 ChatGPT 账号是否降智，根据检测结果同步调整 Magpie 调度。
+### 检测账号降智，自动调整调度
 
-用探针、糖果题和模型指纹检测 Codex 账号。明确降智时暂停调度，复测通过后再核对额度、登录状态和启用时段。<br>
-在 [Magpie](https://github.com/yetone/magpie) 里查看每次判定的依据，按组管理哪些账号可以接收请求。
+用探针、糖果题和模型指纹按组巡检 ChatGPT / Codex 账号。发现降智后，插件会暂停该账号的调度，并按观察和冷却设置安排复测。
 
-[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
+**单账号模式**下，当前账号降智或额度用尽时，插件优先检查同组的满血候补，让可用账号接替。原账号复测通过后，仍需满足额度、登录和启用时段等条件才能重新参与调度。
+
+[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![Stars](https://img.shields.io/github/stars/ssincxv/magpie-quality-ops?style=flat&color=111111)](https://github.com/ssincxv/magpie-quality-ops/stargazers) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
 [下载插件](https://github.com/ssincxv/magpie-quality-ops/releases/latest) · [快速开始](#快速开始) · [检测与调度](#检测与调度) · [权限与数据](#权限与数据)
 

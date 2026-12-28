@@ -9,7 +9,7 @@
 Run a probe, a reasoning puzzle or a model fingerprint check on a Codex account.<br>
 When a check fails, the plugin pauses routing and schedules a retest. Recovery also depends on quota, sign-in status and account hours.
 
-[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/ssincxv/magpie-quality-ops?label=release&color=111111)](https://github.com/ssincxv/magpie-quality-ops/releases/latest) [![Stars](https://img.shields.io/github/stars/ssincxv/magpie-quality-ops?style=flat&color=111111)](https://github.com/ssincxv/magpie-quality-ops/stargazers) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
 [中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
 

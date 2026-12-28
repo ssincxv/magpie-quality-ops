@@ -1176,8 +1176,8 @@
 #quality-ops-plugin .qo-heading > div, #quality-ops-plugin .qo-master-row { display:flex; align-items:center; gap:14px; flex-wrap:wrap; flex:1; }
 #quality-ops-plugin .qo-master-row label { margin-left:auto; }
 #quality-ops-plugin .qo-location { margin:0; font-size:15px; font-weight:700; color:var(--qo-ink); letter-spacing:-.03em; }
-#quality-ops-plugin :is(.qo-location,.qo-nav) svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
-#quality-ops-plugin .qo-location svg { width:29px; height:29px; padding:3px; border-radius:8px; color:var(--qo-on-strong); background:var(--qo-accent); }
+#quality-ops-plugin .qo-nav svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+#quality-ops-plugin .qo-location img { width:29px; height:29px; flex:none; }
 #quality-ops-plugin h1 { font-size:14px; font-weight:600; padding-left:14px; border-left:1px solid var(--qo-line); }
 #quality-ops-plugin [data-host-status]:empty { display:none; }
 #quality-ops-plugin .qo-sidebar { padding:14px 10px; background:var(--qo-card); }

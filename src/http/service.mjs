@@ -18,6 +18,7 @@ assets.set('/reset-motion.js','reset-motion.js');
 assets.set('/reset-card-foil.png','reset-card-foil.png');
 assets.set('/seat-tune.png','seat-tune.png');
 assets.set('/history-delete-icon.png','history-delete-icon.png');
+assets.set('/q-short-tail.png','../page/q-short-tail.png');
 assets.set('/zone.tab','zone.tab');
 
 export function startService(options = {}) {
