@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {dataDirectory} from '../runtime/paths.mjs';
 
 export async function onRequest(body,ctx){
+  const started=performance.now();
   const path=join(dataDirectory(),'quality.sqlite');
   if(!await Bun.file(path).exists())return;
   const db=new Database(path,{readonly:true});
@@ -10,9 +11,23 @@ export async function onRequest(body,ctx){
     const blocked=db.query(`SELECT 1 FROM accounts WHERE present=1 AND provider='codex' AND (host_reserve=1 OR (import_pending=1 AND observed_on=1) OR
       NOT EXISTS(SELECT 1 FROM accounts a WHERE a.present=1 AND a.provider='codex' AND a.observed_on=1
         AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key AND x.desired_on=0 AND x.status='sent')))
-      LIMIT 1`).get();
-    if(!blocked)return;
+      LIMIT 1`);
+    if(!blocked.get())return;
     if(ctx.session && db.query('SELECT 1 FROM detection_sessions WHERE session=? AND expires_at>?').get(ctx.session,Date.now()))return;
+    const timeout=ctx.options?.gatewayTimeoutMs;
+    if(Number.isInteger(timeout) && timeout>500 && /^(codex[/]|gpt-|o[134](?:-|$))/.test(body.model??ctx.model??'')){
+      const deadline=started+Math.min(timeout,30000)-500;
+      const enabled=db.query(`SELECT 1 FROM app_state WHERE paused=0 AND json_extract(settings_json,'$.singleAccount')=1`);
+      const busy=db.query(`SELECT 1 FROM jobs WHERE mode='quality' AND state IN ('queued','running')
+        UNION ALL SELECT 1 FROM route_actions WHERE desired_on=1 AND status IN ('queued','prepared','sent') LIMIT 1`);
+      let grace=started+1500;
+      while(!ctx.signal?.aborted && performance.now()+100<deadline && enabled.get()){
+        if(busy.get())grace=performance.now()+1500;
+        else if(performance.now()>=grace)break;
+        await Bun.sleep(100);
+        if(!blocked.get())return;
+      }
+    }
     return {...body,magpie_quality_reserve:true};
   }finally{db.close()}
 }

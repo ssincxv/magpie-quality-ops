@@ -28,7 +28,7 @@ export function settingsPanel(view,refresh) {
   const hourFields=['accountHoursStart','accountHoursEnd'];
   const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
   const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};
-  for(const name of [...steps,'fingerprintConfidence'])nums[name]=name;
+  for(const name of [...steps,'fingerprintConfidence','monitorSeconds','cialloSeconds'])nums[name]=name;
   const region=regionSettings(form,persist);
   const loadBank=fingerprintSettings(form.querySelector('[data-bank]'));
   const action=form.querySelector('[data-ticket-action]');
@@ -108,6 +108,9 @@ export function settingsPanel(view,refresh) {
     form.querySelector('[data-rest-field]').hidden=!fields.restEnabled.checked;
     form.querySelector('[data-html-frequency]').hidden=!fields.htmlAuto.checked;
     form.querySelector('[data-account-hours]').hidden=!fields.accountHoursEnabled.checked;
+    const shortMode=fields.detectionMode.value==='short';
+    form.querySelector('[data-short-options]').hidden=!shortMode;
+    form.querySelector('[data-regular-options]').hidden=shortMode;
     const singleMode=fields.accountMode.value==='single';
     form.querySelector('[data-single-options]').hidden=!singleMode;
     for(const row of form.querySelectorAll('[data-multi-options]'))row.hidden=singleMode;
@@ -173,13 +176,17 @@ export function settingsPanel(view,refresh) {
     renderedRevision=view.data.configRev;
     const settings=view.data.settings;
     fields.language.value=settings.language??'zh';
+    fields.detectionMode.value=settings.monitorEnabled?'short':'regular';
     fields.accountMode.value=settings.singleAccount?'single':'multi';
     region.sync(settings.timeZone??'');
     fields.singleOrder.value=settings.singleOrder??'name';
     renderAbout(settings);
     for(const name of flags) fields[name].checked=settings[name];
     for(const name of hourFields)fields[name].value=settings[name];
-    for(const [key,name] of Object.entries(nums)) fields[name].value=settings[key];
+    for(const [key,name] of Object.entries(nums)){
+      const input=fields[name];
+      if(!editing.has(input))input.value=settings[key];
+    }
     for(const [index,name] of steps.entries())fields[name].min=String(index?settings[steps[index-1]]:1);
     for(const key of ['quality','html']) {
       const minutes=settings[`${key}Minutes`];fields[`${key}Period`].value=periods.includes(minutes) ? String(minutes):'custom';fields[`${key}Custom`].value=minutes;
@@ -196,19 +203,44 @@ export function settingsPanel(view,refresh) {
     if(fields[name].validity.valid)await persist({[name]:fields[name].value});
     else fields[name].value=view.data.settings[name];
   });
+  const editing=new Map();
   function saveNumber(input,name){
     let timer;
     const commit=invoke(async()=>{
       clearTimeout(timer);
-      if(!input.disabled && input.value && input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) await persist({[name]:input.valueAsNumber});
+      const value=input.valueAsNumber;
+      if(input.disabled || !input.value || !input.validity.valid || !Number.isSafeInteger(value)){
+        editing.delete(input);return;
+      }
+      const pending=Symbol();
+      editing.set(input,pending);
+      try{await persist({[name]:value});}
+      finally{
+        if(editing.get(input)===pending){
+          editing.delete(input);
+          if(nums[name] && input.valueAsNumber!==view.data.settings[name]){
+            input.value=view.data.settings[name];wheels.forEach(wheel=>wheel.sync());
+          }
+        }
+      }
     });
-    input.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(commit,550);});
+    input.addEventListener('input',()=>{editing.set(input,null);clearTimeout(timer);timer=setTimeout(commit,550);});
     input.addEventListener('change',commit);
   }
   for(const [setting,name] of Object.entries(nums))saveNumber(fields[name],setting);
   fields.singleOrder.onchange=invoke(()=>persist({singleOrder:fields.singleOrder.value}));
+  fields.detectionMode.onchange=invoke(async()=>{
+    fields.detectionMode.disabled=true;
+    sync();
+    try{await persist({monitorEnabled:fields.detectionMode.value==='short'});}
+    finally{
+      fields.detectionMode.disabled=false;
+      fields.detectionMode.value=view.data.settings.monitorEnabled?'short':'regular';
+      sync();
+    }
+  });
   fields.accountMode.onchange=invoke(()=>{sync();return persist({singleAccount:fields.accountMode.value==='single'});});
-  for(const name of ['detectionConcurrency','htmlConcurrency','unknownRetryMinutes','importCooldownMinutes','minimumRestMinutes','fingerprintConfidence',...steps])fields[name].onblur=()=>{
+  for(const name of ['detectionConcurrency','htmlConcurrency','unknownRetryMinutes','importCooldownMinutes','minimumRestMinutes','fingerprintConfidence','monitorSeconds','cialloSeconds',...steps])fields[name].onblur=()=>{
     if(fields[name].validity.valid)return;
     fields[name].value=view.data.settings[name];wheels.forEach(wheel=>wheel.sync());
     if(name!=='lastRestMinutes')notify(t("{0}须为 {1} 至 {2} 的整数。", fields[name].labels[0].textContent, fields[name].min, fields[name].max));

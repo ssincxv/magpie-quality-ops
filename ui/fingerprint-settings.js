@@ -35,12 +35,12 @@ export function fingerprintSettings(panel){
 
   function syncHeading(){
     const enabled=models.filter(model=>model.enabled).length;
-    title.textContent=t("模型指纹库 · ")+enabled+' / '+models.length;
+    title.textContent=t("Dubias模型指纹库 · ")+enabled+' / '+models.length;
     const inactive=models.filter(model=>!model.enabled);
-    summary.textContent=t("已启用 {0} / {1}",enabled,models.length);
+    summary.textContent='';
     if(inactive.length){
       const listed=inactive.slice(0,3).map(model=>stateLabel(model)+' '+model.id).join(' · ');
-      summary.textContent+=' · '+t("未启用 {0}：{1}",inactive.length,listed+(inactive.length>3?' · '+t("等 {0} 个",inactive.length):''));
+      summary.textContent=t("未启用 {0}：{1}",inactive.length,listed+(inactive.length>3?' · '+t("等 {0} 个",inactive.length):''));
     }
     summary.title=inactive.map(model=>model.id+' · '+stateLabel(model)).join('\n');
   }

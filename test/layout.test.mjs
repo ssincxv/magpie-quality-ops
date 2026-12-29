@@ -38,6 +38,8 @@ function checkAccounts(){
     }
     if(Math.abs(center('.qo-account-plan')-center('.qo-cell-name'))>1)issues.push('plan center');
     const middle=center('.qo-cell-quality');
+    const trend=row.querySelector('[data-monitor] span');
+    if(trend && trend.getBoundingClientRect().bottom>rect('.qo-cell-quality').bottom+1)issues.push('monitor score overflow');
     if(Math.abs(center('.qo-cell-quality .qo-status-image')-middle)>1 || Math.abs(center('.qo-route-toggle')-middle)>1)issues.push('route center');
     const note=rect('.qo-route-detail');
     if(note.height && (note.top<rect('.qo-route-toggle').bottom || note.bottom>rect('.qo-cell-route').bottom+1))issues.push('route note');

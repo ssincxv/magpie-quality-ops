@@ -1,5 +1,6 @@
 import {t, localized} from './i18n.js';
 import { api } from './api.js';
+import {openMonitor} from './monitor.js';
 import { create,qualityBadge,quotaLine } from './appearance.js';
 import { invoke,localStamp,names,notify,qualitySchedule,evidenceText } from './view.js';
 
@@ -586,7 +587,14 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       quota.append(quotaControls,quotaStatus);
       syncQuota(quota,account);
       const quality=create('td','qo-cell-quality'),qualityControl=create('div','qo-quality-control');
-      qualityControl.append(qualityBadge(account.quality,account.beforeQuality));quality.append(qualityControl);
+      const badge=qualityBadge(account.quality,account.beforeQuality);
+      if(account.kind==='oauth'){
+        const monitor=create('button','qo-monitor-link');monitor.type='button';monitor.dataset.monitor=key;
+        monitor.title=t('探针观察');monitor.setAttribute('aria-label',account.label+' · '+badge.alt+' · '+monitor.title);
+        monitor.append(badge,create('span','',account.monitorScore==null?t('趋势'):t('{0} 分',account.monitorScore)));
+        monitor.onclick=()=>openMonitor(account,refresh);qualityControl.append(monitor);
+      }else qualityControl.append(badge);
+      quality.append(qualityControl);
       const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',t("{0} 调度", account.label));
       const needsCheck=account.observedOn===false && (account.observation || account.importPending &&

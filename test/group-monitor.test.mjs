@@ -201,7 +201,6 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await page.locator('[data-page=settings]').click();
     await page.locator('[data-setting-panel=qo-detection-panel]').click();
     expect(await page.locator('[name=detectionConcurrency]').isVisible()).toBe(false);
-    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     const groupSwitch=page.getByRole('group',{name:'测试池',exact:true}).getByRole('switch',{name:'自动检测'});
     expect(await groupSwitch.isChecked()).toBe(true);
     expect(await groupSwitch.evaluate(node=>{
@@ -221,6 +220,9 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     const confidence=page.getByRole('spinbutton',{name:'最低匹配置信度（%）'});
     const bank=page.locator('[data-bank]');
     await bank.locator('[data-bank-list] time').first().waitFor();
+    expect(await page.locator('#qo-fingerprints-title').textContent()).toBe('模型指纹检测');
+    expect(await bank.locator('[data-bank-title]').textContent()).toMatch(/^Dubias模型指纹库 · [0-9]+ \/ [0-9]+$/);
+    expect(await bank.locator('[data-bank-summary]').textContent()).not.toContain('已启用');
     for(const width of [320,1280]){
       await page.setViewportSize({width,height:780});
       expect(await bank.evaluate(panel=>{

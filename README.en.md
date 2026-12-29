@@ -28,14 +28,20 @@ When a check fails, the plugin pauses routing and schedules a retest. Recovery a
 | --- | --- | --- |
 | Probe | Up to 2 | Compares turn state across two requests. Check header forwarding in Settings → Quality checks first. Configuring it backs up and edits the provider configuration. |
 | Candy | 1 | Scores the answer to a fixed reasoning puzzle. |
-| Fingerprint | Up to 3 | Compares samples with the local [Dubias](https://github.com/Ikaleio/dubias) library. Enable it per group under Settings → Account routing. The default confidence threshold is 95%. |
+| Fingerprint | Up to 3 | Compares samples with the local [Dubias](https://github.com/Ikaleio/dubias) library. Enable it per group under Settings → Quality checks → Regular mode. The default confidence threshold is 95%. |
 | HTML | 1 streamed request | Renders the completed response in a local Chromium browser for visual comparison. It does not change the quality verdict. |
 
 An explicit failure takes priority. Otherwise, one passed quality check is enough for a healthy verdict unless the account is rate-limited. Inconclusive results alone cannot establish recovery. These checks cannot prove model identity.
 
+### Probe monitoring
+
+Click a Codex OAuth quality badge for the last 200 short probes, hourly scores for seven days and manual checks. Choose Regular mode (default) or Short probe mode in **Settings → Quality checks → Automatic check mode**. Short probes replace routine checks on active healthy accounts. Initial checks, recovery and candidate selection still use formal tests. Active accounts follow the main switch, groups and schedule. Set separate intervals of 60–86400 seconds for Dog and Ciallo (defaults of 60 and 3600 seconds). The first Dog probe starts both timers. If both are due, only Ciallo runs. Manual checks leave the timers unchanged. Up to four accounts run concurrently. Each request uses quota. These results never change quality or routing.
+
+The last 20 valid Dog replies contribute 60 points, response rate and latency 10 each, and the latest valid Ciallo 20. Without Ciallo the other 80 points scale to 100. A deep check asks 20 locally generated questions sequentially at high reasoning effort, for up to 12 minutes. It compares JSON values and only grades complete runs. You can cancel it. Model replies are not stored.
+
 ## Routing and recovery
 
-In **Settings → Account routing → Account mode**, choose multi-account mode (default) for periodic checks by group or single-account mode for one serving account per group. Set each group’s model, reasoning effort and checks under Account routing.
+In **Settings → Account routing → Account mode**, choose multi-account mode (default) for periodic checks by group or single-account mode for one serving account per group. Set each group’s model, reasoning effort and checks under Quality checks → Regular mode.
 
 - A new OAuth account waits for its first check. A manual pass can satisfy that requirement. If the active account is still eligible, the newcomer waits in the queue.
 - Failed accounts enter observation and may progress to longer cooldowns. A pass clears quality holds. Other protections still apply. The retest interval alone never expires a healthy verdict.
@@ -44,7 +50,7 @@ In **Settings → Account routing → Account mode**, choose multi-account mode 
 <details>
 <summary>Queue requests from a trusted local client</summary>
 
-Enable automatic quality checks and single-account mode. The default base URL is `http://127.0.0.1:3468/v1`. Send the configured gateway key as a Bearer token and a stable, distinct `X-Magpie-Session` per conversation. Never share this management key with third-party services. The local endpoint accepts POST requests to `/responses` and `/chat/completions`, including streaming. It respects account concurrency limits. A full queue (128 waiting requests) returns 429. A two-minute wait timeout returns 503. Direct Magpie traffic uses host routing.
+Enable automatic quality checks and single-account mode. The default base URL is `http://127.0.0.1:3468/v1`. Send the configured gateway key as a Bearer token and a stable, distinct `X-Magpie-Session` per conversation. Never share this management key with third-party services. The local endpoint accepts POST requests to `/responses` and `/chat/completions`, including streaming. It respects account concurrency limits. A full queue (128 waiting requests) returns 429. The plugin waits while replacement accounts are being checked. It forwards the original request once an account is ready and returns 503 when no eligible candidates remain. Waiting only for concurrency still times out after two minutes. Direct Magpie traffic is subject to a shorter host hook timeout. Responses already in progress cannot be resumed.
 
 </details>
 

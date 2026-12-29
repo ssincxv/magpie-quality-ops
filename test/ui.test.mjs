@@ -32,6 +32,13 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await page.goto(origin);
     await page.locator('[data-pair-key]').fill(crypto.randomUUID());
     await page.locator('[data-pair-submit]').click();
+    await page.locator('[data-account="A"] [data-monitor]').click({timeout:3000});
+    const monitor=page.locator('dialog.qo-monitor');
+    await monitor.locator('[data-check=dog]').click();
+    await monitor.locator('[data-sample=dog]').waitFor({timeout:4000});
+    await monitor.locator('[data-check=deep]').click();
+    await monitor.locator('[data-deep-result]').waitFor({timeout:4000});
+    await page.keyboard.press('Escape');
     await page.locator('[data-account="A"] [data-manual-run=html]').click();
     const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
     await thumbnail.waitFor({timeout:18000});
@@ -60,6 +67,30 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await thumbCircle.waitFor();
     await page.locator('[data-page=settings]').click();
     await nativeThumb.waitFor({state:'detached'});
+    expect(await page.locator('[data-setting-panel=qo-monitor-panel],#qo-dispatch-panel [data-group-rows]').count()).toBe(0);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    const modePicker=page.getByRole('combobox',{name:'自动检测模式'});
+    expect(await modePicker.inputValue()).toBe('regular');
+    expect(await page.locator('[data-group-rows]').isVisible()).toBe(true);
+    expect(await page.locator('[name=monitorSeconds]').isVisible()).toBe(false);
+    const chooseMode=async value=>{
+      const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.monitorEnabled===(value==='short'));
+      await modePicker.selectOption(value);
+      expect((await (await saved).json()).settings.monitorEnabled).toBe(value==='short');
+    };
+    await chooseMode('short');
+    expect(await page.locator('[data-group-rows]').isVisible()).toBe(false);
+    expect(await page.locator('[name=qualityPeriod]').isVisible()).toBe(false);
+    for(const [name,value] of [['monitorSeconds',90],['cialloSeconds',120]]){
+      const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.[name]===value);
+      const input=page.locator('[name='+name+']');
+      await input.fill(String(value));await input.press('Tab');
+      expect((await (await saved).json()).settings[name]).toBe(value);
+    }
+    expect(await page.locator('[name=monitorSeconds]').inputValue()).toBe('90');
+    await chooseMode('regular');
+    expect(await page.locator('[data-group-rows]').isVisible()).toBe(true);
+    expect(await page.locator('[name=cialloSeconds]').isVisible()).toBe(false);
     await page.locator('[data-page=accounts]').click();
     await thumbnail.scrollIntoViewIfNeeded();
     await thumbCircle.waitFor();
@@ -647,7 +678,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.getByRole('button',{name:'创建',exact:true}).click();
     await accountsPanel.locator('[data-group-dialog]').waitFor({state:'hidden'});
     await page.locator('[data-page=settings]').click();
-    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     const groupRow=page.getByRole('group',{name:'Free',exact:true});
     const groupModel=groupRow.getByLabel('检测模型',{exact:true});
     await groupModel.dblclick();await groupModel.fill('gpt-test-group');await groupModel.press('Tab');
@@ -808,8 +839,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-account="A"]').waitFor();
     expect(await page.locator('[data-account="A"] .qo-account-plan').textContent()).toBe('free');
     await page.locator('[data-page=settings]').click();
-    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     await page.getByText('门票透传待配置',{exact:true}).waitFor();
+    expect(await page.locator('#qo-dispatch-panel .qo-ticket-setup + .qo-mode-row').isVisible()).toBe(true);
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     const concurrency=page.getByRole('region',{name:'质量检测',exact:true}).getByRole('spinbutton',{name:'质量检测并发上限'});
     expect(await concurrency.inputValue()).toBe('2');
     const savedLimit=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/settings' && response.request().postDataJSON()?.patch?.detectionConcurrency===3);
@@ -822,7 +855,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await htmlWheel.press('ArrowDown');
     expect((await (await htmlSave).json()).settings).toMatchObject({detectionConcurrency:3,htmlConcurrency:1});
     expect(passthroughEnabled).toBe(false);
-    await page.locator('[data-setting-panel=qo-detection-panel]').click();
+    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     const enableTicket=page.getByRole('button',{name:'配置门票透传',exact:true});
     const restoreTicket=page.getByRole('button',{name:'还原门票透传配置'});
     expect(await restoreTicket.isVisible()).toBe(true);
@@ -997,10 +1030,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.24'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.25'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.24 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.25 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

@@ -11,6 +11,7 @@ assets.set('/geist-latin-wght-normal.woff2','geist-latin-wght-normal.woff2');
 assets.set('/run-progress.js','run-progress.js');
 assets.set('/i18n.js','i18n.js');
 assets.set('/messages.js','messages.js');
+assets.set('/monitor.js','monitor.js');
 assets.set('/region-settings.js','region-settings.js');
 assets.set('/fingerprint-settings.js','fingerprint-settings.js');
 assets.set('/fingerprint-actions.png','fingerprint-actions.png');

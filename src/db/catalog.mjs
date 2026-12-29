@@ -103,9 +103,16 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     const changed = Object.keys(patch).filter(field => JSON.stringify(before[field]) !== JSON.stringify(settings[field]));
     if (!changed.length) return {settings,configRev:revision};
     const methodsChanged=changed.includes('probe') || changed.includes('candy') || changed.includes('fingerprint');
-    const policy = changed.some(field => ![...cycleSettings,'enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
+    const policy = changed.some(field => ![...cycleSettings,'monitorEnabled','monitorSeconds','cialloSeconds','enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
     db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
+    if(changed.includes('monitorEnabled') && settings.monitorEnabled){
+      db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE state='queued' AND source='scheduled' AND mode='quality'
+        AND (dedupe_key LIKE 'scheduled:%' OR dedupe_key LIKE 'single:%') AND account_key IN (
+          SELECT account_key FROM accounts JOIN quality_cycles USING(account_key)
+          WHERE observed_on=1 AND import_pending=0 AND phase='healthy'
+          AND account_key NOT IN (SELECT account_key FROM quality_observations))`).run(now);
+    }
     if(changed.includes('restMinutes'))resizeActiveRests(db,before.restMinutes,settings.restMinutes,now);
     if (changed.includes('newRule401')) db.query('UPDATE rules SET max401=?,rule_rev=rule_rev+1 WHERE selected=1').run(settings.newRule401);
     if (changed.includes('enabled')) {

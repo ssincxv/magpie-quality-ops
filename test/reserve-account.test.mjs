@@ -21,6 +21,28 @@ async function setup(path=':memory:'){
   return {db,clock,host,engine,drain};
 }
 
+test('原生网关在单账号候补检测时等待切换，保底保护仍受钩子预算限制',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ops-reserve-wait-'));
+  const previous=process.env.QUALITY_OPS_DATA_DIR;
+  const {db,clock,engine}=await setup(join(directory,'quality.sqlite'));
+  process.env.QUALITY_OPS_DATA_DIR=directory;
+  try{
+    saveSettings(db,appState(db).config_rev,{singleAccount:true},clock.now());
+    db.exec('UPDATE accounts SET observed_on=0');
+    const body={model:'codex/gpt-test'};
+    const options={gatewayTimeoutMs:800};
+    expect(await onRequest(body,{options})).toHaveProperty('magpie_quality_reserve',true);
+    const pending=onRequest(body,{options:{gatewayTimeoutMs:3000}});
+    await Bun.sleep(120);
+    db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
+    expect(await pending).toBeUndefined();
+  }finally{
+    if(previous===undefined)delete process.env.QUALITY_OPS_DATA_DIR;
+    else process.env.QUALITY_OPS_DATA_DIR=previous;
+    await engine.stop();db.close();rmSync(directory,{recursive:true,force:true});
+  }
+});
+
 test('原生请求保底期跳过 Codex，放行在途检测，切换后恢复业务',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'ops-reserve-'));
   const previous=process.env.QUALITY_OPS_DATA_DIR;

@@ -9,6 +9,7 @@ import { applyOAuthRound } from '../domain/oauth401.mjs';
 import { consumeEvent,promoteRestingEvents } from './events.mjs';
 import { suggestedModel } from '../domain/settings.mjs';
 import { SingleAccount } from './single-account.mjs';
+import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
 import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
 import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
@@ -24,6 +25,7 @@ export class Engine {
     this.admission=new AbortController();
     this.work=new AbortController();
     this.single=new SingleAccount(this);
+    this.monitor=new ProbeMonitor(this);
     this.epoch=withWrite(db,()=>{
       db.exec(`UPDATE app_state SET worker_epoch=worker_epoch+1,paused=0;
         UPDATE accounts SET owner='uncertain' WHERE account_key IN (SELECT account_key FROM route_actions WHERE status='sent');
@@ -172,6 +174,7 @@ export class Engine {
           const due=rule.due;
           const observing=mode==='quality' && rule.observation_due!==null;
           if(!detectionAllowed(rule,settings,now))continue;
+          if(mode==='quality' && settings.monitorEnabled && rule.phase==='healthy' && rule.observed_on && !rule.import_pending && !observing)continue;
           if(mode==='quality' && rule.blocker && !observing)continue;
           if(observing){
             const status=this.statusByKey.get(rule.account_key);
@@ -304,6 +307,7 @@ export class Engine {
     while(settings.singleAccount || this.running.size<settings.detectionConcurrency+settings.htmlConcurrency){
       const job=claim(this.db,this.epoch,this.now(),settings,this.activeAccounts);
       if(!job)break;
+      this.monitor.preempt(job.account_key,settings.singleAccount);
       this.activeAccounts.set(job.account_key,job.mode);
       const controller=new AbortController();
       this.jobControllers.set(job,controller);
@@ -359,9 +363,10 @@ export class Engine {
       queueImportStops(this.db,this.epoch,now);
       reconcileSwitches(this.db,this.epoch,now);
       applyAccountHours(this.db,settings,now,this.epoch);
+      let available;
       if(settings.singleAccount){
         await reconcileDue(this,now);
-        if(settings.enabled && !signal.aborted)await this.single.plan(now,settings,signal);
+        if(settings.enabled && !signal.aborted)available=await this.single.plan(now,settings,signal);
         if(signal.aborted)return;
         this.schedule(now);
       }else{
@@ -402,6 +407,10 @@ export class Engine {
         }
       }
       if(!this.controller.signal.aborted)reconcileSwitches(this.db,this.epoch,this.now());
+      if(!signal.aborted){
+        try{this.monitor.tick();}catch{this.lastError='monitor_failed';}
+        return available;
+      }
     } finally { this.ticking=false; }
   }
 
@@ -411,6 +420,7 @@ export class Engine {
     this.work.abort();this.admission.abort();
     this.db.query('UPDATE app_state SET paused=1 WHERE singleton=1 AND worker_epoch=?').run(this.epoch);
     await Promise.allSettled(this.running);
+    await this.monitor.drain();
     while(this.ticking) await Bun.sleep(10);
   }
 

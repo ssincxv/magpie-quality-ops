@@ -84,7 +84,7 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
     await settings.click();
     await page.locator('[data-setting-panel=qo-display-panel]').click();
     expect(await page.getByRole('combobox',{name:'界面语言',exact:true}).count()).toBe(1);
-    await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+    await page.locator('[data-setting-panel=qo-detection-panel]').click();
     for(const name of ['modelChoice','reasoningEffort']){
       const control=page.locator('[name='+name+']').first();
       await control.evaluate(element=>element.scrollIntoView({block:'center',behavior:'instant'}));
@@ -132,7 +132,7 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
     await page.locator('[data-setting-panel=qo-display-panel]').click();
       await picker.selectOption(language);
       await settings.filter({hasText:tab}).waitFor();
-      await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+      await page.locator('[data-setting-panel=qo-detection-panel]').click();
       await page.locator('[data-group-name-label]').filter({hasText:group}).waitFor();
       await page.locator('[data-setting-panel=qo-display-panel]').click();
       for(const width of [320,390,768,1024,1152,1280,1440]){
@@ -144,7 +144,7 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
         });
         expect(layout.offset,language+' '+width).toBeLessThan(1);
         expect(layout.width).toBeLessThanOrEqual(272);
-        await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+        await page.locator('[data-setting-panel=qo-detection-panel]').click();
         const geometry=await page.locator('.qo-model-fields').first().evaluate(fields=>{
           const model=fields.querySelector('.qo-model-control').getBoundingClientRect();
           const effort=fields.querySelector('[name=reasoningEffort]').getBoundingClientRect();

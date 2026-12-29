@@ -12,6 +12,7 @@ import {fingerprintCatalog,syncFingerprintCatalog,removeFingerprint,updateFinger
 
 const routes = [
   ['run-progress','GET'],['gateway-load','GET'],
+  ['monitor','GET'],['monitor/run','POST'],
   ['groups','POST'],
   ['fingerprint/models','GET'],['fingerprint/selection','PATCH'],['fingerprint/update','POST'],
   ['pair','POST'],['connect','POST'], ['overview','GET'],['updates','GET'],['settings','PATCH'],['runs','POST'],['history','GET'],
@@ -117,6 +118,8 @@ export function apiHandler(app,port,pageAccess) {
         return json(await pendingLoad);
       }
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
+      if(path==='/api/monitor')return json(engine.monitor.detail(params.get('accountKey')));
+      if(path==='/api/monitor/run')return json(command(()=>engine.monitor.start(body.accountKey,body.kind)),202);
       if(path==='/api/fingerprint/models')return json(params.has('sync')?await syncFingerprintCatalog(db):fingerprintCatalog(db));
       if(path==='/api/fingerprint/selection')return json(removeFingerprint(db,body.id));
       if(path==='/api/fingerprint/update')return json(await updateFingerprints(db,body.ids));
@@ -184,6 +187,7 @@ export function apiHandler(app,port,pageAccess) {
         let nextQualityAt=null;
         for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
+          (SELECT p.score FROM probe_monitor p WHERE p.account_key=a.account_key AND p.model=coalesce((SELECT model FROM monitor_groups WHERE id=m.group_id),?)) AS monitor_score,
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
             AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
@@ -192,7 +196,7 @@ export function apiHandler(app,port,pageAccess) {
           LEFT JOIN account_speeds s ON s.account_key=a.account_key
           LEFT JOIN recovery_checks c USING(account_key)
           LEFT JOIN quality_observations o USING(account_key)
-          LEFT JOIN stability_caps cap USING(account_key) WHERE present=1 ORDER BY label,account_key`).iterate()){
+          LEFT JOIN stability_caps cap USING(account_key) WHERE present=1 ORDER BY label,account_key`).iterate(settings.model)){
           const key=account.account_key;
           const raw=catalogByKey.get(key);
           const status=engine.statusByKey.get(key);
@@ -201,7 +205,8 @@ export function apiHandler(app,port,pageAccess) {
           const holds=holdsFor(db,key);
           const blocker=account.blocker || (!followUp && holds.includes('limit')?'limit':null);
           const singleRow=single?.accounts.get(key);
-          const due=single?(scheduled.has(key)&&(!account.host_reserve || account.import_pending)?singleRow?.nextAt??null:null):
+          const shortOnly=settings.monitorEnabled && account.observed_on && account.phase==='healthy' && !followUp;
+          const due=shortOnly?null:single?(scheduled.has(key)&&(!account.host_reserve || account.import_pending)?singleRow?.nextAt??null:null):
             scheduled.has(key) && !account.host_reserve && (!blocker || observation)?observation?.next_at??account.next_quality:null;
           if((!single || singleRow?.state==='current') && due!==null && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
           const routing=account.observed_on===0?latestEnable.get(key,account.intent_rev):null;
@@ -210,6 +215,7 @@ export function apiHandler(app,port,pageAccess) {
             hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
+            monitorScore:account.monitor_score,
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
             nextQualityAt:due,qualityFailures:account.failures??0,qualityPhase:account.phase,
             observation,usageCap:{percent:account.cap??100,source:account.cap_source??'default',reason:account.cap_reason},

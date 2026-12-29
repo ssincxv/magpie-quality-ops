@@ -22,11 +22,14 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
   let signal=AbortSignal.any([request.signal,engine.admission.signal,engine.controller.signal]);
   let lease;
   try {
-    lease=await engine.single.acquire(model,AbortSignal.any([signal,AbortSignal.timeout(120000)]));
+    while(true){
+      lease=await engine.single.acquire(model,signal);
+      signal.throwIfAborted();
+      if(appState(db).paused)throw Error('single_disabled');
+      if(!lease.signal.aborted && lease.ready())break;
+      lease.release();
+    }
     signal=AbortSignal.any([signal,lease.signal]);
-    signal.throwIfAborted();
-    if(appState(db).paused)throw Error('single_disabled');
-    if(!lease.ready())throw Error('single_not_ready');
     const reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,new URL(request.url).pathname);
     const headers=new Headers({'cache-control':'no-store','content-type':reply.headers.get('content-type') || 'application/json'});
     if(!reply.body){lease.release();return new Response(null,{status:reply.status,headers});}

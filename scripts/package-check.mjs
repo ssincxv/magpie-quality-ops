@@ -19,6 +19,7 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   files.push(pkg.magpie.hooks,pkg.magpie.middleware);
   files.push('ui/i18n.js','ui/messages.js');
   files.push('STABILITY.md');
+  files.push('src/domain/monitor.mjs','src/runtime/monitor.mjs','ui/monitor.js');
   files.push('scripts/package-check.mjs','scripts/pack-local.mjs','src/db/catalog.mjs','src/db/groups.mjs');
   files.push('src/db/migrate.mjs','src/db/open.mjs','src/db/records.mjs','src/db/stability.mjs');
   files.push('src/domain/candy.mjs','src/domain/oauth401.mjs','src/domain/settings.mjs','src/domain/verdict.mjs');

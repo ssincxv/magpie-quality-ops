@@ -425,6 +425,54 @@ test('满血复测到期仍可接单，后续自动探针失败取代手动糖�
   expect(db.query("SELECT failures FROM quality_observations WHERE account_key='A'").get()?.failures).toBe(1);
 },{observationFailureBuckets:2}));
 
+for(const outcome of ['pass','fail','cancel'])test('quota exhaustion waits for replacement: '+outcome,()=>fixture(async context=>{
+  const {engine,host,db,clock,tick}=context;
+  await tick();
+  await importNew(context);
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:'full',used:100}}}:host.status;
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  const checks=[],forwarded=[];
+  host.probeOnce=async row=>{
+    checks.push(row.accountKey);
+    if(row.accountKey==='B')return {outcome:'fail'};
+    started.resolve();
+    return finish.promise;
+  };
+  host.forwardConversation=async(row,model,session)=>{forwarded.push([row.accountKey,session]);return new Response('ok');};
+  const token=crypto.randomUUID(),stop=new AbortController();
+  const request=new Request('http://localhost/v1/responses',{method:'POST',signal:stop.signal,
+    headers:{authorization:'Bearer '+token,'x-magpie-session':'same-thread'},body:JSON.stringify({model:'gpt-test'})});
+  const pending=admitConversation({engine,host,db,credentials:{key:async()=>token}},request);
+  const guard=setTimeout(()=>stop.abort(),3500);
+  try{
+    await Promise.race([started.promise,pending]);
+    expect(checks).toEqual(['B','C']);
+    clock.advance(3*minute);
+    await Bun.sleep(220);
+    expect(engine.single.waiting).toBe(1);
+    expect(forwarded).toEqual([]);
+    if(outcome==='cancel')stop.abort();
+    else finish.resolve({outcome});
+    const response=await pending;
+    const body=await response.text();
+    expect(response.status).toBe(outcome==='pass'?200:503);
+    if(outcome==='fail')expect(JSON.parse(body).error.code).toBe('single_no_accounts');
+    expect(forwarded).toEqual(outcome==='pass'?[['C','same-thread']]:[]);
+    expect(engine.single.waiting).toBe(0);
+    expect(engine.single.leases.size).toBe(0);
+  }finally{clearTimeout(guard);stop.abort();finish.resolve({outcome:'fail'});await pending;}
+}));
+
+test('单纯等待并发空位仍有时间上限，不把满载当成候补耗尽',()=>fixture(async({engine,clock,host,tick})=>{
+  await tick();
+  host.accountConcurrency=async()=>{
+    clock.advance(2*minute);
+    return new Map([['A',{used:1,limit:1}]]);
+  };
+  await expect(engine.single.acquire('gpt-test',AbortSignal.timeout(1500))).rejects.toThrow('single_not_ready');
+  expect(engine.single.waiting).toBe(0);
+}));
+
 test('五个同时请求按账号上限二排队，流结束后补位',()=>fixture(async({tick,engine,host,db})=>{
   await tick();
   host.accountConcurrency=async()=>new Map([['A',{used:0,limit:2}]]);

@@ -18,10 +18,20 @@ export function openStore(path) {
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     migrate(db,path);
+    db.exec(`CREATE TABLE IF NOT EXISTS probe_monitor(
+      account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
+      model TEXT NOT NULL, last_at INTEGER, score INTEGER, data TEXT NOT NULL CHECK(json_valid(data))
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS single_scope_state(scope TEXT PRIMARY KEY,current_key TEXT,initial INTEGER NOT NULL DEFAULT 1) STRICT;
       CREATE TABLE IF NOT EXISTS single_scope_parked(scope TEXT NOT NULL,account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
         PRIMARY KEY(scope,account_key)) STRICT;`);
     withWrite(db,()=>{
+      if(!db.query('PRAGMA table_info(probe_monitor)').all().some(column=>column.name==='dog_at')){
+        db.exec(`ALTER TABLE probe_monitor ADD COLUMN dog_at INTEGER;
+          ALTER TABLE probe_monitor ADD COLUMN ciallo_at INTEGER;
+          UPDATE probe_monitor SET dog_at=last_at,
+            ciallo_at=coalesce(json_extract(data,'$.lastCiallo'),json_extract(data,'$.firstAt'),last_at)`);
+      }
       const tables=new Set(db.query("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
       if(tables.has('single_state')){
         const legacy=db.query('SELECT current_key,initial FROM single_state WHERE id=1').get();

@@ -72,7 +72,7 @@ export class SingleAccount {
           row.quality==='degraded'?'degraded':row.import_pending?'import':'pending';
         let nextAt=row.next_quality;
         if(row.next_at!==null)nextAt=row.next_at;
-        else if(row.phase==='healthy')nextAt=kind==='current'?(row.activated_at??row.finished_at)+settings.qualityMinutes*minute:null;
+        else if(row.phase==='healthy')nextAt=kind==='current' && !settings.monitorEnabled?(row.activated_at??row.finished_at)+settings.qualityMinutes*minute:null;
         else if(row.import_pending)nextAt=row.import_ready_at??row.next_quality;
         else if(row.quality==='degraded')nextAt=(row.finished_at??row.last_test_at??0)+settings.minimumRestMinutes*minute;
         return {key:row.key,state:kind,nextAt};
@@ -225,7 +225,8 @@ export class SingleAccount {
     const rows=this.rows(settings);
     const groups=new Map();
     for(const row of rows){if(!groups.has(row.scope))groups.set(row.scope,[]);groups.get(row.scope).push(row);}
-    if(!groups.size)return;
+    const exhausted=new Set();
+    const checking=new Set();
     const states=this.states();
     const scopes=[...groups.keys()].sort();
     const needsRecent=scopes.some(scope=>{const state=states.get(scope);return (!state||state.initial)&&!state?.current_key;});
@@ -238,8 +239,9 @@ export class SingleAccount {
     const byKey=new Map(rows.map(row=>[row.key,row]));
     const routePending=scope=>db.query(`SELECT 1 FROM route_actions WHERE status IN ('queued','prepared','sent','uncertain')
       AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=route_actions.account_key),'')=? LIMIT 1`).get(scope);
-    const jobPending=scope=>db.query(`SELECT 1 FROM jobs WHERE state IN ('queued','running')
-      AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=jobs.account_key),'')=? LIMIT 1`).get(scope);
+    const jobPending=scope=>db.query(`SELECT mode FROM jobs WHERE state IN ('queued','running')
+      AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=jobs.account_key),'')=?
+      ORDER BY mode='quality' DESC LIMIT 1`).get(scope);
     const heldCache=new Map();
     const held=key=>{if(!heldCache.has(key))heldCache.set(key,holdsFor(db,key));return heldCache.get(key);};
     const allowed=(row,currentCandidate=false)=>{
@@ -294,10 +296,14 @@ export class SingleAccount {
         for(const row of observedOthers)this.route(row,false,time);
         continue;
       }
-      if(jobPending(scope))continue;
+      const job=jobPending(scope);
+      if(job){
+        if(job.mode==='quality' && (!current || !this.serviceReady(current,held(current.key))))checking.add(scope);
+        continue;
+      }
       if(current && current.observed_on===1){
         this.scans.delete(scope);
-        if(allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
+        if(!(settings.monitorEnabled && this.healthy(current)) && allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
         else {
           const first=scopeRows.find(row=>row.import_pending && row.key!==key && allowed(row) && due(row) && !pending(db,row.key));
           if(first)this.enqueueTest(first,time);
@@ -306,7 +312,10 @@ export class SingleAccount {
       }
       if(routePending(scope))continue;
       const busy=()=>routePending(scope)||jobPending(scope);
-      if(await this.recover(scope,scopeRows,current,settings,signal,busy))continue;
+      if(await this.recover(scope,scopeRows,current,settings,signal,busy)){
+        checking.add(scope);
+        continue;
+      }
       if(stale())return;
       await reconcileDue(engine,engine.now(),{waitingScope:scope});
       if(stale())return;
@@ -322,8 +331,16 @@ export class SingleAccount {
           selected=true;break;
         }
       }
-      if(!selected)this.choose(scope,null);
+      if(selected)checking.add(scope);
+      else{
+        this.choose(scope,null);
+        exhausted.add(scope);
+      }
     }
+    if(!this.waiting || stale())return;
+    const available=new Map();
+    for(const row of rows)if(!exhausted.has(row.scope))available.set(row.key,checking.has(row.scope));
+    return available;
   }
 
   limits(){
@@ -355,6 +372,7 @@ export class SingleAccount {
 
   async waitForAccount(model,signal){
     const {engine,db}=this;
+    let deadline=engine.now()+2*minute;
     while(true){
       signal.throwIfAborted();
       const settings=getSettings(db);
@@ -391,7 +409,14 @@ export class SingleAccount {
           }
         }
       }
-      await engine.tick();
+      const available=await engine.tick();
+      signal.throwIfAborted();
+      if(available){
+        const candidates=engine.catalog.filter(row=>available.has(row.accountKey) && row.models.some(entry=>entry.id===model));
+        if(!candidates.length)throw Error('single_no_accounts');
+        if(candidates.some(row=>available.get(row.accountKey)))deadline=engine.now()+2*minute;
+        else if(engine.now()>=deadline)throw Error('single_not_ready');
+      }
       await Bun.sleep(100);
     }
   }
