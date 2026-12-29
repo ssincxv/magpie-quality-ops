@@ -33,6 +33,7 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
     const reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,new URL(request.url).pathname);
     const headers=new Headers({'cache-control':'no-store','content-type':reply.headers.get('content-type') || 'application/json'});
     if(!reply.body){lease.release();return new Response(null,{status:reply.status,headers});}
+    lease.touch();
     const reader=reply.body.getReader();
     const release=()=>{signal.removeEventListener('abort',release);lease.release();};
     signal.addEventListener('abort',release,{once:true});
@@ -42,7 +43,7 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
         try {
           const part=await reader.read();
           signal.throwIfAborted();
-          if(part.done){release();controller.close();}else {lease.touch();controller.enqueue(part.value);}
+          if(part.done){release();controller.close();}else controller.enqueue(part.value);
         } catch(error){release();void reader.cancel().catch(()=>{});controller.error(error);}
       },
       async cancel(){try{await reader.cancel();}finally{release();}},

@@ -10,7 +10,7 @@ function stamp(at){
 const verdict=hit=>hit===null?t('未知'):hit?t('命中'):t('未命中');
 const score=value=>value===null?'—':t('{0} 分',value);
 
-export function openMonitor(account,refresh){
+export function openMonitor(account,refresh,initialKind){
   const dialog=create('dialog','qo-dialog qo-monitor');
   const heading=create('header'),title=create('h3','',t('探针观察')),close=create('button','qo-text-button',t('关闭'));
   heading.append(title,close);
@@ -78,5 +78,5 @@ export function openMonitor(account,refresh){
       for(const button of actions.children)button.disabled=false;
     }
   }
-  void update();
+  void update(initialKind);
 }

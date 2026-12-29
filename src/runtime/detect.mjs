@@ -2,14 +2,14 @@ import { admitsProbe, decideRound } from '../domain/verdict.mjs';
 import { candyPrompt, scoreCandy } from '../domain/candy.mjs';
 import { runFingerprint } from '../domain/fingerprint.mjs';
 import { modelIssue } from '../domain/settings.mjs';
-import { preflight, requiredWindowKeys } from '../host/eligibility.mjs';
+import { preflight, quotaIsCurrent, requiredWindowKeys } from '../host/eligibility.mjs';
 import { capReached } from '../db/stability.mjs';
 
-function blocked(snapshot, settings, account, context) {
-  return preflight(snapshot,context) ?? modelIssue(settings,account);
-}
-
 export async function runChecks({db,host, account, settings, items, before, context, reserve, finishAttempt, stillCurrent, now, signal, render, channel='direct'}) {
+  const currentQuota=()=>quotaIsCurrent(snapshot.quota,context.latestStatus?.(),now());
+  const blocked=()=>preflight(snapshot,{...context,now:now()}) ?? modelIssue(settings,account) ??
+    (!currentQuota()?'quota_unknown':!context.manual && (settings.singleAccount || settings.quotaProtection) &&
+      capReached(db,account.accountKey,snapshot.quota)?'usage_cap_reached':null);
   const evidence=[];
   const authentication=[];
   let snapshot;
@@ -20,9 +20,8 @@ export async function runChecks({db,host, account, settings, items, before, cont
     if (stopped) {evidence.push({item,outcome:'not_sent'});continue;}
     if (!stillCurrent() || signal.aborted) throw Error('job_cancelled');
     snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
-    if (preflight(snapshot,context)==='quota_unknown') snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
-    const capped=!context.manual && (settings.singleAccount || settings.quotaProtection) && capReached(db,account.accountKey,snapshot.quota);
-    const reason=blocked(snapshot,settings,account,{...context,now:now()}) ?? (capped?'usage_cap_reached':null);
+    if (blocked()==='quota_unknown') snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
+    const reason=blocked();
     if (reason) {
       skipReason=reason; stopped=true;
       const unavailable=reason==='quota_unknown' ? requiredWindowKeys(snapshot.quota).filter(key=>snapshot.quota[key]?.state==='unknown') : [];
@@ -42,7 +41,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
       if(item==='fingerprint'){
         sample=await runFingerprint({db,host,account,settings,signal,stillCurrent,recheck:async()=>{
           snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
-          return blocked(snapshot,settings,account,{...context,now:now()});
+          return blocked();
         }});
         if(sample.outcome==='gate_closed')skipReason=sample.code;
       }else if (item==='probe') {
@@ -85,8 +84,10 @@ export async function runChecks({db,host, account, settings, items, before, cont
   }
   const outcomes=evidence.map(sample=>sample.outcome);
   const html=items[0]==='html';
+  const probeCode=evidence.find(sample=>sample.item==='probe')?.code;
+  const retryProbe=context.serving && (['unknown','transport_error','request_timeout','model_unavailable','incomplete_response'].includes(probeCode) || /^gateway_http_5[0-9]{2}$/.test(probeCode));
   const quality=html ? {category:image ? 'html':outcomes.includes('limit') ? 'limit':skipReason ? 'skip':'unknown',afterQuality:before,
-    holdsToAdd:outcomes.includes('limit') ? ['limit']:[],holdsToRelease:[]} : decideRound(before,items,outcomes,{direct:channel==='direct'});
+    holdsToAdd:outcomes.includes('limit') ? ['limit']:[],holdsToRelease:[]} : decideRound(before,items,outcomes,{direct:channel==='direct',retryProbe});
   const authSamples=items.map((item,index)=>authentication.find(sample=>sample.item===item) ?? {item,outcome:outcomes[index]});
   if(channel!=='direct') {
     for(const sample of evidence)sample.channel=channel;

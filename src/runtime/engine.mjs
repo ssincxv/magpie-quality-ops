@@ -209,7 +209,10 @@ export class Engine {
       && this.host.capabilities.credentialEvidence && typeof this.host.readCredentialEvidence==='function';
     const initialCredential=supportsCredentialEvidence ? await this.host.readCredentialEvidence(account).catch(()=>null):null;
     const result=await runChecks({db,host:this.host,account,settings,items:options.items,before:original.quality,channel:options.channel,
-      context:{manual:job.source==='manual' || job.source==='batch',html:job.mode==='html',restUntil:settings.restEnabled && !earlyRecovery ? original.rest_until:null,probeDisabled:this.probeDisabled,quotaSince:quotaHeldSince(db,job.account_key)},
+      context:{manual:job.source==='manual' || job.source==='batch',html:job.mode==='html',restUntil:settings.restEnabled && !earlyRecovery ? original.rest_until:null,
+        serving:settings.singleAccount && original.observed_on===1 && this.single.isCurrent(job.account_key),
+        latestStatus:()=>this.statusByKey.get(job.account_key),
+        probeDisabled:this.probeDisabled,quotaSince:quotaHeldSince(db,job.account_key)},
       now:this.now,signal,render:this.render,stillCurrent,
       reserve:item=>reserveAttempt(db,job,item,this.now()),
       finishAttempt:(item,sample)=>{
@@ -317,7 +320,7 @@ export class Engine {
         const state=error.message==='job_cancelled' ? 'cancelled':'interrupted';
         const finished=this.now();
         const changed=this.db.query("UPDATE jobs SET state=?,finished_at=?,lease_until=NULL WHERE job_id=? AND state='running' AND worker_epoch=?").run(state,finished,job.job_id,this.epoch).changes;
-        if(changed && ['manual','batch'].includes(job.source)){
+        if(changed && ['manual','batch'].includes(job.source) && appState(this.db).history_epoch===job.history_epoch){
           const account=getAccount(this.db,job.account_key);
           const options=JSON.parse(job.options_json??'{}');
           const attempts=this.db.query('SELECT item,result FROM attempts WHERE job_id=? ORDER BY reserved_at').all(job.job_id);

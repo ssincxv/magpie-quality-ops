@@ -101,6 +101,19 @@ test('删 A 图期间新增 C 图，撤回遵守两张上限',async()=>{
     expect(listPictures(db,'A').map(row=>row.picture_id)).toEqual([third,second]);
   } finally {await engine.stop();db.close();}
 });
+for(const clear of [true,false])test('取消中的手动检测遵守历史清理边界 '+clear,async()=>{
+  const {db,engine}=await fixture();
+  try{
+    engine.submit({source:'manual',mode:'html',accountKey:'A',requestId:'cancel'});
+    engine.fillSlots();
+    if(clear)withWrite(db,()=>clearKind(db,'history'));
+    for(const controller of engine.jobControllers.values())controller.abort();
+    await Promise.all(engine.running);
+    expect(db.query("SELECT state FROM jobs WHERE source='manual'").get().state).toBe('cancelled');
+    expect(db.query('SELECT count(*) AS total FROM history').get().total).toBe(clear?0:1);
+  }finally{await engine.stop();db.close();}
+});
+
 for(const kind of ['history','image'])test(`清理${kind}期间完成 HTML 轮只写允许的那一类`,async()=>{
   const {db,engine,clock}=await fixture();
   try {

@@ -43,10 +43,34 @@ export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, no
   return id;
 }
 
+function batchIds(job){
+  return JSON.parse(job.options_json).batchIds??(job.source==='batch'?[job.request_id]:[]);
+}
+
+function setBatchIds(db,job,ids){
+  db.query("UPDATE jobs SET options_json=json_set(options_json,'$.batchIds',json(?)) WHERE job_id=?").run(JSON.stringify(ids),job.job_id);
+}
+
+export function finishQualityBatches(db,jobId,scope,time){
+  const finished=new Set(batchIds(db.query('SELECT source,request_id,options_json FROM jobs WHERE job_id=?').get(jobId)));
+  if(!finished.size)return false;
+  const queued=db.query(`SELECT job_id,source,request_id,options_json FROM jobs WHERE mode='quality' AND state='queued'
+    AND (source='batch' OR json_type(options_json,'$.batchIds')='array')
+    AND coalesce((SELECT CAST(group_id AS TEXT) FROM group_members WHERE account_key=jobs.account_key),'')=?`).all(scope);
+  for(const job of queued){
+    const ids=batchIds(job),remaining=ids.filter(id=>!finished.has(id));
+    if(remaining.length===ids.length)continue;
+    if(!remaining.length && job.source==='batch'){
+      db.query("UPDATE jobs SET state='cancelled',finished_at=? WHERE job_id=?").run(time,job.job_id);
+    }else setBatchIds(db,job,remaining);
+  }
+  return true;
+}
+
 export function mergeManualJob(db,key,item,requestId,now,source='manual') {
   const plan=accountPlan(db,key,getSettings(db));
   const wanted=item==='quality'?['probe','candy','fingerprint'].filter(method=>plan[method]):[item];
-  const job=db.query(`SELECT j.job_id,j.source,j.state FROM jobs j
+  const job=db.query(`SELECT j.job_id,j.source,j.state,j.request_id,j.options_json FROM jobs j
     JOIN accounts a USING(account_key) LEFT JOIN rules r USING(account_key) JOIN app_state s ON s.singleton=1
     WHERE j.account_key=? AND j.mode=? AND j.state IN ('queued','running') AND a.present=1
       AND (j.source='manual' OR r.selected=1)
@@ -63,7 +87,21 @@ export function mergeManualJob(db,key,item,requestId,now,source='manual') {
   }else if(job.state==='running'){
     db.query('UPDATE jobs SET request_id=? WHERE job_id=? AND request_id IS NULL').run(requestId,job.job_id);
   }
+  if(plan.singleAccount && source==='batch' && item==='quality'){
+    setBatchIds(db,job,[...batchIds(job),requestId]);
+  }
   return job.job_id;
+}
+
+const jobScope=`coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=j.account_key),'')`;
+const jobWindow=`EXISTS(SELECT 1 FROM accounts a WHERE a.account_key=j.account_key AND (? OR a.schedule_override=1)
+  AND (a.import_pending=0 OR a.observed_on=0)
+  AND (j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))`;
+
+export function pendingScopeJob(db,scope,settings,now){
+  return db.query(`SELECT j.mode FROM jobs j JOIN accounts a ON a.account_key=j.account_key AND a.present=1
+    WHERE (j.state='running' OR j.state='queued' AND j.due_at<=?) AND ${jobWindow} AND ${jobScope}=?
+    ORDER BY j.mode='quality' DESC LIMIT 1`).get(now,+inAccountHours(settings,now),now,scope);
 }
 
 export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=new Map()) {
@@ -71,7 +109,7 @@ export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=n
     const state=appState(db);
     if (state.worker_epoch !== epoch) return null;
     const busy=new Map(activeAccounts);
-    const running=db.query(`SELECT j.account_key,j.mode,coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=j.account_key),'') AS scope
+    const running=db.query(`SELECT j.account_key,j.mode,${jobScope} AS scope
       FROM jobs j WHERE j.state='running'`).all();
     for(const row of running)busy.set(row.account_key,row.mode);
     const busyScopes=new Set(running.map(row=>row.scope));
@@ -81,13 +119,10 @@ export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=n
     const htmlReady=settings.singleAccount || html<settings.htmlConcurrency;
     if(!qualityReady && !htmlReady)return null;
     const open=inAccountHours(settings,now);
-    const scope=`coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=j.account_key),'')`;
     const job=db.query(`SELECT j.* FROM jobs j WHERE j.state='queued' AND due_at<=?
       AND ((mode='quality' AND ? AND (? OR j.source IN ('manual','batch'))) OR (mode='html' AND ?)) AND account_key NOT IN (SELECT value FROM json_each(?))
-      AND (NOT ? OR ${scope} NOT IN (SELECT value FROM json_each(?)))
-      AND EXISTS(SELECT 1 FROM accounts a WHERE a.account_key=j.account_key AND (? OR a.schedule_override=1)
-        AND (a.import_pending=0 OR a.observed_on=0)
-        AND (j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))
+      AND (NOT ? OR ${jobScope} NOT IN (SELECT value FROM json_each(?)))
+      AND ${jobWindow}
       ORDER BY CASE WHEN source IN ('manual','batch') THEN 0 WHEN source='event' THEN 1 ELSE 2 END,due_at,rowid LIMIT 1`)
       .get(now,Number(qualityReady),Number(!state.paused),Number(htmlReady),JSON.stringify([...busy.keys()]),
         Number(settings.singleAccount),JSON.stringify([...busyScopes]),+open,now);

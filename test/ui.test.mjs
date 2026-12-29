@@ -32,6 +32,19 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await page.goto(origin);
     await page.locator('[data-pair-key]').fill(crypto.randomUUID());
     await page.locator('[data-pair-submit]').click();
+    for(const kind of ['dog','ciallo']){
+      const shortcut=page.locator('[data-account="A"] [data-manual-run='+kind+']');
+      expect(await shortcut.locator('.qo-run-glyph').evaluate(node=>getComputedStyle(node).maskImage)).toContain('monitor-'+kind+'.png');
+      const glyph=await shortcut.locator('.qo-run-glyph').elementHandle();
+      await shortcut.focus();await page.keyboard.press('Enter');
+      await page.locator('dialog.qo-monitor [data-sample='+kind+']').waitFor({timeout:4000});
+      const refreshed=page.waitForResponse(response=>response.url().includes('/api/overview'));
+      await page.keyboard.press('Escape');
+      await refreshed;
+      await page.locator('dialog.qo-monitor').waitFor({state:'detached'});
+      expect(await glyph.evaluate(node=>node.isConnected && node.closest('button')===document.activeElement)).toBe(true);
+      await glyph.dispose();
+    }
     await page.locator('[data-account="A"] [data-monitor]').click({timeout:3000});
     const monitor=page.locator('dialog.qo-monitor');
     await monitor.locator('[data-check=dog]').click();
@@ -71,6 +84,12 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await page.locator('[data-setting-panel=qo-detection-panel]').click();
     const modePicker=page.getByRole('combobox',{name:'自动检测模式'});
     expect(await modePicker.inputValue()).toBe('regular');
+    await modePicker.click();
+    expect(await modePicker.locator('option').evaluateAll(options=>options.every(option=>{
+      const range=document.createRange();range.selectNodeContents(option);
+      return range.getClientRects().length===1 && option.scrollWidth<=option.clientWidth+1 && getComputedStyle(option,'::checkmark').display==='none';
+    }))).toBe(true);
+    await page.keyboard.press('Escape');
     expect(await page.locator('[data-group-rows]').isVisible()).toBe(true);
     expect(await page.locator('[name=monitorSeconds]').isVisible()).toBe(false);
     const chooseMode=async value=>{
@@ -321,6 +340,14 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
       await select.selectOption('');
       await page.locator('[data-page=accounts]').click();
     }
+    await page.locator('[data-page=settings]').click();
+    await page.locator('[data-setting-panel=qo-display-panel]').click();
+    const unit=page.locator('#qo-tokenUnit');
+    expect(await unit.inputValue()).toBe('compact');
+    const savedUnit=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.request().postDataJSON()?.patch?.tokenUnit==='yi');
+    await unit.selectOption('yi');
+    expect((await (await savedUnit).json()).settings.tokenUnit).toBe('yi');
+    await page.locator('[data-page=accounts]').click();
     await page.clock.setFixedTime(now+4*3600000);
     await page.locator('[data-page=accounts]').click();
     await countdowns.first().getByText('20分钟',{exact:true}).waitFor();
@@ -417,7 +444,7 @@ test('历史日期时间单行、长账号下拉项完整，双额度刷新倒�
     expect(Date.parse(await latest.getAttribute('datetime'))).toBeGreaterThan(Date.parse(failureTime));
     expect(Number(await htmlCountdown.getAttribute('data-next-html-at'))).toBeGreaterThan(htmlAt);
     host.textReply={outcome:'completed',text:'21'};
-    expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题','指纹']);
+    expect(await account.locator('.qo-cell-run button').allTextContents()).toEqual(['HTML','探针','糖果题','指纹','叮咚鸡','Ciallo']);
     const fingerprint=account.locator('[data-manual-run=candy] + [data-manual-run=fingerprint]');
     expect(await fingerprint.getAttribute('aria-label')).toContain('手动指纹检测');
     expect(await fingerprint.locator('.qo-run-glyph').evaluate(async icon=>{
@@ -738,7 +765,8 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     const useReset=quotaCell.getByRole('button',{name:'使用重置卡'});
     for(const width of [320,768,1120,1200,1440]){
       await page.setViewportSize({width,height:750});
-      const alignment=await quotaCell.evaluate(cell=>{
+      const alignment=await page.evaluate(()=>{
+        const cell=document.querySelector('[data-account="A"] .qo-cell-quota');
         const rect=selector=>cell.querySelector(selector).getBoundingClientRect();
         const center=box=>box.top+box.height/2;
         const quota=rect('.qo-quota-readout'),expiry=rect('.qo-reset-info');
@@ -893,6 +921,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-page=accounts]').click();
     await page.locator('[data-selected]').filter({hasText:/上次质量检测.*下次质量检测/}).waitFor();
     expect(await page.locator('.qo-overview-footer').count()).toBe(0);
+    host.status.quota.report={readAt:Date.now(),windows:[]};
     await page.locator('[data-account="A"] [data-manual-run=candy]').click();
     await page.locator('[data-account="A"] .qo-last-quality time').waitFor();
     expect(await page.locator('[data-account="A"] .qo-cell-quality small').count()).toBe(0);
@@ -1030,10 +1059,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.25'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.26'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.25 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.26 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

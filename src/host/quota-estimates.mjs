@@ -10,14 +10,19 @@ async function readLedger(read,targets){
   let oldest=Infinity,total,last;
   const started=performance.now();
   for(let page=0;!deadline.aborted && performance.now()-started<15000;page++){
-    const offset=page*pageSize;
+    const offset=page*(pageSize-1);
     const data=await read(`/v1/magpie/usage/requests?period=30d&provider=codex&via=through&limit=${pageSize}&offset=${offset}`,{deadline})
       .catch(error=>{if(!page)throw error;return null;});
     if(!data && page)break;
     if(!Array.isArray(data.rows) || data.offset!==offset || !Number.isSafeInteger(data.total) || data.total<0 ||
       data.rows.length!==Math.min(pageSize,Math.max(0,data.total-offset)))throw Error('invalid_usage_page');
-    const overlap=data.total-(total??data.total);
-    if(overlap<0 || overlap>=pageSize || (overlap && JSON.stringify(data.rows[overlap-1])!==JSON.stringify(last)))break;
+    let overlap=0;
+    if(page){
+      const anchor=JSON.stringify(last);
+      const index=data.rows.findIndex(row=>JSON.stringify(row)===anchor);
+      if(index<Math.max(0,data.total-total) || data.rows.slice(index+1).some(row=>JSON.stringify(row)===anchor))break;
+      overlap=index+1;
+    }
     total=data.total;
     last=data.rows.at(-1);
     for(const row of data.rows.slice(overlap)){
@@ -31,6 +36,10 @@ async function readLedger(read,targets){
         if(at<entry.start || at>entry.readAt)continue;
         if(row.priced!==true || !Number.isFinite(row.cost) || row.cost<0)entry.complete=false;
         else entry.cost+=row.cost;
+        const counts=[row.in,row.out,row.cacheRead??row.cache_read??0,row.cacheWrite??row.cache_write??0];
+        if(counts.every(value=>Number.isSafeInteger(value) && value>=0)){
+          entry.tokens+=counts.reduce((sum,value)=>sum+value,0);
+        }else entry.tokens=NaN;
       }
     }
     if(offset+data.rows.length>=total)return -Infinity;
@@ -44,7 +53,11 @@ function publish(targets,after){
     const {slot,start,readAt,used,cost,complete}=entry;
     if(!complete || start<=after || !cost)continue;
     const usd=cost*100/used;
-    if(Number.isFinite(usd) && usd>0)slot.estimate={label:slot.label,resetAt:slot.resetAt,used,readAt,usd};
+    if(!Number.isFinite(usd) || usd<=0)continue;
+    const estimate={label:slot.label,resetAt:slot.resetAt,used,readAt,usd};
+    const tokens=Math.round(entry.tokens*100/used);
+    if(Number.isSafeInteger(tokens) && tokens>0)estimate.tokens=tokens;
+    slot.estimate=estimate;
   }
 }
 
@@ -90,7 +103,7 @@ export function quotaEstimates(read,now){
           cache.slots.set(label,slot);
         }
         if(slot.estimate && slot.estimate.readAt<=report.readAt)amounts.push(slot.estimate);
-        entries.push({slot,start,used,readAt:report.readAt,cost:0,complete:true});
+        entries.push({slot,start,used,readAt:report.readAt,cost:0,tokens:0,complete:true});
       }
       if(entries.length)targets.set(user,entries);
       if(amounts.length)result.set(key,amounts);

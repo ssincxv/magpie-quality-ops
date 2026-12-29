@@ -94,6 +94,8 @@
     #quality-ops-plugin .qo-accounts-table .qo-rest-heading { width: 16%; min-width: 155px; }
     #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 18%; min-width: 244px; }
     html:not(:lang(zh)) #quality-ops-plugin .qo-accounts-table thead th:last-child { min-width: 190px; }
+    html:lang(en) #quality-ops-plugin .qo-route-toggle[data-check-required] span:last-child { white-space:normal; max-inline-size:5.5em; text-wrap:balance; }
+    html:lang(ja) #quality-ops-plugin .qo-route-toggle[data-check-required] span:last-child { white-space:normal; max-inline-size:4em; text-wrap:balance; }
     #quality-ops-plugin .qo-accounts-table .qo-account-identity { grid-template-columns: 38px max-content; }
     #quality-ops-plugin .qo-accounts-table .qo-account-main {
       --account-space: clamp(156px, min(100cqw - 1044px, 80cqw - 794px), 560px);
@@ -949,7 +951,7 @@
 #quality-ops-plugin .qo-region-control input {width:100%;min-width:0;text-overflow:ellipsis}
 #quality-ops-plugin [data-region-status] {grid-column:1/-1}
 #quality-ops-plugin #qo-region-options {position:absolute;z-index:3;inset:100% 0 auto;max-height:min(16rem,45vh);overflow:auto;overscroll-behavior:contain;padding:4px;border:1px solid var(--qo-line);border-radius:8px;background:var(--qo-card);box-shadow:0 5px 18px #0002}
-#quality-ops-plugin #qo-region-options button {display:block;width:100%;padding:6px 8px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:start;font:inherit;overflow-wrap:anywhere}
+#quality-ops-plugin #qo-region-options button {display:block;width:100%;padding:6px 8px;border:0;border-radius:4px;background:transparent;color:inherit;text-align:start;font:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #quality-ops-plugin #qo-region-options button:is(:hover,[data-active]) {background:var(--qo-soft)}
 #quality-ops-plugin [data-region-status]:empty {display:none}
 #quality-ops-plugin .qo-window-role {display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
@@ -1239,6 +1241,27 @@
 #quality-ops-plugin .qo-run-option:nth-child(2) .qo-run-icon { background:var(--qo-pass-bg); color:var(--qo-pass); }
 #quality-ops-plugin .qo-run-option:nth-child(3) .qo-run-icon { background:var(--qo-fail-bg); color:var(--qo-fail); }
 #quality-ops-plugin .qo-run-option:nth-child(4) .qo-run-icon { background:var(--qo-limit-bg); color:var(--qo-limit); }
+#quality-ops-plugin .qo-run-group { display:flex; flex-wrap:nowrap; justify-content:space-between; gap:2px; }
+#quality-ops-plugin .qo-run-group .qo-run-option { flex-direction:column; justify-content:center; gap:3px; font-size:10.5px; }
+#quality-ops-plugin .qo-run-group .qo-run-icon { width:22px; height:22px; }
+#quality-ops-plugin [data-manual-run=dog] .qo-run-icon { background:var(--qo-limit-bg);color:var(--qo-limit); }
+#quality-ops-plugin [data-manual-run=ciallo] .qo-run-icon { background:var(--qo-pass-bg);color:var(--qo-pass); }
+#quality-ops-plugin [data-manual-run=dog] .qo-run-glyph { --probe-mask:url('monitor-dog.png'); }
+#quality-ops-plugin [data-manual-run=ciallo] .qo-run-glyph { --probe-mask:url('monitor-ciallo.png'); }
+#quality-ops-plugin :is([data-manual-run=dog],[data-manual-run=ciallo]) .qo-run-glyph {
+  width:21px; height:21px; background:currentColor; mask:var(--probe-mask) center / contain no-repeat;
+}
+#quality-ops-plugin .qo-quota-readout:has(.qo-token-estimate) { container:quota-readout / inline-size; }
+#quality-ops-plugin .qo-token-estimate { margin-inline-start:6px; color:var(--qo-muted); }
+#quality-ops-plugin .qo-cell-quota [data-refresh-countdowns]:has(.qo-quota-estimate .qo-token-estimate) .qo-quota-line {
+  grid-template-columns:3.25em minmax(8px,1fr) 25px 5.25rem max-content;
+}
+@container quota-readout (max-width:300px) {
+  #quality-ops-plugin .qo-cell-quota [data-refresh-countdowns]:has(.qo-quota-estimate .qo-token-estimate) .qo-quota-line {
+    grid-template-columns:3.25em minmax(8px,1fr) 25px 5.25rem; row-gap:0;
+  }
+  #quality-ops-plugin .qo-quota-line:has(.qo-token-estimate) .qo-quota-estimate { grid-column:1/-1; justify-self:end; }
+}
 #quality-ops-plugin .qo-page .qo-section-head .qo-button { min-height:32px; padding-inline:12px; font-size:12px; }
 #quality-ops-plugin .qo-account-tools :is(.qo-input,.qo-button) { min-height:32px; font-size:12px; }
 #quality-ops-plugin .qo-account-tools { padding:12px 0; }
@@ -1280,13 +1303,17 @@
   #quality-ops-plugin .qo-settings-panel .qo-picker:open::picker-icon { transform:translateY(2px) rotate(225deg); }
   #quality-ops-plugin .qo-settings-panel .qo-picker:active::picker-icon { scale:.75; }
   #quality-ops-plugin .qo-settings-panel .qo-picker::picker(select) {
+    inline-size:max-content;
+    min-inline-size:anchor-size(width);
+    max-inline-size:calc(100dvw - 16px);
     min-block-size:min(48px,20dvh);
     max-block-size:min(19rem,45dvh,calc(100% - 12px));
     overflow-x:hidden;
     border-radius:8px;
   }
   #quality-ops-plugin .qo-settings-panel .qo-model-fields .qo-picker::picker(select) { position-try-fallbacks:none; }
-  #quality-ops-plugin .qo-settings-panel .qo-picker option { outline:none; white-space:normal; }
+  #quality-ops-plugin .qo-settings-panel .qo-picker option { outline:none; white-space:nowrap; overflow-wrap:normal; overflow:hidden; text-overflow:ellipsis; }
+  #quality-ops-plugin .qo-settings-panel .qo-picker option::checkmark { display:none; content:none; }
   #quality-ops-plugin .qo-settings-panel .qo-picker option:checked { color:var(--qo-accent); background:color-mix(in srgb,var(--qo-accent) 9%,var(--qo-card)); }
   #quality-ops-plugin[data-keyboard] .qo-settings-panel .qo-picker option:focus-visible { outline:2px solid var(--qo-focus); outline-offset:-2px; }
   @media (prefers-reduced-motion:no-preference) {

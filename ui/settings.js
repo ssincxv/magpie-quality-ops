@@ -176,6 +176,7 @@ export function settingsPanel(view,refresh) {
     renderedRevision=view.data.configRev;
     const settings=view.data.settings;
     fields.language.value=settings.language??'zh';
+    fields.tokenUnit.value=settings.tokenUnit??'compact';
     fields.detectionMode.value=settings.monitorEnabled?'short':'regular';
     fields.accountMode.value=settings.singleAccount?'single':'multi';
     region.sync(settings.timeZone??'');
@@ -229,6 +230,14 @@ export function settingsPanel(view,refresh) {
   }
   for(const [setting,name] of Object.entries(nums))saveNumber(fields[name],setting);
   fields.singleOrder.onchange=invoke(()=>persist({singleOrder:fields.singleOrder.value}));
+  fields.tokenUnit.onchange=invoke(async()=>{
+    fields.tokenUnit.disabled=true;
+    try{await persist({tokenUnit:fields.tokenUnit.value});}
+    finally{
+      fields.tokenUnit.disabled=false;
+      fields.tokenUnit.value=view.data.settings.tokenUnit??'compact';
+    }
+  });
   fields.detectionMode.onchange=invoke(async()=>{
     fields.detectionMode.disabled=true;
     sync();

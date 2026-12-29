@@ -4,7 +4,7 @@ export function admitsProbe(adapter) {
     && adapter.coversHostRetries === true && adapter.accountBoundVerdict === true;
 }
 
-export function decideRound(before, items, outcomes, {direct = true} = {}) {
+export function decideRound(before, items, outcomes, {direct = true, retryProbe = false} = {}) {
   if (!items.length || items.length !== outcomes.length || new Set(items).size !== items.length
     || !items.every(item => ['probe','candy','fingerprint'].includes(item))) throw Error('invalid_round');
   const evidence = items.map((item, index) => ({item, outcome:outcomes[index]}));
@@ -12,7 +12,8 @@ export function decideRound(before, items, outcomes, {direct = true} = {}) {
   const failed = direct && has('fail');
   const limited = has('limit');
   const probe = evidence.find(sample => sample.item === 'probe');
-  const unresolvedProbe = direct && probe && !['pass','fail','limit','not_sent','gate_closed'].includes(probe.outcome);
+  const retainHealthy = retryProbe && before === 'healthy' && probe?.outcome === 'unknown';
+  const unresolvedProbe = direct && probe && !retainHealthy && !['pass','fail','limit','not_sent','gate_closed'].includes(probe.outcome);
   const holdsToAdd = [];
   const holdsToRelease = [];
   let category = 'unknown';

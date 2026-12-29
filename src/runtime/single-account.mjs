@@ -5,7 +5,7 @@ import {reconcileDue} from './reconcile.mjs';
 import {detectionAllowed,inAccountHours} from '../domain/account-schedule.mjs';
 import {preflight,requiredWindows,quotaIsCurrent} from '../host/eligibility.mjs';
 import {holdsFor,queueAction} from './actions.mjs';
-import {enqueue} from './queue.mjs';
+import {enqueue,finishQualityBatches,pendingScopeJob} from './queue.mjs';
 
 const minute=60000;
 const names=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
@@ -121,6 +121,7 @@ export class SingleAccount {
       if(current && current!==key && (job.source==='manual' || job.source==='scheduled')){
         this.db.query('UPDATE accounts SET quota_check_at=NULL WHERE account_key=? AND observed_on=1').run(current);
       }
+      const batchPassed=finishQualityBatches(this.db,job.job_id,scope,time);
       if(account.host_reserve){
         const settings=getSettings(this.db);
         if((!current || current===key) && settings.enabled && accountPlan(this.db,key,settings).autoEnabled &&
@@ -133,10 +134,7 @@ export class SingleAccount {
         }
         return;
       }
-      if(job.source==='batch'){
-        const rest=this.db.query("SELECT job_id,account_key FROM jobs WHERE request_id=? AND job_id<>? AND state='queued' AND mode='quality'").all(job.request_id,job.job_id);
-        for(const queued of rest)if(accountScope(this.db,queued.account_key)===scope)
-          this.db.query("UPDATE jobs SET state='cancelled',finished_at=? WHERE job_id=?").run(time,queued.job_id);
+      if(batchPassed){
         this.choose(scope,key);
         return;
       }
@@ -148,8 +146,9 @@ export class SingleAccount {
       return;
     }
     if(this.current(scope)===key){
-      this.choose(scope,null);
       const row=this.rows(getSettings(this.db)).find(item=>item.key===key);
+      if(row && ['unknown','skip'].includes(result.category) && this.serviceReady(row,held))return;
+      this.choose(scope,null);
       if(row&&row.observed_on===1)this.route(row,false,time);
     }
   }
@@ -184,8 +183,7 @@ export class SingleAccount {
     for(const row of candidates){
       const {key}=row;
       const time=engine.now();
-      const plan=accountPlan(db,key,settings);
-      if(!(plan.probe || plan.candy || plan.fingerprint) || !detectionAllowed(row,settings,time,!!row.host_reserve))continue;
+      if(!detectionAllowed(row,settings,time,!!row.host_reserve))continue;
       const wait=this.retry.get(key);
       if(scan.checked.has(key) || wait?.revision===revision && wait.until>time && row.quota_check_at!=null)continue;
       if(db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('conflict','refused') AND created_at>?").get(key,time-5000))continue;
@@ -239,18 +237,18 @@ export class SingleAccount {
     const byKey=new Map(rows.map(row=>[row.key,row]));
     const routePending=scope=>db.query(`SELECT 1 FROM route_actions WHERE status IN ('queued','prepared','sent','uncertain')
       AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=route_actions.account_key),'')=? LIMIT 1`).get(scope);
-    const jobPending=scope=>db.query(`SELECT mode FROM jobs WHERE state IN ('queued','running')
-      AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=jobs.account_key),'')=?
-      ORDER BY mode='quality' DESC LIMIT 1`).get(scope);
+    const jobPending=scope=>pendingScopeJob(db,scope,settings,engine.now());
     const heldCache=new Map();
     const held=key=>{if(!heldCache.has(key))heldCache.set(key,holdsFor(db,key));return heldCache.get(key);};
     const allowed=(row,currentCandidate=false)=>{
       const plan=accountPlan(db,row.key,settings);
       return row.present===1 && row.manual!=='manual_off' && row.owner!=='uncertain' &&
-        plan.autoEnabled && (plan.probe || plan.candy || plan.fingerprint) && !held(row.key).includes('quota') &&
+        plan.autoEnabled && !held(row.key).includes('quota') &&
         detectionAllowed(row,settings,time,currentCandidate || row.host_reserve && this.healthy(row)) && !this.blocked(row.key);
     };
     const due=row=>{
+      const plan=accountPlan(db,row.key,settings);
+      if(!(plan.probe || plan.candy || plan.fingerprint))return false;
       if(row.next_at!==null)return row.next_at<=time;
       if(row.phase==null && !row.import_pending && row.quality!=='degraded')return true;
       if(row.quality!=='degraded' && held(row.key).includes('limit'))return row.phase!=='retry' || row.next_quality<=time;
@@ -347,20 +345,23 @@ export class SingleAccount {
     const {host,catalog}=this.engine;
     if(!host.accountConcurrency)return null;
     if(!this.reading || this.reading.until<=Date.now()){
-      const reading={until:Infinity};
+      const reading={until:Infinity,existing:new WeakSet([...this.leases].filter(lease=>lease.responding))};
       reading.values=host.accountConcurrency(catalog).finally(()=>{reading.until=Date.now()+1000;});
       this.reading=reading;
     }
     return this.reading;
   }
 
-  hasCapacity(key,reading){
+  hasCapacity(key,reading,snapshot){
     if(!this.engine.host.accountConcurrency)return true;
-    if(reading?.limit==null)return false;
+    if(!snapshot || snapshot!==this.reading || reading?.limit==null)return false;
     if(reading.limit===0)return true;
-    let active=0;
-    for(const lease of this.leases)if(lease.key===key)active++;
-    return Math.max(active,reading.used??0)<reading.limit;
+    let existing=0,added=0;
+    for(const lease of this.leases)if(lease.key===key){
+      if(snapshot.existing.has(lease))existing++;
+      else added++;
+    }
+    return Math.max(existing,reading.used??0)+added<reading.limit;
   }
 
   async acquire(model,signal){
@@ -384,7 +385,7 @@ export class SingleAccount {
       for(const state of states){
         const {scope,current_key:key}=state;
         const target=engine.catalog.find(row=>row.accountKey===key && row.models.some(entry=>entry.id===model));
-        if(!target || !this.hasCapacity(key,limits?.get(key)))continue;
+        if(!target || !this.hasCapacity(key,limits?.get(key),reading))continue;
         const ready=()=>{
           const latest=getSettings(db);
           if(!latest.enabled || !latest.singleAccount || this.current(scope)!==key || accountScope(db,key)!==scope)return false;
@@ -401,11 +402,10 @@ export class SingleAccount {
           signal.throwIfAborted();
           if(!snapshot)continue;
           engine.updateAccountStatus(key,snapshot);
-          if(reading && reading!==this.reading)continue;
-          if(this.hasCapacity(key,limits?.get(key)) && ready() && snapshot.providerOn && !preflight(snapshot) && withinCap(db,key,snapshot.quota) && quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now())){
-            const lease={key,controller:new AbortController()};
+          if(this.hasCapacity(key,limits?.get(key),reading) && ready() && snapshot.providerOn && !preflight(snapshot) && withinCap(db,key,snapshot.quota) && quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now())){
+            const lease={key,controller:new AbortController(),responding:false};
             this.leases.add(lease);
-            return {target,ready,signal:lease.controller.signal,touch(){},release:()=>this.leases.delete(lease)};
+            return {target,ready,signal:lease.controller.signal,touch(){lease.responding=true;},release:()=>this.leases.delete(lease)};
           }
         }
       }

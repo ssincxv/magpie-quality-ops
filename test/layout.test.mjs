@@ -53,7 +53,7 @@ function checkAccounts(){
     for(const metric of metrics)widths.add(metric.offsetWidth);
   }
   if(widths.size!==1)issues.push('metric widths');
-  const controls='.qo-seat-load,.qo-seat-limit,.qo-subscription-term,.qo-last-quality,.qo-cycle-due,.qo-reset-count,.qo-quota-estimate,[data-manual-run],.qo-run-label,[data-route-toggle]';
+  const controls='.qo-seat-load,.qo-seat-limit,.qo-subscription-term,.qo-last-quality,.qo-cycle-due,.qo-reset-count,.qo-quota-estimate,.qo-token-estimate,[data-manual-run],.qo-run-label,[data-route-toggle]';
   for(const node of table.querySelectorAll(controls+(desktop?',.qo-column-sort':''))){
     if(!node.getClientRects().length)continue;
     const bounds=node.getBoundingClientRect(),cell=node.closest('td,th').getBoundingClientRect();
@@ -85,7 +85,7 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
   const windows=[{label:'5 小时',used:64,resetAt:now+15600000},{label:'周额度',used:100,resetAt:now+552120000}];
   const quota={...host.status.quota,report:{readAt:now,windows,plan:'Plus',paidUntil:now+19*86400000,resets:{count:3,until:now+93600000,each:[]}}};
   host.quotaSnapshot=async()=>new Map(host.rows.map(row=>[row.accountKey,{quota:{...quota,five:{state:'ok',used:row.accountKey==='B'?100:64}}}]));
-  host.quotaEstimates=()=>new Map([['A',windows.map(window=>({...window,readAt:now,usd:123.45}))]]);
+  host.quotaEstimates=()=>new Map([['A',windows.map(window=>({...window,readAt:now,usd:123.45,tokens:1234567890}))]]);
   try{
     saveSettings(db,1,{language,model:'gpt-test',effort:'medium',htmlAuto:false,enabled:false,importCooldownMinutes:60},now);
     syncAccounts(db,host.rows,'lab');
@@ -118,12 +118,23 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
       expect(await page.evaluate(()=>matchMedia('(pointer:coarse)').matches)).toBe(hasTouch);
       expect(await page.evaluate(()=>document.documentElement.lang.split('-')[0])).toBe(language);
       expect(await account.locator('.qo-quota-estimate').count()).toBe(2);
-      expect(await account.locator('[data-manual-run]:visible').count()).toBe(4);
+      expect(await account.locator('.qo-token-estimate').allTextContents()).toEqual(Array(2).fill(hasTouch?{zh:'12.35亿',ja:'12.35億',en:'12.35 × 100M'}[language]:'1.23B'));
+      expect(await account.locator('[data-manual-run]:visible').count()).toBe(6);
       const mode=hasTouch?'touch':'mouse';
       for(const width of sizes){
         await page.setViewportSize({width,height:820});
         expect(await page.evaluate(checkAccounts),mode+' accounts '+width).toEqual([]);
       }
+      await page.locator('[data-page=settings]').click();
+      await page.locator('[data-setting-panel=qo-display-panel]').click();
+      const tokenUnit=page.locator('#qo-tokenUnit');
+      const nextUnit=hasTouch?'compact':'yi';
+      const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.request().postDataJSON()?.patch?.tokenUnit===nextUnit);
+      await tokenUnit.selectOption(nextUnit);
+      expect((await (await saved).json()).settings.tokenUnit).toBe(nextUnit);
+      await page.locator('[data-page=accounts]').click();
+      const expected=hasTouch?'1.23B':{zh:'12.35亿',ja:'12.35億',en:'12.35 × 100M'}[language];
+      await account.locator('.qo-token-estimate').filter({hasText:expected}).first().waitFor();
       const search=page.locator('[data-account-search]');
       await search.fill('no-matching-account');
       await page.locator('.qo-accounts-table .qo-empty').waitFor();

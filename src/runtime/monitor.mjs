@@ -4,7 +4,7 @@ import {withinCap} from '../db/stability.mjs';
 import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {modelIssue} from '../domain/settings.mjs';
 import {correct,grade,matchReply,questions,summarize} from '../domain/monitor.mjs';
-import {preflight} from '../host/eligibility.mjs';
+import {preflight,quotaIsCurrent} from '../host/eligibility.mjs';
 
 const hour=3600000;
 export class ProbeMonitor {
@@ -61,10 +61,18 @@ export class ProbeMonitor {
     for(const task of this.active.values())if(!this.current(task))task.controller.abort();
     if(!settings.monitorEnabled || !settings.enabled || this.active.size>=4)return;
     const now=this.engine.now(),dogDue=now-settings.monitorSeconds*1000,cialloDue=now-settings.cialloSeconds*1000;
-    for(const {account_key:key,dog_at,ciallo_at} of this.db.query(`SELECT account_key,dog_at,ciallo_at FROM accounts LEFT JOIN probe_monitor USING(account_key)
-      WHERE present=1 AND observed_on=1 AND (dog_at IS NULL OR dog_at<=? OR ciallo_at<=?) ORDER BY last_at,account_key`).all(dogDue,cialloDue)){
+    for(const row of this.db.query(`SELECT a.account_key,p.dog_at,p.ciallo_at,p.last_at
+      FROM accounts a LEFT JOIN group_members m USING(account_key) LEFT JOIN monitor_groups g ON g.id=m.group_id
+      LEFT JOIN probe_monitor p ON p.account_key=a.account_key AND p.model=coalesce(g.model,?)
+      WHERE a.present=1 AND a.observed_on=1 AND (p.dog_at IS NULL OR p.dog_at<=? OR p.ciallo_at<=?)
+      ORDER BY p.last_at,a.account_key`).all(settings.model,dogDue,cialloDue)){
       if(this.active.size>=4)break;
-      if(!this.active.has(key))this.start(key,ciallo_at!=null && ciallo_at<=cialloDue?'ciallo':'dog',true,dog_at==null || dog_at<=dogDue);
+      const key=row.account_key;
+      if(this.active.has(key))continue;
+      const dog=row.dog_at==null || row.dog_at<=dogDue;
+      const ciallo=row.dog_at!=null && row.ciallo_at!=null && row.ciallo_at<=cialloDue;
+      if(row.last_at!=null && row.last_at>Math.max(row.dog_at??-1,row.ciallo_at??-1) && now-row.last_at<60000)continue;
+      this.start(key,ciallo?'ciallo':'dog',true,dog);
     }
   }
 
@@ -91,22 +99,27 @@ export class ProbeMonitor {
   }
 
   async run(task){
-    const {key,kind,plan,account,signal,auto}=task,{engine,db}=this;
-    const data=this.read(key,plan.model),deep=kind==='deep';
+    const {key,plan,account,signal,auto}=task,{engine,db}=this;
+    const collision=auto && task.dogDue && task.kind==='ciallo';
+    const data=this.read(key,plan.model);
+    if(collision && data.dogSkipped)task.kind='dog';
+    const {kind}=task;
+    const deep=kind==='deep';
     const deck=deep?questions():[{kind,prompt:kind==='dog'?'叮咚鸡':'ciallo'}];
     const started=engine.now();
-    if(auto){
-      data.lastAt=started;
-      if(task.dogDue || kind==='dog')data.dogAt=started;
-      if(data.cialloAt==null || kind==='ciallo')data.cialloAt=started;
-    }
+    if(auto)data.lastAt=started;
     let hits=0,valid=0,blocked=false;
     try{
       for(const item of deck){
         if(!this.current(task))break;
         const snapshot=await engine.host.eligibility(account,plan.model,{refresh:true});
         if(!this.current(task))break;
-        if(preflight(snapshot) || snapshot.providerOn===false || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
+        if(preflight(snapshot) || snapshot.providerOn===false || !quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now()) || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
+        if(auto){
+          if(task.dogDue || kind==='dog')data.dogAt=started;
+          if(data.cialloAt==null || kind==='ciallo' || collision)data.cialloAt=started;
+          if(task.dogDue)data.dogSkipped=kind==='ciallo';
+        }
         const sent=engine.now();
         let reply;
         try{reply=await engine.host.runPinned(account,plan,item.prompt,deep?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal);}

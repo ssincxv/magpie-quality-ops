@@ -12,6 +12,8 @@ assets.set('/run-progress.js','run-progress.js');
 assets.set('/i18n.js','i18n.js');
 assets.set('/messages.js','messages.js');
 assets.set('/monitor.js','monitor.js');
+assets.set('/monitor-dog.png','monitor-dog.png');
+assets.set('/monitor-ciallo.png','monitor-ciallo.png');
 assets.set('/region-settings.js','region-settings.js');
 assets.set('/fingerprint-settings.js','fingerprint-settings.js');
 assets.set('/fingerprint-actions.png','fingerprint-actions.png');

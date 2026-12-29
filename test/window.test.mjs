@@ -36,6 +36,122 @@ async function fixture(run,patch={}){
   }finally{await engine.stop();db.close();}
 }
 
+for(const category of ['unknown','skip'])test('P1 保留满血在用账号并按未知间隔复测 '+category,()=>fixture(async({tick,host,engine,active,clock,db})=>{
+  await tick();host.writes=[];host.calls=[];
+  if(category==='unknown')host.textReply={outcome:'unknown'};
+  else host.status.quota.week.state='unknown';
+  clock.advance(30*minute);await tick();
+  expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+  expect(db.query("SELECT phase FROM quality_cycles WHERE account_key='A'").get().phase).toBe('retry');
+  host.status.quota.week.state='ok';host.textReply={outcome:'completed',text:'21'};
+  const lease=await engine.single.acquire('gpt-test',AbortSignal.timeout(1200));
+  expect(lease.target.accountKey).toBe('A');lease.release();host.calls=[];
+  clock.advance(5*minute-1);await tick();expect(host.calls).toEqual([]);
+  clock.advance(1);await tick();expect(host.calls).toEqual([['A','candy']]);
+},{probe:false,candy:true,unknownRetryMinutes:5}));
+
+for(const code of ['transport_error','request_timeout','model_unavailable','probe_no_first_ticket'])test('P1 在用账号区分临时探针故障与缺票 '+code,()=>fixture(async({tick,host,clock,db,active})=>{
+  await tick();host.calls=[];host.writes=[];
+  host.probeReply={outcome:'unknown',code};clock.advance(30*minute);await tick();
+  const holds=db.query("SELECT reason FROM holds WHERE account_key='A'").all();
+  if(code==='probe_no_first_ticket'){
+    expect(holds).toEqual([{reason:'baseline'}]);expect(active()).not.toContain('A');return;
+  }
+  expect(holds).toEqual([]);expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
+  host.probeReply={outcome:'pass'};clock.advance(5*minute);await tick();
+  expect(host.calls).toEqual([['A','probe'],['A','probe']]);
+}));
+
+test('P1 只修改组内检测配置不切换业务账号',()=>fixture(async({db,host,tick,submit,active,clock,overview})=>{
+  const change=command=>changeGroup(db,{expectedRev:appState(db).config_rev,...command},getSettings(db),clock.now());
+  change({action:'create',name:'Test'});const group=listGroups(db)[0];
+  change({action:'assign',id:group.id,accountKeys:['A','B']});await tick(6);await submit('B','probe');
+  userAction(db,'B',true,db.query("SELECT intent_rev FROM accounts WHERE account_key='B'").get().intent_rev,crypto.randomUUID(),clock.now());
+  await tick(6);expect(active()).toEqual(['B']);host.writes=[];host.calls=[];
+  for(const probe of [true,false,true]){
+    change({...group,action:'update',effort:'high',probe});await tick(6);
+    expect(overview().currentKey).toBe('B');expect(active()).toEqual(['B']);expect(host.writes).toEqual([]);
+  }
+  expect(host.calls).toEqual([]);
+}));
+
+test('P1 未配置正式检测仍保留业务和额度保护',()=>fixture(async({tick,save,host,active,clock,submit,engine})=>{
+  await tick();await submit('B','probe');host.calls=[];
+  save({probe:false,monitorEnabled:true});clock.advance(31*minute);await tick();await engine.monitor.drain();
+  expect(active()).toEqual(['A']);
+  host.eligibility=async account=>account.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:'full'}}}:host.status;
+  clock.advance(minute);await tick(8);await engine.monitor.drain();expect(active()).toEqual(['B']);
+  expect(host.calls.some(call=>call[1]==='probe')).toBe(false);
+}));
+
+for(const stage of ['queued','running'])test('P1 批量复用单测后首个通过即停 '+stage,()=>fixture(async({tick,host,engine,active,db})=>{
+  await tick();const started=Promise.withResolvers(),finish=Promise.withResolvers();host.calls=[];
+  host.probeOnce=async account=>{host.calls.push(account.accountKey);started.resolve();return finish.promise;};
+  const single=engine.submit({source:'manual',mode:'probe',accountKey:'A',requestId:crypto.randomUUID()});
+  try{
+    if(stage==='running'){engine.fillSlots();await started.promise;}
+    const batch=engine.submit({source:'batch',mode:'quality',accountKeys:['A','B'],requestId:crypto.randomUUID()});
+    expect(batch.jobIds[0]).toBe(single.jobIds[0]);finish.resolve({outcome:'pass'});await tick(6);
+    expect(host.calls).toEqual(['A']);expect(active()).toEqual(['A']);
+    expect(db.query('SELECT state FROM jobs WHERE job_id=?').get(batch.jobIds[1]).state).toBe('cancelled');
+  }finally{finish.resolve({outcome:'pass'});}
+}));
+
+test('P1 复用多个独立单测时首个通过后解除同批次的切换权限',()=>fixture(async({tick,host,engine,active})=>{
+  await tick();host.calls=[];host.writes=[];
+  const ids=['A','B'].map(accountKey=>engine.submit({source:'manual',accountKey,mode:'probe',requestId:crypto.randomUUID()}).jobIds[0]);
+  const batch=engine.submit({source:'batch',mode:'quality',requestId:crypto.randomUUID()});
+  expect(batch.jobIds).toEqual(ids);await tick(6);
+  expect(host.calls).toEqual([['A','probe'],['B','probe']]);
+  expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+}));
+
+test('P1 两个批次共享候补时保留尚未通过的批次',()=>fixture(async({tick,host,engine,active})=>{
+  await tick();host.calls=[];
+  const batch=accountKeys=>engine.submit({source:'batch',mode:'quality',accountKeys,requestId:crypto.randomUUID()});
+  const first=batch(['A','B']),second=batch(['B']);
+  expect(second.jobIds).toEqual(first.jobIds.slice(1));await tick(6);
+  expect(host.calls).toEqual([['A','probe'],['B','probe']]);expect(active()).toEqual(['B']);
+}));
+
+test('P1 宿主已有直连请求时只放行剩余并发',()=>fixture(async({tick,host,engine})=>{
+  await tick();host.accountConcurrency=async()=>new Map([['A',{used:1,limit:2}]]);
+  const stop=new AbortController();const granted=[];
+  const requests=Array.from({length:4},()=>engine.single.acquire('gpt-test',stop.signal).then(lease=>granted.push(lease)));
+  const done=Promise.allSettled(requests);
+  try{
+    await Bun.sleep(180);expect(granted.length).toBe(1);expect(engine.single.waiting).toBe(3);
+    engine.single.reading=null;
+    await Bun.sleep(180);expect(granted.length).toBe(1);
+    granted[0].release();await Bun.sleep(180);expect(granted.length).toBe(2);
+  }finally{stop.abort();await done;for(const lease of granted)lease.release();}
+}));
+
+test('P1 宿主已计入的在途流不重复占用并发',()=>fixture(async({tick,host,engine})=>{
+  await tick();let used=0;
+  host.accountConcurrency=async()=>new Map([['A',{used,limit:2}]]);
+  const first=await engine.single.acquire('gpt-test',AbortSignal.timeout(1000));
+  try{
+    first.touch();used=1;engine.single.reading=null;
+    const second=await engine.single.acquire('gpt-test',AbortSignal.timeout(1000));
+    expect(engine.single.leases.size).toBe(2);second.release();
+  }finally{first.release();}
+}));
+
+test('P1 跨过启用时段的排队任务不能无限续期',()=>fixture(async({tick,host,engine,clock,active,db})=>{
+  await tick();const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  host.probeOnce=async()=>{started.resolve();return finish.promise;};
+  engine.submit({source:'batch',mode:'quality',requestId:crypto.randomUUID()});engine.fillSlots();
+  try{await started.promise;clock.advance(minute);await engine.tick();}finally{finish.resolve({outcome:'pass'});}
+  await Promise.all(engine.running);await tick();expect(active()).toEqual([]);
+  expect(db.query("SELECT count(*) AS count FROM jobs WHERE state='queued'").get().count).toBe(1);
+  await expect(engine.single.acquire('gpt-test',AbortSignal.timeout(800))).rejects.toThrow('single_no_accounts');
+  expect(engine.single.waiting).toBe(0);
+  clock.advance((24*60-1)*minute);await tick(6);
+  expect(active()).toEqual(['B']);
+  expect(db.query("SELECT count(*) AS count FROM jobs WHERE state='queued'").get().count).toBe(0);
+},{timeZone:'UTC',accountHoursEnabled:true,accountHoursStart:'00:00',accountHoursEnd:'00:01'}));
+
 for(const scenario of ['already closed','closing during check','disabled during check','disabled after lease','open','manual override']){
   test('admission rechecks eligibility: '+scenario,()=>fixture(async({host,engine,db,clock,tick,save})=>{
     await tick();

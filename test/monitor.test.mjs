@@ -3,6 +3,50 @@ import {openStore} from '../src/db/open.mjs';
 import {appState,getSettings,saveSettings,syncProviderRules} from '../src/db/catalog.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
+import {setCap} from '../src/db/stability.mjs';
+import {enqueue} from '../src/runtime/queue.mjs';
+
+test('stale quota cannot authorize scheduled, short or deep checks',()=>fixture(async({db,host,clock,engine,monitor,save})=>{
+  setCap(db,'A',40,clock.now());
+  const quota=(used,readAt)=>({five:{state:'ok',used},week:{state:'ok'},report:{readAt,windows:[]}});
+  engine.updateAccountStatus('A',{quota:quota(45,clock.now())});
+  host.status.quota=quota(30,clock.now()-1000);
+  save({monitorEnabled:true});
+  const sent=[];
+  host.runPinned=async account=>{sent.push(account.accountKey);return host.textReply;};
+  monitor.tick();await monitor.drain();
+  monitor.start('A','deep');await monitor.drain();
+  expect(sent.filter(key=>key==='A')).toHaveLength(0);
+  save({monitorEnabled:false,probe:true,candy:false,fingerprint:false});
+  enqueue(db,{source:'scheduled',mode:'quality',key:'A',dedupe:'scheduled:A'},clock.now());
+  engine.fillSlots();await Promise.all(engine.running);
+  expect(host.calls).toHaveLength(0);
+  expect(db.query("SELECT state FROM jobs WHERE account_key='A'").get().state).toBe('done');
+  delete host.status.quota.report;
+  monitor.start('A','dog');await monitor.drain();
+  expect(sent.filter(key=>key==='A')).toHaveLength(0);
+  clock.advance(1000);host.status.quota=quota(30,clock.now());
+  monitor.start('A','dog');await monitor.drain();
+  expect(sent.filter(key=>key==='A')).toHaveLength(1);
+}));
+
+test('blocked first check retries without consuming either clock',()=>fixture(async({host,monitor,save,clock})=>{
+  save({monitorEnabled:true});host.status.quota.week.state='unknown';
+  monitor.tick();await monitor.drain();
+  expect(monitor.detail('A')).toMatchObject({dogAt:null,cialloAt:null,status:'blocked'});
+  host.status.quota.week.state='ok';clock.advance(60000);monitor.tick();await monitor.drain();
+  expect(monitor.detail('A').samples[0].kind).toBe('dog');
+}));
+
+test('new model starts with dog and equal intervals keep both sample kinds',()=>fixture(async({engine,monitor,save,clock})=>{
+  for(const account of engine.catalog)account.models.push({id:'gpt-other',levels:['medium']});
+  save({monitorEnabled:true,monitorSeconds:3600,cialloSeconds:3600});
+  monitor.tick();await monitor.drain();save({model:'gpt-other'});
+  monitor.tick();await monitor.drain();
+  expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['dog']);
+  for(let round=0;round<3;round++){clock.advance(3600000);monitor.tick();await monitor.drain();}
+  expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['ciallo','dog','ciallo','dog']);
+}));
 
 test('short checks, incomplete samples and structural answers',async()=>{
   const {matchReply,summarize,questions,correct}=await import('../src/domain/monitor.mjs');

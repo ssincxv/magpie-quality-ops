@@ -103,7 +103,7 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     const changed = Object.keys(patch).filter(field => JSON.stringify(before[field]) !== JSON.stringify(settings[field]));
     if (!changed.length) return {settings,configRev:revision};
     const methodsChanged=changed.includes('probe') || changed.includes('candy') || changed.includes('fingerprint');
-    const policy = changed.some(field => ![...cycleSettings,'monitorEnabled','monitorSeconds','cialloSeconds','enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
+    const policy = changed.some(field => ![...cycleSettings,'monitorEnabled','monitorSeconds','cialloSeconds','enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','tokenUnit','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
     db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
     if(changed.includes('monitorEnabled') && settings.monitorEnabled){

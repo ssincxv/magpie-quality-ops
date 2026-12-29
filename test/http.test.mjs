@@ -242,6 +242,12 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(await (await call('accounts/B/reset','POST',{confirmed:true,requestId:'use-while-paused'},headers)).json()).toEqual({code:'reset',refreshed:true});
     expect(spent).toEqual(['B']);
     app.host.status.quota.week={state:'ok'};
+    const eligibility=app.host.eligibility.bind(app.host);
+    app.host.eligibility=async(...args)=>{
+      const snapshot=await eligibility(...args);
+      snapshot.quota.report={readAt:clock.now(),windows:[]};
+      return snapshot;
+    };
     app.engine.render=async()=>null;
     for(const mode of ['probe','candy']){
       expect((await call('runs','POST',{source:'manual',mode,accountKey:'B',requestId:`paused-${mode}`},headers)).status).toBe(202);

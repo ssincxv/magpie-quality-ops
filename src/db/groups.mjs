@@ -62,8 +62,10 @@ export function changeGroup(db,command,settings,now) {
     }
   }else throw Error('invalid_group_action');
   for(const key of affected){
-    db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
-    db.query('UPDATE single_scope_state SET current_key=NULL WHERE current_key=?').run(key);
+    if(action!=='update'){
+      db.query('DELETE FROM single_scope_parked WHERE account_key=?').run(key);
+      db.query('UPDATE single_scope_state SET current_key=NULL WHERE current_key=?').run(key);
+    }
     const plan=accountPlan(db,key,settings);
     db.query('UPDATE rules SET rule_rev=rule_rev+1,next_quality=?,next_html=?,count401=0,revoked_epoch=NULL WHERE account_key=? AND selected=1')
       .run(settings.enabled && plan.autoEnabled && (plan.probe||plan.candy||plan.fingerprint)?now+plan.qualityMinutes*60000:null,plan.autoEnabled && plan.htmlAuto?now+plan.htmlMinutes*60000:null,key);

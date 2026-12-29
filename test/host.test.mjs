@@ -29,14 +29,14 @@ test('用本机账本按账号和窗口估算总费用，不发模型请求',asy
   const status=new Map([[account.accountKey,{quota:{report:{readAt,windows}}}]]);
   const usage=(hours,cost,extra={})=>({t:new Date(now+hours*hour).toISOString(),provider:'codex',providerAccount:account.user.toUpperCase(),status:200,priced:true,cost,...extra});
   const requests=[];
-  let rows=[usage(-.25,100),usage(-1,2),usage(-1.5,50,{providerAccount:'other@example.test'}),usage(-2,50,{status:429}),usage(-4,4),usage(-170,80)];
+  let rows=[usage(-.25,100),usage(-1,2,{in:100,out:40,cache_read:20,cache_write:10,reasoning:30,cache_write_1h:5}),usage(-1.5,50,{providerAccount:'other@example.test'}),usage(-2,50,{status:429}),usage(-4,4,{in:20,out:10,cacheRead:100,cacheWrite:0}),usage(-170,80)];
   let time=now;
   const estimates=quotaEstimates(async(path)=>{requests.push(path);return {rows,offset:0,total:rows.length};},()=>time);
   expect(estimates([account],status).size).toBe(0);
   expect(estimates([account],status).size).toBe(0);
   await Bun.sleep(0);
   expect(requests).toEqual(['/v1/magpie/usage/requests?period=30d&provider=codex&via=through&limit=500&offset=0']);
-  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt,usd:8},{...windows[1],readAt,usd:12}]);
+  expect(estimates([account],status).get(account.accountKey)).toEqual([{...windows[0],readAt,usd:8,tokens:680},{...windows[1],readAt,usd:12,tokens:600}]);
   expect(estimates([account,{...account,accountKey:'other'}],status).size).toBe(0);
   rows=[usage(-1,2,{priced:false}),usage(-4,4)];
   time+=61000;
@@ -49,6 +49,7 @@ test('用本机账本按账号和窗口估算总费用，不发模型请求',asy
   expect(amounts()).toEqual([8,12]);
   await Bun.sleep(0);
   expect(amounts()).toEqual([12,16]);
+  expect(estimates([account],status).get(account.accountKey).every(item=>item.tokens===undefined)).toBe(true);
   windows[0].used=0;
   expect(amounts()).toEqual([16]);
   windows[0].used=1;
@@ -93,7 +94,7 @@ test('多账号周账本超过一万六千条，按账号汇总并在覆盖窗�
   const estimates=quotaEstimates(async path=>{
     const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
     pages++;
-    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-(offset+index)*1000).toISOString(),provider:'codex',providerAccount:index%2?'other':account.user,status:200,priced:true,cost:1}));
+    const rows=Array.from({length:500},(_,index)=>({t:new Date(now-(offset+index)*1000).toISOString(),provider:'codex',providerAccount:(offset+index)%2?'other':account.user,status:200,priced:true,cost:1}));
     return {rows,offset,total:40000};
   },()=>now);
   estimates([account],status);await Bun.sleep(0);
@@ -331,6 +332,27 @@ test('刷新额度后以指定账号的登录状态区分重新登录和缺少�
   refreshFailed=false;lapsed=false;
   expect(await host.refreshQuotaForDisplay(account)).toMatchObject({login:'ok'});
   expect(states).toEqual([false,true,false]);
+});
+
+test('Free 主月窗不受图像和远程附属窗口影响',()=>{
+  for(const used of [29,100]){
+    const windows=[{name:' 30 days ',used},{name:'5h',lane:'image',used:100},{name:'week',pool:'remote',used:100}];
+    const quota=readQuota({data:[{provider:'codex',user:account.user,plan:'Free',readAt:new Date(now).toISOString(),windows}]},account,now);
+    expect(requiredWindows(quota)).toEqual([{state:used===100?'full':'ok',used,resetAt:null}]);
+  }
+});
+
+test('账本总数不变但首尾同时增删时不重复计算费用和用量',async()=>{
+  const windows=[{label:'周额度',resetAt:now+3600000,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
+  const ledger=Array.from({length:501},(_,index)=>({t:new Date(now-index*1000).toISOString(),provider:'codex',providerAccount:index===499?account.user:'other',status:200,priced:true,cost:4,in:800,out:200}));
+  const estimates=quotaEstimates(async path=>{
+    const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
+    if(offset){ledger.pop();ledger.unshift({...ledger[0],t:new Date(now+1).toISOString()});}
+    return {offset,total:ledger.length,rows:ledger.slice(offset,offset+500)};
+  },()=>now);
+  estimates([account],status);await Bun.sleep(0);
+  expect(estimates([account],status).get(account.accountKey)?.[0]).toMatchObject({usd:8,tokens:2000});
 });
 
 test('手动和列表均排除图像额度，保留 30 天零用量，检测资格按双窗核实',async()=>{

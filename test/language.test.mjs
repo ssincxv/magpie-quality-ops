@@ -15,6 +15,13 @@ test('语言偏好只改变显示，不影响检测策略和提示词',()=>{
   try{
     const before=getSettings(db),revision=appState(db).policy_rev;
     expect(before.language).toBe('zh');
+    expect(before.tokenUnit).toBe('compact');
+    for(const tokenUnit of ['yi','compact']){
+      saveSettings(db,appState(db).config_rev,{tokenUnit});
+      expect(getSettings(db).tokenUnit).toBe(tokenUnit);
+      expect(appState(db).policy_rev).toBe(revision);
+    }
+    expect(()=>saveSettings(db,appState(db).config_rev,{tokenUnit:'bad'})).toThrow('invalid_setting:tokenUnit');
     for(const language of ['en','ja','zh']){
       saveSettings(db,appState(db).config_rev,{language});
       expect(getSettings(db)).toEqual({...before,language});
@@ -230,7 +237,7 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
       expect(await fingerprint.evaluate(button=>{
         const icon=button.querySelector('.qo-run-icon').getBoundingClientRect();
         const label=button.querySelector('.qo-run-label').getBoundingClientRect();
-        return label.left>icon.right && label.right<=button.closest('td').getBoundingClientRect().right;
+        return label.top>=icon.bottom && Math.abs(label.left+label.width/2-icon.left-icon.width/2)<1 && label.right<=button.closest('td').getBoundingClientRect().right;
       })).toBe(true);
       expect(await account.locator('[data-open-account]').textContent()).toContain('插件设置');
       if(language==='en'){

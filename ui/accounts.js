@@ -1,4 +1,4 @@
-import {t, localized} from './i18n.js';
+import {t, localized, locale} from './i18n.js';
 import { api } from './api.js';
 import {openMonitor} from './monitor.js';
 import { create,qualityBadge,quotaLine } from './appearance.js';
@@ -122,7 +122,15 @@ function quotaLabel(label){
   return days?t('{0} 天',days[1]):t(label);
 }
 
-function drawWindows(values,quota,estimates) {
+function tokenAmount(tokens,unit){
+  const yi=unit==='yi';
+  const scale=yi?1e8:tokens>=1e9?1e9:1e6;
+  const suffix=yi?(locale()==='en'?' × 100M':t('亿')):scale===1e9?'B':'M';
+  const amount=tokens/scale;
+  return (amount<0.01?'<0.01':String(Number(amount.toFixed(2))))+suffix;
+}
+
+function drawWindows(values,quota,estimates,tokenUnit) {
   values.replaceChildren();
   const addLine=(label,window)=>{
     const line=quotaLine(quotaLabel(label),window.used);
@@ -149,6 +157,11 @@ function drawWindows(values,quota,estimates) {
         const source=t("估算依据的额度读数时间为 {0} {1}",stamp.date,stamp.time);
         details.push(source);
         amount.title=details.join(' ');
+        if(Number.isSafeInteger(estimate.tokens) && estimate.tokens>0){
+          const token=create('span','qo-token-estimate',tokenAmount(estimate.tokens,tokenUnit));
+          amount.append(token);
+          amount.title+=' '+t('预计满额 {0} Token，按本机输入、输出和缓存用量推算。',estimate.tokens.toLocaleString('en-US'));
+        }
         amount.setAttribute('aria-label',t("预计总费用 {0} 美元", text)+' · '+amount.title);
         line.append(amount);
       }
@@ -284,7 +297,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     }
     const signedOut=account.login==='required';
     const values=cell.querySelector('.qo-quota-values');
-    drawWindows(values,signedOut?null:account.quota,account.quotaEstimates??[]);
+    drawWindows(values,signedOut?null:account.quota,account.quotaEstimates??[],view.data.settings.tokenUnit);
     syncResetControls(cell,account,Date.now());
     const status=cell.querySelector('.qo-quota-status');
     status.textContent=busy?t("正在查询…"):signedOut?t("此账号需要在 Magpie 重新登录"):quotaMessages.get(account.accountKey)??'';
@@ -531,7 +544,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         limit.append(button);metrics.append(limit);
       }
       details.append(open,metrics);heading.append(plan,details);name.append(heading);
-      const quota=create('td','qo-cell-quota');
+      const quota=row.querySelector('.qo-cell-quota')??create('td','qo-cell-quota');
       const quotaControls=create('div','qo-quota-controls'),values=create('div','qo-quota-values qo-quota-readout');
       const query=create('button','qo-button qo-icon-refresh');query.type='button';query.dataset.refreshQuota=key;
       const quotaStatus=create('small','qo-quota-status');quotaStatus.setAttribute('role','status');
@@ -584,7 +597,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       resetRow.hidden=resetRefresh.hidden=account.kind!=='oauth';
       resetRow.append(create('span','qo-reset-info'),resetButton);
       quotaControls.append(query,values,resetRefresh,resetRow);
-      quota.append(quotaControls,quotaStatus);
+      quota.replaceChildren(quotaControls,quotaStatus);
       syncQuota(quota,account);
       const quality=create('td','qo-cell-quality'),qualityControl=create('div','qo-quality-control');
       const badge=qualityBadge(account.quality,account.beforeQuality);
@@ -622,27 +635,35 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         pic=create('td','qo-cell-html');pic.dataset.pictureStamp=pictureStamp;
         pic.append(account.latestPictureId ? gallery.thumb(account,account.latestPictureId,account.latestPictureAt,{native:account.latestPictureNative,animated:account.latestPictureAnimated}):create('span','qo-thumb-empty',t("暂无截图")));
       }
-      const tests=create('td','qo-cell-run'),group=create('div','qo-run-group');
+      const tests=row.querySelector('.qo-cell-run')??create('td','qo-cell-run');
+      const group=tests.querySelector('.qo-run-group')??create('div','qo-run-group');
       const manualOnly=account.kind==='key';
-      tests.append(manualOnly?create('small','qo-muted',t('API Key 仅支持手动调度')):group);
+      if(manualOnly)tests.replaceChildren(create('small','qo-muted',t('API Key 仅支持手动调度')));
+      else if(!group.parentNode)tests.replaceChildren(group);
       const modes=manualOnly?[]:[['html','HTML'],['probe',t("探针")],['candy',t("糖果题")],['fingerprint',t("指纹检测")]];
+      if(account.kind==='oauth')modes.push(['dog',t('叮咚鸡')],['ciallo','Ciallo']);
+      for(const previous of [...group.children])if(!modes.some(([mode])=>mode===previous.dataset.manualRun))previous.remove();
       for(const [mode,title] of modes){
-        const button=create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
+        const button=group.querySelector(`[data-manual-run="${mode}"]`)??create('button','qo-run-option cursor-interaction');button.dataset.manualRun=mode;
         button.type='button';
         const runKey=`${mode}:${key}`;
         syncManualButton(button,account);
-        const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));button.append(icon);
+        if(!button.parentNode){
+          const icon=create('span','qo-run-icon');icon.append(create('span','qo-run-glyph'));
+          button.append(icon,create('span','qo-run-label'));group.append(button);
+        }
+        button.title=title;
         if(mode==='fingerprint')button.title=t("指纹检测 · 对当前账号连续采样 3 次");
-        button.append(create('span','qo-run-label',mode==='fingerprint'?t('指纹'):title));
+        button.lastElementChild.textContent=mode==='fingerprint'?t('指纹'):mode==='candy' && locale()==='ja'?t('糖果'):title;
         button.setAttribute('aria-label',t("{0} 手动{1}", account.label, title));
         button.onclick=invoke(async()=>{
           if(button.disabled || pendingManualRuns.has(runKey))return;
+          if(mode==='dog' || mode==='ciallo')return openMonitor(account,refresh,mode);
           pendingManualRuns.add(runKey);syncVisibleManualButtons(key);
           try{await run('manual',mode,key);}
           catch(error){await refresh().catch(()=>{});throw error;}
           finally{pendingManualRuns.delete(runKey);syncVisibleManualButtons(key);}
         });
-        group.append(button);
       }
       const restCell=create('td','qo-cell-rest');
       const rest=create('div','qo-rest-time');
