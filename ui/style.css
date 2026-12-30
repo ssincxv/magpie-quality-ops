@@ -961,8 +961,9 @@
 #quality-ops-plugin .qo-quota-readout {grid-area:1/2;min-inline-size:0}
 #quality-ops-plugin .qo-quota-controls [data-refresh-reset] {grid-area:2/1}
 #quality-ops-plugin .qo-reset-row {grid-area:2/2;display:flex;align-items:center;min-inline-size:0;gap:6px}
+#quality-ops-plugin .qo-accounts-table { --qo-estimate-column: 8rem; }
+html:lang(en) #quality-ops-plugin .qo-accounts-table { --qo-estimate-column: 9.5rem; }
 #quality-ops-plugin .qo-accounts-table:has([data-refresh-countdowns]) { --qo-countdown-column: 5.25rem; }
-#quality-ops-plugin .qo-accounts-table:has(.qo-quota-estimate:not([hidden])) { --qo-estimate-column: 3.5rem; }
 #quality-ops-plugin .qo-cell-quota .qo-quota-line {
   grid-template-columns: 3.25em minmax(8px,1fr) 28px var(--qo-countdown-column,) var(--qo-estimate-column,);
   gap: 0 4px;
@@ -1304,18 +1305,14 @@
 }
 #quality-ops-plugin .qo-quota-readout { container:quota-readout / inline-size; }
 #quality-ops-plugin .qo-token-estimate { margin-inline-start:6px; color:var(--qo-muted); }
-#quality-ops-plugin .qo-accounts-table:has(.qo-quota-estimate:not([hidden]) .qo-token-estimate) {
-  --qo-estimate-column: 8rem;
-}
-html:lang(en) #quality-ops-plugin .qo-accounts-table:has(.qo-quota-estimate:not([hidden]) .qo-token-estimate) {
-  --qo-estimate-column: 9.5rem;
-}
 #quality-ops-plugin .qo-quota-estimate { display:flex; flex-wrap:wrap; }
-@container quota-readout (max-width:340px) {
-  #quality-ops-plugin .qo-accounts-table:has(.qo-quota-estimate:not([hidden]) .qo-token-estimate) .qo-quota-line {
-    grid-template-columns: 3.25em minmax(8px,1fr) 28px 5.25rem;
-  }
+@container quota-readout (max-width:440px) {
+  #quality-ops-plugin .qo-cell-quota .qo-quota-line { --qo-estimate-column: minmax(0,3.5rem); }
   #quality-ops-plugin .qo-accounts-table:has(.qo-quota-estimate:not([hidden]) .qo-token-estimate) .qo-quota-estimate { grid-column:2/-1; }
+}
+@container quota-readout (max-width:220px) {
+  #quality-ops-plugin .qo-cell-quota .qo-quota-line { grid-template-columns: 3.25em minmax(8px,1fr) 28px 5.25rem; }
+  #quality-ops-plugin .qo-cell-quota .qo-quota-estimate { grid-column:2/-1; }
 }
 #quality-ops-plugin .qo-page .qo-section-head .qo-button { min-height:32px; padding-inline:12px; font-size:12px; }
 #quality-ops-plugin .qo-account-tools :is(.qo-input,.qo-button) { min-height:32px; font-size:12px; }

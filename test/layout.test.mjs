@@ -17,6 +17,13 @@ function checkAccounts(){
   const issues=[];
   const table=document.querySelector('.qo-accounts-table');
   const desktop=getComputedStyle(table).display==='table';
+  const estimates=[...table.querySelectorAll('.qo-quota-estimate:not([hidden])')];
+  const track=table.querySelector('.qo-cell-quota progress');
+  const width=track.getBoundingClientRect().width;
+  for(const estimate of estimates)estimate.hidden=true;
+  const emptyWidth=track.getBoundingClientRect().width;
+  for(const estimate of estimates)estimate.hidden=false;
+  if(Math.abs(width-emptyWidth)>1)issues.push('quota width with/without estimates '+width+'/'+emptyWidth);
   for(const selector of ['progress','.qo-quota-countdown','.qo-quota-estimate']){
     const boxes=[...table.querySelectorAll('.qo-cell-quota '+selector)].map(node=>node.getBoundingClientRect()).filter(box=>box.width);
     if(boxes.some(box=>Math.abs(box.left-boxes[0].left)>1 || (selector==='progress' && Math.abs(box.width-boxes[0].width)>1)))
