@@ -1,6 +1,6 @@
 {
   "name": "magpie-quality-ops",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "description": "检测 ChatGPT 账号是否降智，按检测结果自动调整 Magpie 账号调度。",
   "type": "module",
   "license": "MIT",

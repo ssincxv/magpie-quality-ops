@@ -28,19 +28,37 @@ function predict(point,base,history){
   return result;
 }
 
+function rollingZero(previous,record,sample,planId){
+  const duration=(sample.kind==='five'?5:168)*3600000;
+  const tolerance=120000;
+  const anchor=sample.resetAt-duration;
+  if(!sample.complete || sample.readAt>=previous.reset_at || sample.resetAt<=previous.reset_at ||
+    Math.abs(previous.reset_at-duration-previous.observed)>tolerance || anchor>sample.readAt ||
+    anchor<(sample.used===0?sample.readAt:previous.observed)-tolerance)return false;
+  const {plan,last,predictions}=record;
+  return plan===planId && last?.used===0 && last.tokens===0 && last.usd===0 && !predictions.length;
+}
+
 function observe(db,sample){
   const {key,kind,resetAt,readAt,used,plan,complete}=sample;
   const id=digest(key);
   const previous=db.query('SELECT rowid,* FROM quota_trials WHERE subject=? AND kind=? ORDER BY observed DESC LIMIT 1').get(id,kind);
   if(previous && readAt<=previous.observed)return;
-  const same=previous?.reset_at===resetAt;
+  let same=previous?.reset_at===resetAt;
   if(same && previous.state!=='open')return;
   if(previous && !same && db.query('SELECT 1 FROM quota_trials WHERE subject=? AND kind=? AND reset_at=?').get(id,kind,resetAt))return;
+  const planId=digest(plan??'');
+  const priorRecord=previous && (same || resetAt<previous.reset_at || previous.state==='open')?JSON.parse(previous.data):null;
+  if(resetAt>=priorRecord?.rollingStart && resetAt<previous.reset_at)return;
+  if(previous?.state==='open' && !same && rollingZero(previous,priorRecord,sample,planId)){
+    priorRecord.rollingStart??=previous.reset_at;
+    db.query('UPDATE quota_trials SET reset_at=? WHERE rowid=?').run(resetAt,previous.rowid);
+    same=true;
+  }
   if(previous?.state==='open' && !same){
     db.query('UPDATE quota_trials SET state=? WHERE rowid=?').run(readAt<previous.reset_at?'reset':'incomplete',previous.rowid);
   }
-  const planId=digest(plan??'');
-  const record=same?JSON.parse(previous.data):{plan:planId,predictions:[]};
+  const record=same?priorRecord:{plan:planId,predictions:[]};
   const prior=record.last;
   let state='open';
   if(!complete || !Number.isSafeInteger(sample.tokens) || !Number.isFinite(sample.usd))state='missing';
@@ -91,6 +109,20 @@ function summary(errors){
     median:midpoint(errors),p90:errors[Math.ceil(errors.length*0.9)-1]};
 }
 
+function pairedStats(errors,baseline){
+  let wins=0,losses=0;
+  for(const [index,error] of errors.entries()){
+    if(error<baseline[index])wins++;
+    if(error>baseline[index])losses++;
+  }
+  const count=wins+losses,ties=errors.length-count;
+  if(!count)return {wins,losses,ties,winRate:null,winRate95:null,enoughSamples:false};
+  const winRate=wins/count,critical=1.96,squared=critical**2;
+  const center=(wins+squared/2)/(count+squared);
+  const radius=critical*Math.sqrt(wins*losses/count+squared/4)/(count+squared);
+  return {wins,losses,ties,winRate,winRate95:[Math.max(0,center-radius),Math.min(1,center+radius)],enoughSamples:count>=30};
+}
+
 export function trialReport(db,now){
   const report={reference:'local_gateway_only',externalUsageVerified:false,unit:'percent',retentionDays:90,windows:{}};
   for(const kind of ['five','week']){
@@ -114,8 +146,9 @@ export function trialReport(db,now){
       }
     }
     const scores=Array.from(groups.values(),({errors,baseline,...group})=>{
+      const paired=baseline.length?pairedStats(errors,baseline):null;
       const absolutePercentageError=summary(errors);
-      return {...group,absolutePercentageError,currentOnSameCycles:group.method==='current'?{...absolutePercentageError}:summary(baseline)};
+      return {...group,paired,absolutePercentageError,currentOnSameCycles:group.method==='current'?{...absolutePercentageError}:summary(baseline)};
     });
     report.windows[kind]={cycles,scores,status:scores.length?'local_only':'insufficient_data'};
   }

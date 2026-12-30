@@ -73,7 +73,6 @@ function parseQuota(card,account,now,quotaSince,unknown){
     !primaryWindows.some(win=>!win.text && [...names.five,...names.week].includes(win.name.trim().toLowerCase())) &&
     primaryWindows.some(win=>win.name.trim().toLowerCase()==='30 days' && !win.text);
   const five=weeklyOnly || nativeFreeMonth ? {state:'not_applicable',used:null,resetAt:null} : unknown.five;
-  if (now-readAt > 60_000) return {...unknown,five,report,...(nativeFreeMonth?{month:unknownWindow()}:{})};
   function readWindow(accepted) {
     let found;
     for(const window of primaryWindows){
@@ -90,7 +89,11 @@ function parseQuota(card,account,now,quotaSince,unknown){
     if (Number.isFinite(reset) && reset <= now) return unknownWindow();
     return {state:used >= 100 ? 'full' : 'ok', used, resetAt:Number.isFinite(reset) ? reset : null};
   }
-  return {five:weeklyOnly || nativeFreeMonth?five:readWindow(names.five),week:readWindow(names.week),report,...(nativeFreeMonth?{month:readWindow(['30 days'])}:{})};
+  const quota={five:weeklyOnly || nativeFreeMonth?five:readWindow(names.five),week:readWindow(names.week),report,...(nativeFreeMonth?{month:readWindow(['30 days'])}:{})};
+  if(now-readAt<=60000)return quota;
+  const stale={...unknown,five,report,...(nativeFreeMonth?{month:unknownWindow()}:{})};
+  if(requiredWindows(quota).some(window=>window.state==='full'))stale.lastKnownFull=true;
+  return stale;
 }
 
 export function requiredWindowKeys(quota) {

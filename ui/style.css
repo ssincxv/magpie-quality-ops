@@ -201,6 +201,10 @@
   #quality-ops-plugin .qo-monitor-actions button { flex:auto; }
   #quality-ops-plugin .qo-monitor [role=status]:empty { display:none; }
   #quality-ops-plugin .qo-monitor-list { margin-top:14px; max-height:160px; overflow:auto; }
+  #quality-ops-plugin .qo-monitor-list summary { cursor:pointer; list-style:none; }
+  #quality-ops-plugin .qo-monitor-list summary span:first-child::before { content:'▸ '; }
+  #quality-ops-plugin .qo-monitor-list details[open] span:first-child::before { content:'▾ '; }
+  #quality-ops-plugin .qo-monitor-list details p { overflow-wrap:anywhere; font-size:12px; }
   #quality-ops-plugin .qo-monitor-list div { display:grid; grid-template-columns:1.5fr 1fr 1fr 1fr; gap:5px; padding:7px 0; border-top:1px solid var(--qo-line); font-size:12px; }
   #quality-ops-plugin .qo-monitor-list [data-hit="1"] span:nth-child(3) { color:var(--qo-pass); }
   #quality-ops-plugin .qo-monitor-list [data-hit="0"] span:nth-child(3) { color:var(--qo-fail); }

@@ -59,7 +59,7 @@ for(const seconds of [60,61,3599,3600,86400])test('new model starts with dog and
     expect(monitor.detail('A').samples).toHaveLength(round+1);
     clock.advance(1);monitor.tick();await monitor.drain();
   }
-  expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['ciallo','dog','ciallo','dog']);
+  expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['ciallo',expect.stringMatching(/^(logic|math|instruction|json)$/),'ciallo','dog']);
 }));
 
 test('short checks, incomplete samples and structural answers',async()=>{
@@ -73,8 +73,8 @@ test('short checks, incomplete samples and structural answers',async()=>{
   expect(check('dog','  ')).toBeNull();
   const good={kind:'dog',hit:1,ms:3000},bad={...good,hit:0},unknown={...good,hit:null};
   expect(summarize([unknown]).score).toBeNull();
-  expect(summarize([good]).score).toBe(100);
-  expect(summarize([unknown,good,bad,...Array(18).fill(good),bad,{...bad,kind:'ciallo'}])).toMatchObject({valid:20,hits:19,total:21,score:77});
+  expect(summarize([good]).score).toBeNull();
+  expect(summarize([unknown,good,bad,...Array(18).fill(good),bad,{...bad,kind:'ciallo'}])).toMatchObject({valid:20,hits:19,total:23,score:null});
   expect(new Set(questions().map(item=>item.prompt)).size).toBe(20);
   expect(correct('{"b":2,"a":[1]}',{a:[1],b:2})).toBe(true);
   expect(correct('invalid',[1])).toBe(false);
@@ -130,7 +130,9 @@ test('automatic checks default off, follow groups and never change quality',()=>
   save({ungroupedEnabled:true});expect(appState(db).policy_rev).toBe(before);
   host.runPinned=async(account,settings,input)=>{host.calls.push(input);return {outcome:'completed',text:'no'}};
   for(let index=0;index<61;index++){monitor.tick();await monitor.drain();clock.advance(60000);}
-  expect(host.calls.filter(value=>value==='叮咚鸡')).toHaveLength(120);
+  expect(host.calls).toHaveLength(122);
+  expect(host.calls.filter(value=>value==='叮咚鸡')).toHaveLength(24);
+  for(const count of Object.values(monitor.detail('A').summary.counts).slice(0,5))expect(count.valid).toBe(12);
   expect(host.calls.slice(120)).toEqual(['ciallo','ciallo']);
   expect(host.calls.filter(value=>value==='ciallo')).toHaveLength(2);
   expect(monitor.detail('A').trend).toHaveLength(2);
@@ -153,11 +155,11 @@ test('independent probe clocks survive manual checks and skip a coincident dog s
   monitor.start('A','ciallo');await monitor.drain();
   await tick(29);expect(calls).toEqual(['叮咚鸡','ciallo']);
   await tick(1);await tick(30);await tick(30);await tick(60);await tick(1);
-  expect(calls.slice(2)).toEqual(['ciallo','叮咚鸡','ciallo','ciallo']);
+  expect(calls.slice(2)).toEqual(['ciallo',expect.stringMatching(/计算|返回|写入/),'ciallo','ciallo']);
   save({cialloSeconds:120});
   const restarted=new monitor.constructor(engine);
   clock.advance(89000);restarted.tick();await restarted.drain();
-  expect(calls.slice(6)).toEqual(['叮咚鸡']);
+  expect(calls.slice(6)).toEqual([expect.stringMatching(/计算|返回|写入/)]);
 }));
 test('deep check is serial, incomplete has no grade, quota blocks further calls',()=>fixture(async({host,monitor})=>{
   let count=0;
@@ -210,6 +212,32 @@ test('带真实时间戳的额度回拨后恢复自动探针，同一时间线�
   });
 });
 
+test('能力题覆盖、评分权重、延迟独立性和回复白名单',async()=>{
+  const {shortQuestion,evaluateShort,summarize}=await import('../src/domain/monitor.mjs');
+  const samples=[];
+  for(let round=0;round<50;round++){
+    const item=shortQuestion('mix',samples,false);
+    const check=text=>evaluateShort(item,{outcome:'completed',text});
+    expect(check(JSON.stringify(item.answer)).hit).toBe(1);
+    expect(check('user@example.org')).toMatchObject({hit:0,preview:null,reason:'format'});
+    expect(check('null').hit).toBe(0);
+    samples.unshift({kind:item.kind,auto:false,hit:1,ms:100});
+    expect(summarize(samples).score).toBe(round<7?null:100);
+    if(round>=3)expect(new Set(samples.slice(0,4).map(row=>row.kind)).size).toBe(4);
+  }
+  const weights=[30,25,20,15,5,5];
+  for(let mask=0;mask<64;mask++){
+    const rows=['logic','math','instruction','json','dog','ciallo'].flatMap((kind,index)=>Array(2).fill({kind,hit:(mask>>index)&1,ms:1}));
+    const expected=weights.reduce((sum,value,index)=>sum+value*((mask>>index)&1),0);
+    expect(summarize(rows).score).toBe(expected);
+    expect(summarize(rows.map(row=>({...row,ms:99000}))).score).toBe(expected);
+  }
+  for(const text of ['大狗叫🐶','大狗叫，汪汪！','**大狗叫**','大狗叫大狗叫','叮咚鸡，大狗叫']){
+    expect(evaluateShort({kind:'dog'},{outcome:'completed',text}).hit).toBe(1);
+    expect(evaluateShort({kind:'dog'},{outcome:'completed',text:'不是'+text}).hit).toBe(0);
+  }
+});
+
 test('短探针只接受完整应答，不接受引用、否定或纠错后缀',async()=>{
   const {matchReply}=await import('../src/domain/monitor.mjs');
   for(const [kind,forms] of [['dog',['大狗叫','大狗，大狗！','大狗狗叫']],['ciallo',['Ciallo(^_^)','Ciallo～(∠・ω< )⌒☆ hello','ciallo(≧▽≦)！']]]){
@@ -257,8 +285,8 @@ test('时钟回拨发生在请求期间也不会将未来样本固化到趋势',
   host.runPinned=async()=>{clock.advance(-1);return {outcome:'completed',text:'wrong'};};
   monitor.start('A','dog');await monitor.drain();
   const data=monitor.detail('A');
-  expect(data.summary).toMatchObject({hits:0,valid:1,score:25});
-  expect(data.trend.map(point=>point.score)).toEqual([25]);
+  expect(data.summary).toMatchObject({hits:0,valid:1,score:null});
+  expect(data.trend.map(point=>point.score)).toEqual([null]);
 }));
 
 test('时钟回拨重建自动探针双计时器，阻塞退避不被未来时间锁死',async()=>{
@@ -272,7 +300,7 @@ test('时钟回拨重建自动探针双计时器，阻塞退避不被未来时�
     const recovered=!blocked && offset===1?1:0;
     clock.advance(59999);expect((await run()).samples).toHaveLength(1+recovered);
     clock.advance(1);expect((await run()).samples).toHaveLength(2+recovered);
-    clock.advance(60000);expect((await run()).samples.map(row=>row.kind)).toEqual(['ciallo','dog','dog',...Array(recovered).fill('dog')]);
+    clock.advance(60000);expect((await run()).samples.map(row=>row.kind)).toEqual(['ciallo',expect.stringMatching(/^(logic|math|instruction|json)$/),'dog',...Array(recovered).fill('dog')]);
   });
 });
 
@@ -324,7 +352,7 @@ test('manual short probes and caps are isolated per account and hour',()=>fixtur
     monitor.start('B','dog');await monitor.drain();clock.advance(3600000);
   }
   const result=monitor.detail('B');expect(result.samples.length).toBe(200);expect(result.trend.length).toBe(167);
-  expect(result.summary.score).toBe(100);expect(monitor.detail('A').samples.length).toBe(0);
+  expect(result.summary).toMatchObject({score:null,hits:20});expect(monitor.detail('A').samples.length).toBe(0);
   clock.advance(168*3600000);expect(monitor.detail('B').trend.length).toBe(0);
 }));
 test('deep check stops immediately after an unattributed 429 or authentication failure',()=>fixture(async({monitor,host})=>{
@@ -339,7 +367,7 @@ test('stale quota gets a refresh, unknown quota still blocks and valid replies s
   host.textReply={outcome:'completed',text:'大狗叫'};
   for(const key of ['A','B'])monitor.start(key,'dog');
   await monitor.drain();
-  expect(monitor.detail('A').summary.score).toBe(100);
+  expect(monitor.detail('A').summary).toMatchObject({hits:1,score:null});
   expect(monitor.detail('B').status).toBe('blocked');
   expect(host.calls).toHaveLength(1);
 }));

@@ -95,11 +95,14 @@ export function openMonitor(account,refresh,initialKind){
   const detail=create('div'),actions=create('div','qo-monitor-actions'),status=create('p','qo-muted'),list=create('div','qo-monitor-list');
   status.setAttribute('role','status');dialog.setAttribute('aria-label',title.textContent);
   const labels={dog:t('叮咚鸡'),ciallo:'Ciallo',deep:t('深测 20 题'),cancel:t('取消')};
+  labels.mix=t('能力题');
   for(const [kind,label] of Object.entries(labels)){
     const button=create('button','qo-button',label);
     button.dataset.check=kind;
     button.onclick=()=>update(kind);actions.append(button);
   }
+  Object.assign(labels,{logic:t('逻辑'),math:t('计算'),instruction:t('指令'),json:'JSON'});
+  const reasons={empty:t('无有效文本'),format:t('格式错误'),match:t('命中'),wrong:t('答案错误'),pattern:t('应答模式不符')};
   const caption=create('div','qo-probe-caption'),readout=create('output');
   caption.append(create('h4','',t('近 7 天 · 每小时评分')),readout);
   dialog.append(heading,meta,stats,caption,trend,detail,actions,status,list);
@@ -124,6 +127,12 @@ export function openMonitor(account,refresh,initialKind){
     const signature=JSON.stringify([Math.floor(Date.now()/hour),data.trend]);
     if(signature!==chartKey){drawTrend(trend,readout,data.trend);chartKey=signature;}
     detail.replaceChildren();
+    if(summary.counts){
+      const confidence=summary.depth<2?t('样本不足，四类能力题各需 2 次回复'):summary.depth<5?t('初步评分'):t('样本较充足');
+      detail.append(create('p','qo-muted',confidence+' · '+['logic','math','instruction','json'].map(kind=>{
+        const {hits,valid}=summary.counts[kind];return labels[kind]+' '+hits+'/'+valid;
+      }).join(' · ')));
+    }
     if(deep){
       const row=create('p','',t('深测 20 题 · 回复 {0} / JSON 有效 {1} / 正确 {2}',deep.replies,deep.valid??'—',deep.hits)+' · '+score(deep.score)+' · '+(deep.grade??t('未知'))+' · '+stamp(deep.at));
       row.dataset.deepResult='';detail.append(row);
@@ -138,7 +147,12 @@ export function openMonitor(account,refresh,initialKind){
     for(const sample of samples){
       const row=create('div');row.dataset.sample=sample.kind;row.dataset.hit=String(sample.hit);
       for(const text of [stamp(sample.at),labels[sample.kind],verdict(sample.hit),sample.ms+' ms'])row.append(create('span','',text));
-      list.append(row);
+      if(!sample.reason){list.append(row);continue;}
+      const entry=create('details'),summaryRow=create('summary');
+      summaryRow.append(row);
+      entry.append(summaryRow,create('p','qo-muted',[sample.prompt,reasons[sample.reason],
+        sample.expected && t('预期：{0}',sample.expected),sample.hit!==null && (sample.preview?t('回复：{0}',sample.preview):t('回复已隐藏'))].filter(Boolean).join(' · ')));
+      list.append(entry);
     }
   }
   async function update(kind){

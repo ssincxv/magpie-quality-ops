@@ -3,28 +3,61 @@ import {isDeepStrictEqual} from 'node:util';
 export function matchReply(kind,reply){
   const text=reply?.outcome==='completed' && typeof reply.text==='string'?reply.text.trim():'';
   if(!text)return null;
-  if(kind==='dog')return /^(?:(?:大狗)+叫|大狗大狗|大狗狗+叫)$/.test(text.replace(/[\s，,。.!！~～、]/gu,''));
+  if(kind==='dog')return /^(?:叮咚鸡)?(?:大狗大狗|(?:(?:大狗)+狗*叫)+)汪*$/u.test(text.replace(/[\s，,。.!！~～、*_🐶🐕🎵]/gu,''));
   return /^ciallo[!！~～ \t]*[(（](?:∠・ω[<＜][ \t]*[)）]⌒[☆★]|(?:≧▽≦|\^_\^)[)）])(?:[ \t]+hello)?[!！~～。.…]*$/i.test(text);
 }
 
 export const grade=score=>score===null?null:score>=85?'A':score>=70?'B':score>=50?'C':'D';
+const weights={logic:30,math:25,instruction:20,json:15,dog:5,ciallo:5};
+const core=['logic','math','instruction','json'];
+
+export function shortQuestion(kind,samples,auto=true){
+  if(kind==='mix'){
+    const pool=auto?[...core,'dog']:core;
+    const recent=samples.filter(row=>row.auto===auto && pool.includes(row.kind)).slice(0,pool.length-1);
+    const choices=pool.filter(name=>!recent.some(row=>row.kind===name));
+    kind=auto && !recent.length?'dog':choices[Math.floor(Math.random()*choices.length)];
+  }
+  if(kind==='dog' || kind==='ciallo')return {kind,prompt:kind==='dog'?'叮咚鸡':'ciallo'};
+  const number=()=>10+Math.floor(Math.random()*80);
+  const first=number(),second=number(),third=number();
+  const digits=String(first)+second+third;
+  const [prompt,answer]={
+    logic:['若 '+first+' 大于 '+second+'，返回两者之差，否则返回 '+third+'。',first>second?first-second:third],
+    math:['计算 '+first+' + '+second+' × '+third+'。',first+second*third],
+    instruction:['将字符串 '+digits+' 逐字符逆序，返回 JSON 字符串，保留前导零。',digits.split('').reverse().join('')],
+    json:['将 '+first+' 和 '+second+' 依次写入对象的 first 和 second 字段，值为整数，不要其他字段。',{first,second}]
+  }[kind];
+  return {kind,prompt,answer};
+}
+
+export function evaluateShort(item,reply){
+  const text=reply?.outcome==='completed' && typeof reply.text==='string'?reply.text.trim():'';
+  const expected=JSON.stringify(item.answer);
+  const result=!text?null:expected?checkAnswer(text,item.answer):matchReply(item.kind,reply);
+  const reason=!text?'empty':result===null?'format':result?'match':expected?'wrong':'pattern';
+  const safe=text.length<=96 && (expected?/^(?:-?\d{1,6}|"\d{1,6}"|\{\s*"(?:first|second)"\s*:\s*\d{1,2}\s*,\s*"(?:first|second)"\s*:\s*\d{1,2}\s*\})$/.test(text):
+    /^(?:ciallo|hello|[叮咚鸡大小狗猫叫汪喵不是，。！、\s,.!*_🐶🐕🎵~～()（）∠・ω<＜⌒☆★≧▽≦^])+$/iu.test(text));
+  return {hit:text?Number(result===true):null,reason,prompt:item.prompt,expected,preview:safe?text:null};
+}
+
 export function summarize(samples){
-  const ciallo=samples.find(row=>row.kind==='ciallo' && row.hit!==null)?.hit??null;
-  let hits=0,valid=0,replies=0,total=0,elapsed=0;
+  const counts=Object.fromEntries(Object.keys(weights).map(kind=>[kind,{valid:0,hits:0}]));
+  let replies=0,elapsed=0;
   for(const row of samples){
-    total++;
     if(row.hit===null)continue;
     replies++;elapsed+=row.ms;
-    if(row.kind==='dog'){
-      hits+=Number(row.hit);
-      if(++valid===20)break;
-    }
+    const count=counts[row.kind];
+    if(count && count.valid<20){count.valid++;count.hits+=Number(row.hit);}
   }
-  const latency=replies?Math.round(elapsed/replies):null;
-  const speed=Math.max(0,Math.min(1,(10000-latency)/7000));
-  const base=valid?60*hits/valid+10*replies/total+10*speed:0;
-  const score=valid?Math.round(ciallo===null?base/0.8:base+20*ciallo):null;
-  return {hits,valid,total,replies,latency,ciallo,score,grade:grade(score)};
+  const depth=Math.min(...core.map(kind=>counts[kind].valid));
+  let points=0,weight=0;
+  for(const [kind,count] of Object.entries(counts))if(count.valid){
+    points+=weights[kind]*count.hits/count.valid;weight+=weights[kind];
+  }
+  const score=depth<2?null:Math.round(100*points/weight);
+  return {...counts.dog,counts,depth,total:samples.length,replies,latency:replies?Math.round(elapsed/replies):null,
+    ciallo:samples.find(row=>row.kind==='ciallo' && row.hit!==null)?.hit??null,score,grade:grade(score)};
 }
 
 export function checkAnswer(text,answer){

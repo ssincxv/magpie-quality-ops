@@ -57,6 +57,7 @@ export function openStore(path) {
           UPDATE probe_monitor SET dog_at=last_at,
             ciallo_at=coalesce(json_extract(data,'$.lastCiallo'),json_extract(data,'$.firstAt'),last_at)`);
       }
+      db.exec("UPDATE probe_monitor SET score=NULL WHERE score IS NOT NULL AND json_extract(data,'$.scoring') IS NOT 2");
       const tables=new Set(db.query("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
       if(tables.has('single_state')){
         const legacy=db.query('SELECT current_key,initial FROM single_state WHERE id=1').get();

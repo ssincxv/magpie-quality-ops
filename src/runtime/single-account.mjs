@@ -39,6 +39,7 @@ export class SingleAccount {
     const positions=new Map(settings.singleQueue.map((key,index)=>[key,index]));
     const rows=db.query(`SELECT a.*,a.account_key AS key,r.rule_id,r.rule_rev,r.next_quality,c.finished_at,c.activated_at,c.phase,c.blocker,observation.next_at,
       coalesce(m.group_id,'') AS scope,coalesce(cap.cap,100) AS usage_cap,
+      EXISTS(SELECT 1 FROM holds WHERE account_key=a.account_key AND reason='quota') AS quota_held,
       (SELECT max(j.finished_at) FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
         AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id)) AS last_test_at
       FROM accounts a JOIN rules r USING(account_key) LEFT JOIN quality_cycles c USING(account_key)
@@ -48,7 +49,10 @@ export class SingleAccount {
       AND (a.host_reserve=0 OR a.import_pending=1 OR (a.quality='healthy' AND c.phase='healthy' AND a.manual='auto'))`).all(Number(settings.ungroupedEnabled!==false));
     for(const row of rows){
       row.rank=row.next_at!==null?1:row.import_pending?4:row.quality==='healthy'?0:row.quality==='degraded'?2:3;
-      const period=this.engine.statusByKey.get(row.key)?.quota?.[settings.singleOrder];
+      const quota=this.engine.statusByKey.get(row.key)?.quota;
+      row.quotaBlocked=!!row.quota_held || !!quota && (quota.lastKnownFull || requiredWindows(quota).some(window=>window?.state==='full') ||
+        quota.five?.state==='ok' && quota.five.used>=row.usage_cap);
+      const period=quota?.[settings.singleOrder];
       const cap=settings.singleOrder==='five'?row.usage_cap:100;
       row.order=settings.singleOrder==='manual'?positions.get(row.key)??Infinity:
         Number.isFinite(period?.used)?period.used-cap:Infinity;
@@ -76,6 +80,7 @@ export class SingleAccount {
         else if(row.import_pending)nextAt=row.import_ready_at??row.next_quality;
         else if(row.quality==='degraded')nextAt=(row.finished_at??row.last_test_at??0)+settings.minimumRestMinutes*minute;
         if(kind==='current'){current={state:kind,position:null,nextAt};continue;}
+        if(row.quotaBlocked){accounts.set(row.key,{state:kind,position:null,nextAt:null});continue;}
         waiting.push(row.key);
         accounts.set(row.key,{state:kind,position:groupQueue.push(row.key),nextAt});
       }
@@ -264,6 +269,7 @@ export class SingleAccount {
       const plan=accountPlan(db,row.key,settings);
       return row.present===1 && row.manual!=='manual_off' && row.owner!=='uncertain' &&
         plan.autoEnabled && !held(row.key).includes('quota') &&
+        (row.observed_on || !engine.statusByKey.get(row.key)?.quota?.lastKnownFull) &&
         detectionAllowed(row,settings,time,currentCandidate || row.host_reserve && this.healthy(row)) && !this.blocked(row.key);
     };
     const due=row=>{
@@ -304,6 +310,10 @@ export class SingleAccount {
           if(preferred){this.choose(scope,preferred.key);current=preferred;key=preferred.key;}
         }
         this.markInitial(scope);
+      }
+      if(current?.observed_on===0 && (held(key).includes('quota') || this.exhausted(key))){
+        this.beginFailover(scope,key);
+        this.choose(scope,null);current=null;key=null;
       }
       if(current && current.observed_on===1 && (current.next_at!=null || current.owner==='uncertain' ||
         current.manual==='manual_off' || held(current.key).length || this.blocked(current.key) || !allowed(current,true))){

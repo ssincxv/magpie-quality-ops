@@ -37,7 +37,8 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     if(signal.aborted)return;
     if(!account) {db.query('UPDATE accounts SET quota_check_at=? WHERE account_key=?').run(time+60000,key);continue;}
     const serving=single && row.observed_on===1 && !row.import_pending;
-    const refresh=!!candidate || serving || prior.includes('quota') || prior.includes('limit');
+    const refresh=!!candidate || serving || prior.includes('quota') || prior.includes('limit') ||
+      !!(single && engine.statusByKey.get(key)?.quota?.lastKnownFull);
     const snapshot=await host.eligibility(account,settings.model,{refresh,quotaSince:quotaHeldSince(db,key)}).catch(()=>null);
     if(signal.aborted)return;
     if(!snapshot){

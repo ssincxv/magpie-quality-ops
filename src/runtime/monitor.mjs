@@ -3,7 +3,7 @@ import {accountPlan,accountScope} from '../db/groups.mjs';
 import {withinCap} from '../db/stability.mjs';
 import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {modelIssue} from '../domain/settings.mjs';
-import {checkAnswer,grade,matchReply,questions,summarize} from '../domain/monitor.mjs';
+import {checkAnswer,evaluateShort,grade,questions,shortQuestion,summarize} from '../domain/monitor.mjs';
 import {preflight,quotaIsCurrent} from '../host/eligibility.mjs';
 
 const hour=3600000;
@@ -63,6 +63,7 @@ export class ProbeMonitor {
   load(key,model){
     const row=this.db.query('SELECT data,dog_at,ciallo_at FROM probe_monitor WHERE account_key=? AND model=?').get(key,model);
     const data=row?JSON.parse(row.data):{samples:[],trend:[]};
+    if(data.scoring!==2){data.trend=[];data.scoring=2;}
     data.dogAt=row?.dog_at??null;
     data.cialloAt=row?.ciallo_at??null;
     return data;
@@ -125,7 +126,7 @@ export class ProbeMonitor {
   }
 
   start(key,kind,auto=false,dogDue=false){
-    if(typeof key!=='string' || !['dog','ciallo','deep','cancel'].includes(kind))throw Error('invalid_monitor');
+    if(typeof key!=='string' || !['mix','dog','ciallo','deep','cancel'].includes(kind))throw Error('invalid_monitor');
     if(kind==='cancel'){this.active.get(key)?.controller.abort();return {ok:true};}
     const config=this.plan(key,auto,kind==='deep');
     if(!config || this.active.has(key) || this.active.size>=4){
@@ -149,7 +150,8 @@ export class ProbeMonitor {
     if(collision && data.dogSkipped)task.kind='dog';
     const {kind}=task;
     const deep=kind==='deep';
-    const deck=deep?questions():[{kind,prompt:kind==='dog'?'叮咚鸡':'ciallo'}];
+    const deck=deep?questions():[shortQuestion(auto && kind==='dog'?'mix':kind,data.samples,auto)];
+    if(!deep)task.kind=deck[0].kind;
     if(auto)data.lastAt=started;
     let hits=0,valid=0,replies=0,blocked=false;
     try{
@@ -167,7 +169,7 @@ export class ProbeMonitor {
         }
         const sent=engine.now();
         let reply;
-        try{reply=await engine.host.runPinned(account,plan,item.prompt,deep?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal);}
+        try{reply=await engine.host.runPinned(account,plan,item.prompt,deep || item.answer!==undefined?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal);}
         catch{reply={outcome:'unknown'};}
         if(!this.current(task))break;
         const at=engine.now();
@@ -180,8 +182,7 @@ export class ProbeMonitor {
             if(hit)hits++;
           }
         }else{
-          const hit=matchReply(item.kind,reply);
-          data.samples.unshift({kind:item.kind,at,ms:Math.max(0,at-sent),hit:hit===null?null:Number(hit)});
+          data.samples.unshift({kind:item.kind,auto,at,ms:Math.max(0,at-sent),...evaluateShort(item,reply)});
           data.samples.length=Math.min(200,data.samples.length);
           const bucket=Math.floor(at/hour)*hour;
           data.trend=data.trend.filter(point=>point.at<bucket && point.at>bucket-168*hour);

@@ -207,13 +207,13 @@
           </select></label>
         <div data-short-options hidden>
           <p class="qo-field-hint">仅观察已启用的账号，遵循总开关和分组开关。请求消耗额度，结果不改变质量或调度。</p>
-        <div class="qo-setting-line qo-number-row"><label for="qo-monitor-seconds"><b>叮咚鸡间隔（秒）</b></label>
+        <div class="qo-setting-line qo-number-row"><label for="qo-monitor-seconds"><b>混合探针间隔（秒）</b></label>
           <div class="qo-round-wheel" data-round-wheel><input type="number" class="qo-round-input" name="monitorSeconds" id="qo-monitor-seconds" min="60" max="86400" value="60" required></div>
         </div>
         <div class="qo-setting-line qo-number-row"><label for="qo-ciallo-seconds"><b>Ciallo 间隔（秒）</b></label>
           <div class="qo-round-wheel" data-round-wheel><input type="number" class="qo-round-input" name="cialloSeconds" id="qo-ciallo-seconds" min="60" max="86400" value="3600" required></div>
         </div>
-        <p class="qo-field-hint">两项独立计时，同时到期只发 Ciallo，跳过本次叮咚鸡。点击账号的质量标记可查看趋势或手动深测。</p>
+        <p class="qo-field-hint">每轮只发一次，混合探针轮换四类能力题和叮咚鸡，Ciallo 独立计时。</p>
         </div>
         <div data-regular-options>
         <div data-group-rows></div><template data-group-row-template><div class="qo-group-plan"><div class="qo-fields qo-model-fields"><div class="qo-field qo-scope"><span>分组自动检测</span><label class="qo-group-auto" title="只控制本组的自动检测，不影响手动检测"><input class="qo-toggle" role="switch" type="checkbox" name="groupEnabled" aria-label="自动检测" checked><strong data-group-name-label></strong></label></div>
@@ -393,7 +393,7 @@
           </span>
           <div class="qo-about-info">
             <strong>当前版本</strong>
-            <span class="qo-version">v0.1.27</span>
+            <span class="qo-version">v0.1.28</span>
             <p class="qo-field-hint" data-update-status role="status" hidden></p>
           </div>
           <button type="button" class="qo-button cursor-interaction" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span>检查更新</button>

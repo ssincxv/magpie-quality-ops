@@ -354,6 +354,30 @@ test('reentering single mode retains the busy healthy account',()=>fixture(async
   expect(active()).toEqual(['B']);
 }));
 
+test('满血候补按可用额度连续编号，恢复后回到手动顺序',()=>fixture(async({engine,db,host,clock,save,overview})=>{
+  const {readQuotaCard}=await import('../src/host/eligibility.mjs');
+  db.exec("UPDATE accounts SET quality='healthy',observed_on=0; INSERT OR REPLACE INTO quality_cycles(account_key,failures,phase,finished_at) SELECT account_key,0,'healthy',1 FROM accounts");
+  save({singleOrder:'manual',singleQueue:['B','A']});
+  for(const age of [0,60001])for(let mask=15;mask>=0;mask--){
+    const expected=[];
+    for(const [index,key] of ['B','A'].entries()){
+      const bits=(mask>>(2*index))&3;
+      const windows=['5 hours','7 days'].map((name,period)=>({name,used:bits&(1<<period)?100:32}));
+      const quota=readQuotaCard({windows,readAt:new Date(clock.now()-age).toISOString()},host.rows[index],clock.now());
+      engine.statusByKey.set(key,{quota});
+      if(!bits)expected.push(key);
+    }
+    const view=overview();
+    expect(view.queue).toEqual(expected);
+    expect(view.queues['']).toEqual(expected);
+    for(const key of ['B','A'])expect(view.accounts.get(key)?.position??null).toBe(expected.indexOf(key)+1||null);
+  }
+  db.query("INSERT INTO holds SELECT account_key,'quota',rule_id,? FROM rules WHERE account_key='B'").run(clock.now());
+  expect(overview().queue).toEqual(['A']);
+  db.exec("DELETE FROM holds WHERE reason='quota'");
+  expect(overview().queue).toEqual(['B','A']);
+}));
+
 test('a waiting account is not a current account',()=>fixture(async({host,tick,overview,active})=>{
   host.probeReply={outcome:'fail'};await tick(8);
   expect(active()).toEqual([]);
@@ -600,6 +624,23 @@ for(const grouped of [false,true])test('最终启用核对按分组模型识别�
     expect(active()).toEqual(blocked?[]:['B']);
   });
 });
+
+for(const delay of [1000,120000])for(const scenario of ['external','lastConflict','denied'])test('额度耗尽与宿主停用交错 '+scenario+' '+delay,()=>fixture(async({engine,clock,tick,active,submit,host})=>{
+  await tick();await submit('B');host.calls=[];
+  const full={...host.status,quota:{five:{state:'full',used:100},week:{state:'ok'}}};
+  engine.updateAccountStatus('A',full);
+  host.eligibility=async row=>row.accountKey==='A'?full:host.status;
+  const write=host.setRouting.bind(host);
+  if(scenario==='external')host.rows[0].observedOn=false;
+  else host.setRouting=async(key,on)=>{
+    if(key==='A' && !on && !active().includes('B'))throw Error(scenario==='denied'?'management_http_403':'management_http_409');
+    return write(key,on);
+  };
+  clock.advance(delay);
+  for(let step=0;step<12;step++){await engine.reload();await tick(1);clock.advance(1000);}
+  expect(host.calls).toEqual(scenario==='denied'?[]:[['B','probe']]);
+  expect(active()).toEqual([scenario==='denied'?'A':'B']);
+}));
 
 test('固定上限达到时切换账号，额度重置后保留手动值',()=>fixture(async({engine,clock,tick,active,submit,db,host})=>{
   await tick();await submit('B');

@@ -118,6 +118,9 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     const monitor=page.locator('dialog.qo-monitor');
     await monitor.locator('[data-check=dog]').click();
     await monitor.locator('[data-sample=dog]').waitFor({timeout:4000});
+    await monitor.locator('[data-sample=dog]').first().click();
+    expect(await monitor.locator('details[open] p').first().textContent()).toContain('叮咚鸡');
+    expect(await monitor.textContent()).toContain('样本不足');
     await monitor.locator('[data-check=deep]').click();
     await monitor.locator('[data-deep-result]').waitFor({timeout:4000});
     expect(await monitor.locator('[data-deep-result]').textContent()).toContain('回复 20 / JSON 有效 0 / 正确 0');
@@ -1131,10 +1134,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.27'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.28'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.27 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.28 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

@@ -370,6 +370,14 @@ export async function dispatchAction(engine,action,signal){
       result=await host.setRouting(key,!!action.desired_on,canWrite,successor||null);
       if(typeof result?.observedOn!=='boolean')throw Error('unknown_routing');
     }catch(error){
+      const exhaustedSource=()=>current() && accountScope(db,key)===scope && engine.single.exhausted(key) &&
+        db.query('SELECT 1 FROM single_failovers WHERE scope=? AND source_key=? AND started=1').get(scope,key);
+      if(error.message==='management_http_409' && action.reason_code==='single' && !action.desired_on &&
+        action.origin==='auto' && exhaustedSource()){
+        const enabled=(await host.listAccounts()).filter(row=>row.provider===actual.provider && row.observedOn);
+        if(enabled.length!==1 || enabled[0].accountKey!==key || !exhaustedSource())throw error;
+        return await finalizeRouting(route,enabled[0],true);
+      }
       if(!getSettings(db).singleAccount || error.message==='stale_intent' || refusedWrite(error))throw error;
       result=await host.readRouting(key).catch(()=>null);
       if(result?.observedOn!==!!action.desired_on)throw error;

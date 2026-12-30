@@ -20,6 +20,71 @@ const fixture=run=>async()=>{
   try{await run(db,sample=>recordTrials(db,[sample],sample.readAt));}finally{db.close();}
 };
 
+test('零用量滚动窗口只占一行，首次消费固定周期并保留零基线',fixture((db,add)=>{
+  for(const kind of ['five','week'])for(const lag of [0,1000,120000]){
+    const key=kind+lag,duration=(kind==='five'?5:168)*hour;
+    const send=(minute,used,anchor)=>add(point(used,{key,kind,readAt:start+minute*60000,resetAt:anchor+duration}));
+    for(let minute=0;minute<360;minute++)send(minute,0,start+minute*60000-lag);
+    const anchor=start+359*60000+15000;
+    for(const used of [10,25,50,75,100])send(360+used,used,anchor);
+  }
+  for(const kind of ['five','week']){
+    const report=trialReport(db,start+8*hour).windows[kind];
+    expect(report.cycles).toEqual({complete:3});
+    expect(report.scores.filter(row=>row.method==='current')).toHaveLength(8);
+    for(const row of report.scores)expect(row.absolutePercentageError.count).toBe(3);
+  }
+}));
+
+test('真实重置、固定窗口、旧读数和套餐变化不得合并',fixture((db,add)=>{
+  for(const kind of ['five','week'])for(const scenario of ['manual','used','fixed','plan','expired','late']){
+    const key=kind+scenario,duration=(kind==='five'?5:168)*hour;
+    const first=scenario==='fixed'?start-hour:scenario==='expired'?start-duration+60000:start;
+    add(point(scenario==='used'?10:0,{key,kind,readAt:start,resetAt:first+duration}));
+    if(scenario==='manual')resetTrials(db,key,start+1);
+    const next=start+60000;
+    add(point(0,{key,kind,readAt:next,resetAt:next+duration,plan:scenario==='plan'?'new':'private-plan'}));
+    if(scenario==='late')add(point(0,{key,kind,readAt:start+1000,resetAt:start+1000+duration}));
+  }
+  for(const kind of ['five','week'])expect(trialReport(db,start+60000).windows[kind].cycles).toEqual({open:6,reset:4,incomplete:1});
+}));
+
+test('对照胜率仅比较相同周期，置信区间排除平局且小样本不建议替换',fixture((db,add)=>{
+  for(let index=0;index<31;index++){
+    const key='pair'+index;
+    for(const used of [0,10,25,100])add(point(used,{key,usd:used+(index && (used===10 || used===25)?5:0)}));
+    const score=trialReport(db,start+2*hour).windows.five.scores.find(row=>row.method==='delta' && row.metric==='usd');
+    expect(score.paired).toMatchObject({wins:index,losses:0,ties:1,winRate:index?1:null,enoughSamples:index>=30});
+    if(index)expect(score.paired.winRate95[1]).toBeCloseTo(1);
+    else expect(score.paired.winRate95).toBeNull();
+  }
+}));
+
+test('漂移前的时间戳重新出现不覆盖消费中的窗口或终态',fixture((db,add)=>{
+  for(const kind of ['five','week']){
+    const send=(minute,anchor,used)=>add(point(used,{key:kind,kind,readAt:start+minute*60000,resetAt:start+(kind==='five'?5:168)*hour+anchor*60000}));
+    send(0,0,0);send(1,1,0);send(2,2,10);
+    const rows=()=>db.query('SELECT * FROM quota_trials').all();
+    const frozen=rows();
+    send(3,0,0);send(4,1,100);
+    expect(rows()).toEqual(frozen);
+    send(5,2,100);
+    const complete=rows();
+    send(6,0,0);
+    expect(rows()).toEqual(complete);
+    expect(trialReport(db,start+hour).windows[kind].cycles).toEqual({complete:1});
+  }
+}));
+
+test('配对统计先逐周期比较再排序，不能把两列误差各自排序后比较',fixture((db,add)=>{
+  for(const [index,[early,middle]] of [[10,25],[4,25],[18,30],[1,10]].entries()){
+    const key='order'+index;
+    for(const used of [0,10,25,100])add(point(used,{key,usd:used===10?early:used===25?middle:used}));
+  }
+  const result=trialReport(db,start+2*hour).windows.five.scores.find(row=>row.method==='delta' && row.metric==='usd');
+  expect(result.paired).toMatchObject({wins:1,losses:1,ties:2,winRate:0.5});
+}));
+
 test('切换窗口后旧重置时间重现，不得重开终态或覆盖新窗口',fixture((db,add)=>{
   for(const kind of ['five','week'])for(const terminal of ['complete','partial','reset','unmatched','missing','plan_changed']){
     const key=kind+terminal,resetAt=start+(kind==='five'?5:168)*hour;
