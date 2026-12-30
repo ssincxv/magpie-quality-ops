@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {checkPackage} from './package-check.mjs';
+import {checkPackage,checkRuntime} from './package-check.mjs';
 
 const source=fileURLToPath(new URL('../',import.meta.url));
 const destination=resolve(process.argv[2]??'.');
@@ -21,6 +21,7 @@ try{
   }
   writeFileSync(join(staging,'package.json'),JSON.stringify(manifest,null,2));
   checkPackage(staging);
+  await checkRuntime(staging);
   const args=['pack','--offline','--ignore-scripts','--loglevel=error','--cache',join(staging,'.cache'),'--pack-destination',destination];
   const options={cwd:staging,stdio:'inherit'};
   if(process.platform==='win32'){

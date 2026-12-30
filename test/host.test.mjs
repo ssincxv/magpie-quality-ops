@@ -72,6 +72,19 @@ test('用本机账本按账号和窗口估算总费用，不发模型请求',asy
   expect(amounts()).toEqual([16]);
 });
 
+test('回拨立即重读账本且旧请求晚到不能污染估算和采样',async()=>{
+  let time=now,calls=0;const old=Promise.withResolvers(),observed=[];
+  const ledger=cost=>({total:1,offset:0,rows:[{t:new Date(time-1000).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost}]});
+  const estimates=quotaEstimates(async()=>++calls===1?old.promise:ledger(2),()=>time,(_,at)=>observed.push(at));
+  const windows=[{label:'5 小时',resetAt:now+3600000,used:20}];
+  const read=()=>estimates([account],new Map([[account.accountKey,{quota:{report:{readAt:time,windows}}}]])).get(account.accountKey);
+  read();time-=3600000;read();await Bun.sleep(0);
+  expect(read()[0].usd).toBe(10);old.resolve(ledger(9));await Bun.sleep(0);
+  expect(observed).toEqual([time]);expect(read()[0].usd).toBe(10);
+  expect(calls).toBe(2);time-=1000;read();await Bun.sleep(0);
+  expect(calls).toBe(3);expect(read()[0].usd).toBe(10);
+});
+
 test('两个窗口独立重置，未计价只沿用同一套餐同一窗口的估算',async()=>{
   const hour=3600000;
   let time=now,priced=true;
@@ -202,6 +215,15 @@ test('额度不能由过期读数或同名远端卡推断', () => {
   expect(readQuota({data:[card]},account,now+61_000).five.state).toBe('unknown');
   expect(readQuota({data:[card,card]},account,now).week.state).toBe('unknown');
 });
+test('Free 主月额度保留倒计时，附加窗口不显示',()=>{
+  const reset=now+86400000;
+  const primary={name:'30 days',used:52,resetsAt:new Date(reset).toISOString()};
+  const card={provider:'codex',user:row.user,plan:'free',readAt:new Date(now).toISOString(),windows:[primary,{...primary,aside:true}]};
+  const quota=readQuota({data:[card]},account,now);
+  expect(quota.month.resetAt).toBe(reset);
+  expect(quota.report.windows.map(item=>item.resetAt)).toEqual([reset,undefined]);
+});
+
 test('两种主额度只显示宿主明确返回的刷新时刻',()=>{
   const fiveReset=now+4*3600000,weekReset=now+36*3600000;
   const quota=readQuota({data:[{provider:'codex',user:row.user,readAt:new Date(now).toISOString(),windows:[

@@ -4,6 +4,7 @@ export const maxDetectionConcurrency = 32;
 export const defaultRepository = 'ssincxv/magpie-quality-ops';
 export const defaults = Object.freeze({
   language:'zh', tokenUnit:'compact',
+  warmFive:true, warmWeek:true,
   monitorEnabled:false, monitorSeconds:60, cialloSeconds:3600,
   enabled:true, ungroupedEnabled:true, singleAccount:false, singleOrder:'name', singleQueue:[], minimumRestMinutes:15,
   model:null, effort:null, customModels:[], probe:true, candy:true, fingerprint:false, fingerprintConfidence:95, qualityMinutes:30, detectionConcurrency:2,

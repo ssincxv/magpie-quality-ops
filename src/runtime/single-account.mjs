@@ -4,11 +4,10 @@ import {capReached,withinCap} from '../db/stability.mjs';
 import {reconcileDue} from './reconcile.mjs';
 import {detectionAllowed,inAccountHours} from '../domain/account-schedule.mjs';
 import {preflight,requiredWindows,quotaIsCurrent} from '../host/eligibility.mjs';
-import {holdsFor,needsFailoverCheck,queueAction} from './actions.mjs';
+import {holdsFor,needsFailoverCheck,queueAction,verificationLifetime} from './actions.mjs';
 import {enqueue,finishQualityBatches,pendingScopeJob} from './queue.mjs';
 
 const minute=60000;
-const preparationLifetime=15*minute;
 const preparationMargin=5;
 const names=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
 const pending=(db,key)=>db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(key);
@@ -118,16 +117,21 @@ export class SingleAccount {
   nearLimit(row,time){
     const status=this.engine.statusByKey.get(row.key);
     const quota=status?.quota;
-    return quota && quotaIsCurrent(quota,status,time) && requiredWindows(quota).some(window=>{
+    if(!quota || !quotaIsCurrent(quota,status,time))return null;
+    const windows=requiredWindows(quota);
+    const near=windows.some(window=>{
       const cap=window===quota.five?row.usage_cap:100;
       return window.state==='ok' && Number.isFinite(window.used) && window.used<cap &&
         window.used>=cap-Math.min(preparationMargin,cap/2);
     });
+    if(near)return true;
+    return windows.every(window=>window.state==='unlimited' || window.state==='ok' && Number.isFinite(window.used))?false:null;
   }
 
   standby(scope,source,time){
     const entry=this.standbys.get(scope);
-    if(!entry || entry.source!==source || entry.revision!==appState(this.db).routing_rev || entry.until<=time)return null;
+    if(!entry || entry.source!==source || entry.revision!==appState(this.db).routing_rev ||
+      entry.verifiedAt==null || time<entry.verifiedAt || time-entry.verifiedAt>=verificationLifetime)return null;
     const account=getAccount(this.db,entry.key);
     if(!account?.present || account.manual==='manual_off' || account.intent_rev!==entry.intent || account.risk_rev!==entry.risk ||
       accountScope(this.db,entry.key)!==scope || holdsFor(this.db,entry.key).length || this.blocked(entry.key))return null;
@@ -140,8 +144,8 @@ export class SingleAccount {
     this.db.query(`INSERT INTO single_failovers(scope,source_key,started) VALUES (?,?,1)
       ON CONFLICT(scope) DO UPDATE SET source_key=excluded.source_key,started=1,
       verified_key=CASE WHEN started=0 AND source_key=excluded.source_key THEN verified_key END`).run(scope,key);
-    if(ready)this.db.query('UPDATE single_failovers SET verified_key=?,config_rev=?,intent_rev=? WHERE scope=?')
-      .run(ready.key,ready.revision,ready.intent,scope);
+    if(ready)this.db.query('UPDATE single_failovers SET verified_key=?,config_rev=?,intent_rev=?,verified_at=? WHERE scope=?')
+      .run(ready.key,ready.revision,ready.intent,ready.verifiedAt,scope);
     this.scans.delete(scope);
   }
 
@@ -162,14 +166,14 @@ export class SingleAccount {
       if(standby?.jobId===job.job_id && standby.source===current && standby.revision===revision){
         standby.intent=account.intent_rev;
         standby.risk=account.risk_rev;
-        standby.until=time+preparationLifetime;
+        standby.verifiedAt=time;
       }
-      const verified=this.db.query(`UPDATE single_failovers SET verified_key=?,config_rev=?,intent_rev=?
-        WHERE scope=? AND started=1`).run(key,revision,account.intent_rev,scope).changes;
+      const verified=this.db.query(`UPDATE single_failovers SET verified_key=?,config_rev=?,intent_rev=?,verified_at=?
+        WHERE scope=? AND started=1`).run(key,revision,account.intent_rev,time,scope).changes;
       if(verified)this.scans.get(scope)?.checked.delete(key);
       if(current && current!==key && (job.source==='manual' || job.source==='scheduled')){
-        if(imported && !verified)this.db.query(`INSERT OR REPLACE INTO single_failovers(scope,source_key,started,verified_key,config_rev,intent_rev)
-          VALUES (?,?,0,?,?,?)`).run(scope,current,key,revision,account.intent_rev);
+        if(imported && !verified)this.db.query(`INSERT OR REPLACE INTO single_failovers(scope,source_key,started,verified_key,config_rev,intent_rev,verified_at)
+          VALUES (?,?,0,?,?,?,?)`).run(scope,current,key,revision,account.intent_rev,time);
         this.db.query('UPDATE accounts SET quota_check_at=NULL WHERE account_key=? AND observed_on=1').run(current);
       }
       const batchPassed=finishQualityBatches(this.db,job.job_id,scope,time);
@@ -215,8 +219,14 @@ export class SingleAccount {
     return true;
   }
 
-  enqueueTest(row,time,failover=false){
-    return enqueue(this.db,{key:row.key,source:'scheduled',mode:'quality',dedupe:(failover?'single:quota:':'single:')+crypto.randomUUID()},time);
+  enqueueTest(row,time,failover=false,preparing=false){
+    const prefix=preparing?'single:quota:prepare:':failover?'single:quota:':'single:';
+    return enqueue(this.db,{key:row.key,source:'scheduled',mode:'quality',dedupe:prefix+crypto.randomUUID()},time);
+  }
+
+  prepare(scope,source,row,time,revision){
+    const jobId=this.enqueueTest(row,time,true,true);
+    this.standbys.set(scope,{source,key:row.key,revision,jobId});
   }
 
   async recover(scope,rows,preferred,settings,signal,busy,prepareDue=null){
@@ -230,7 +240,7 @@ export class SingleAccount {
     const scan=previous?.revision===revision && previous.preparing===preparing?previous:{revision,preparing,checked:new Set()};
     this.scans.set(scope,scan);
     const verified=!preferred && db.query('SELECT verified_key FROM single_failovers WHERE scope=? AND started=1').get(scope)?.verified_key;
-    const priority=preferred || candidates.find(row=>row.key===verified && !needsFailoverCheck(db,scope,row.key));
+    const priority=preferred || candidates.find(row=>row.key===verified && !needsFailoverCheck(db,scope,row.key,engine.now()));
     if(priority && candidates.includes(priority)){
       candidates.splice(candidates.indexOf(priority),1);
       candidates.unshift(priority);
@@ -256,11 +266,10 @@ export class SingleAccount {
       if(outcome==='ready'){
         this.retry.delete(key);
         if(preparing){
-          const jobId=this.enqueueTest(row,engine.now(),true);
-          this.standbys.set(scope,{source:preferred.key,key,revision,jobId,until:0});
+          this.prepare(scope,preferred.key,row,engine.now(),revision);
           return true;
         }
-        if(needsFailoverCheck(db,scope,row.key)){
+        if(needsFailoverCheck(db,scope,row.key,engine.now())){
           const plan=accountPlan(db,key,settings);
           if(plan.probe || plan.candy || plan.fingerprint){
             this.enqueueTest(row,engine.now(),true);
@@ -274,7 +283,7 @@ export class SingleAccount {
         }
       }else{
         const until=outcome==='blocked'?getAccount(db,key).quota_check_at??time+minute:engine.now()+5000;
-        this.retry.set(key,{revision,until});
+        this.retry.set(key,{revision,until,unknown:outcome!=='blocked'});
       }
     }
     this.scans.delete(scope);
@@ -332,6 +341,8 @@ export class SingleAccount {
       if(row.blocker && !this.blocked(row.key))return true;
       return row.next_quality==null || row.next_quality<=time;
     };
+    const retryable=row=>row.phase==='retry' && row.quality!=='degraded' && !row.import_pending &&
+      !row.observed_on && !row.blocker && row.next_at==null && held(row.key).every(reason=>reason==='baseline') && allowed(row);
     for(const scope of scopes){
       if(stale())return;
       const scopeRows=groups.get(scope);
@@ -377,7 +388,7 @@ export class SingleAccount {
       if(current && current.observed_on===1){
         this.db.query('DELETE FROM single_failovers WHERE scope=?').run(scope);
         const near=this.healthy(current) && this.nearLimit(current,time);
-        if(!near)this.standbys.delete(scope);
+        if(near===false)this.standbys.delete(scope);
         const prepare=near && !this.standby(scope,key,time);
         if(!prepare)this.scans.delete(scope);
         if(!(settings.monitorEnabled && this.healthy(current)) && allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
@@ -386,8 +397,14 @@ export class SingleAccount {
           if(first)this.enqueueTest(first,time);
           else if(prepare && !routePending(scope)){
             const plan=accountPlan(db,key,settings);
-            if(plan.probe || plan.candy || plan.fingerprint)
-              await this.recover(scope,scopeRows,current,settings,signal,()=>routePending(scope)||jobPending(scope),due);
+            if(plan.probe || plan.candy || plan.fingerprint){
+              const busy=()=>routePending(scope)||jobPending(scope);
+              if(await this.recover(scope,scopeRows,current,settings,signal,busy,due))continue;
+              if(stale() || busy() || this.current(scope)!==key)continue;
+              heldCache.clear();
+              const retry=scopeRows.find(row=>retryable(row) && due(row));
+              if(retry)this.prepare(scope,key,retry,engine.now(),revision);
+            }
           }
         }
         continue;
@@ -413,10 +430,27 @@ export class SingleAccount {
           selected=true;break;
         }
       }
+      if(!selected && db.query('SELECT 1 FROM single_failovers WHERE scope=? AND started=1').get(scope)){
+        const retry=scopeRows.find(row=>retryable(row) &&
+          db.query(`SELECT dedupe_key FROM jobs WHERE account_key=? AND mode='quality'
+            ORDER BY rowid DESC LIMIT 1`).get(row.key)?.dedupe_key.startsWith('single:quota:prepare:'));
+        if(retry){
+          const plan=accountPlan(db,retry.key,settings);
+          if(plan.probe || plan.candy || plan.fingerprint){
+            this.choose(scope,retry.key);
+            this.enqueueTest(retry,time,true);
+            selected=true;
+          }
+        }
+      }
+      const retryPending=scopeRows.some(row=>{
+        const wait=this.retry.get(row.key);
+        return wait?.unknown && wait.revision===revision && wait.until>engine.now() && row.manual!=='manual_off' && this.healthy(row);
+      });
       if(selected)checking.add(scope);
       else{
         this.choose(scope,null);
-        exhausted.add(scope);
+        if(!retryPending)exhausted.add(scope);
       }
     }
     if(stale())return;
@@ -434,9 +468,15 @@ export class SingleAccount {
   limits(){
     const {host,catalog}=this.engine;
     if(!host.accountConcurrency)return null;
-    if(!this.reading || this.reading.until<=Date.now()){
-      const reading={until:Infinity,existing:new WeakSet([...this.leases].filter(lease=>lease.responding))};
-      reading.values=host.accountConcurrency(catalog).finally(()=>{reading.until=Date.now()+1000;});
+    if(!this.reading || !this.reading.pending && this.reading.until<=performance.now()){
+      const reading={until:performance.now()+1000,pending:true,existing:new WeakSet([...this.leases].filter(lease=>lease.responding))};
+      const retryStaleLoad=()=>{
+        const now=performance.now();
+        if(now<reading.until)return false;
+        reading.until=now+1000;
+        return true;
+      };
+      reading.values=host.accountConcurrency(catalog,{retryStaleLoad}).finally(()=>{reading.pending=false;});
       this.reading=reading;
     }
     return this.reading;
@@ -444,14 +484,15 @@ export class SingleAccount {
 
   hasCapacity(key,reading,snapshot){
     if(!this.engine.host.accountConcurrency)return true;
-    if(!snapshot || snapshot!==this.reading || reading?.limit==null)return false;
+    if(!snapshot || snapshot!==this.reading || snapshot.until<=performance.now() || !Number.isSafeInteger(reading?.limit))return false;
     if(reading.limit===0)return true;
+    if(!Number.isSafeInteger(reading.used) || reading.used<0)return false;
     let existing=0,added=0;
     for(const lease of this.leases)if(lease.key===key){
       if(snapshot.existing.has(lease))existing++;
       else added++;
     }
-    return Math.max(existing,reading.used??0)+added<reading.limit;
+    return Math.max(existing,reading.used)+added<reading.limit;
   }
 
   async acquire(model,signal){
@@ -492,7 +533,11 @@ export class SingleAccount {
           signal.throwIfAborted();
           if(!snapshot)continue;
           engine.updateAccountStatus(key,snapshot);
-          if(this.hasCapacity(key,limits?.get(key),reading) && ready() && snapshot.providerOn && !preflight(snapshot) && withinCap(db,key,snapshot.quota) && quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now())){
+          const latestReading=this.limits();
+          const latestLimits=await latestReading?.values;
+          signal.throwIfAborted();
+          if(this.hasCapacity(key,latestLimits?.get(key),latestReading) && ready() && snapshot.providerOn && !preflight(snapshot) && withinCap(db,key,snapshot.quota) && quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now())){
+            if(engine.now()>=deadline)throw Error('single_not_ready');
             const lease={key,controller:new AbortController(),responding:false};
             this.leases.add(lease);
             return {target,ready,signal:lease.controller.signal,touch(){lease.responding=true;},release:()=>this.leases.delete(lease)};

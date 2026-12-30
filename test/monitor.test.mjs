@@ -321,12 +321,55 @@ test('深测失败或部分执行只更新尝试，保留最近完整成绩和�
   });
 });
 
+test('深测末题限流保留旧成绩，回拨时隐藏未来状态和历史',()=>fixture(async({host,monitor,clock})=>{
+  const run=async()=>{monitor.start('A','deep');await monitor.drain();return monitor.detail('A');};
+  host.textReply={outcome:'completed',text:'null'};
+  const original=(await run()).deep;
+  expect(original.grade).toBe('D');clock.advance(1000);
+  let sent=0;host.runPinned=async()=>++sent===20?{outcome:'limit'}:host.textReply;
+  const detail=await run();
+  expect(detail.deep).toEqual(original);
+  expect(detail.deepAttempt).toMatchObject({sent:20,valid:19,status:'blocked',complete:false});
+  clock.advance(-1000);
+  const earlier=monitor.detail('A');
+  expect(earlier.status).toBeUndefined();expect(earlier.statusAt).toBeUndefined();
+  expect(earlier.deepHistory).toEqual([original]);
+  monitor.start('A','dog');await monitor.drain();
+  expect(monitor.detail('A').deepHistory).toEqual([original]);
+  clock.advance(1000);expect(monitor.detail('A').deepHistory.length).toBe(2);
+}));
+
+test('回拨到全部 200 条记录之前仍保留当前探针',()=>fixture(async({host,monitor,clock})=>{
+  for(let index=0;index<200;index++){
+    monitor.start('A','dog');await monitor.drain();clock.advance(60000);
+  }
+  clock.advance(-201*60000);host.textReply={outcome:'completed',text:'Ciallo(^_^)'};
+  monitor.start('A','ciallo');await monitor.drain();
+  expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['ciallo']);
+  clock.advance(201*60000);
+  const restored=monitor.detail('A').samples;
+  expect(restored).toHaveLength(200);expect(restored.at(-1).kind).toBe('ciallo');
+}));
+
+test('回拨后合并未来记录仍限制为最近 200 条',()=>fixture(async({engine,clock,host})=>{
+  const monitor=engine.monitor,minute=60000;
+  host.textReply={outcome:'completed',text:'大狗叫'};
+  for(let count=0;count<200;count++){
+    monitor.start('A','dog');await monitor.drain();clock.advance(minute);
+  }
+  expect(monitor.detail('A').samples.length).toBe(200);
+  clock.advance(-61*minute);monitor.start('A','dog');await monitor.drain();clock.advance(61*minute);
+  expect(monitor.load('A','gpt-test').samples.length).toBe(200);
+  expect(monitor.detail('A').summary.total).toBe(200);
+}));
+
 test('深测区分收到文本、合法 JSON 和正确答案，格式不全不给等级',()=>fixture(async({host,monitor})=>{
   for(const valid of [0,1,10,19,20])for(const replies of new Set([valid,20])){
     let index=0;
     host.runPinned=async()=>({outcome:'completed',text:++index<=valid?'null':index<=replies?'not json':'   '});
     monitor.start('A','deep');await monitor.drain();
-    expect(monitor.detail('A').deep).toMatchObject({replies,valid,hits:0,score:valid?0:null,grade:valid===20?'D':null});
+    expect(index).toBe(20);
+    expect(monitor.detail('A').deep).toMatchObject({sent:index,replies,valid,hits:0,score:valid?0:null,grade:valid===20?'D':null});
   }
 }));
 

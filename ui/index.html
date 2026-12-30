@@ -189,6 +189,11 @@
             <option value="multi">多账号模式</option>
             <option value="single">单账号模式</option>
           </select></label>
+        <div class="qo-setting-line"><b>额度预热</b>
+          <label class="qo-check"><input type="checkbox" name="warmFive"><span>5 小时</span></label>
+          <label class="qo-check"><input type="checkbox" name="warmWeek"><span>每周</span></label>
+        </div>
+        <p class="qo-field-hint">仅预热账号列表中勾选的账号。预热会消耗额度，请勿同时开启同一账号的原生预热。</p>
         <label class="qo-setting-line"><b>账号启用时段</b><input type="checkbox" role="switch" name="accountHoursEnabled" class="qo-toggle"></label>
         <div data-account-hours hidden>
           <div class="qo-fields">
@@ -391,7 +396,7 @@
           </span>
           <div class="qo-about-info">
             <strong>当前版本</strong>
-            <span class="qo-version">v0.1.31</span>
+            <span class="qo-version">v0.1.32</span>
             <p class="qo-field-hint" data-update-status role="status" hidden></p>
           </div>
           <button type="button" class="qo-button cursor-interaction" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span>检查更新</button>

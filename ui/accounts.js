@@ -552,6 +552,25 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         button.onclick=()=>editAccountLimit(button,account,100,true);
         limit.append(button);metrics.append(limit);
       }
+      if(account.kind==='oauth'){
+        const warm=create('label','qo-check cursor-interaction'),toggle=create('input');
+        toggle.type='checkbox';toggle.checked=!!account.warmup;toggle.dataset.warmup='';
+        toggle.setAttribute('aria-label',t("预热 {0}",account.label));
+        const {warmFive,warmWeek}=view.data.settings;
+        const periods=[warmFive && t('5 小时'),warmWeek && t('每周')].filter(Boolean);
+        warm.title=periods.join(' · ') || t('预热已暂停');
+        const status=!periods.length?t('预热已暂停'):account.warmupResult==='failed'?t('预热失败'):t('预热');
+        warm.append(toggle,document.createTextNode(toggle.checked?status:t('预热')));
+        toggle.onchange=invoke(async()=>{
+          toggle.disabled=true;
+          try{
+            await api.write(`accounts/${key}/warmup`,'PUT',{enabled:toggle.checked});
+            await refresh();
+          }catch(error){toggle.checked=!!account.warmup;throw error;}
+          finally{toggle.disabled=false;}
+        });
+        metrics.append(warm);
+      }
       details.append(open,metrics);heading.append(plan,details);name.append(heading);
       const quota=row.querySelector('.qo-cell-quota')??create('td','qo-cell-quota');
       const quotaControls=create('div','qo-quota-controls'),values=create('div','qo-quota-values qo-quota-readout');

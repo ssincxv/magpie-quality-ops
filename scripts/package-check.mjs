@@ -1,7 +1,8 @@
-import { readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readFileSync, statSync } from 'node:fs';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 
 export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.url))) {
   const pkg=JSON.parse(readFileSync(join(directory,'package.json'),'utf8'));
@@ -19,6 +20,7 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   files.push(pkg.magpie.hooks,pkg.magpie.middleware);
   files.push('ui/i18n.js','ui/messages.js');
   files.push('STABILITY.md');
+  files.push('src/runtime/warmup.mjs');
   files.push('src/domain/monitor.mjs','src/runtime/monitor.mjs','ui/monitor.js');
   files.push('ui/monitor-dog.png','ui/monitor-ciallo.png','ui/probe-score.png');
   files.push('scripts/package-check.mjs','scripts/pack-local.mjs','src/db/catalog.mjs','src/db/groups.mjs');
@@ -36,7 +38,10 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   const bank=JSON.parse(readFileSync(join(directory,'node_modules/lmfpd-data/bundle.json'),'utf8'));
   for(const part of bank.files['shared_detector.bin'].parts)files.push(join('node_modules/lmfpd-data/chunks',part));
   files.push('package.json','src/db/002.sql','src/db/003.sql','src/host/ticket-probe.mjs','ui/account-list.js','ui/group-settings.js','ui/group-actions.js');
-  for(const file of files) assert.ok(existsSync(join(directory,file)),`交付文件缺失 ${file}`);
+  for(const file of files){
+    const info=statSync(join(directory,file),{throwIfNoEntry:false});
+    assert.ok(info?.isFile() && info.size>0,'交付文件缺失或无效 '+file);
+  }
   for(const [name,version] of Object.entries(pkg.dependencies)){
     assert.equal(version,JSON.parse(readFileSync(join(directory,'node_modules',name,'package.json'),'utf8')).version);
   }
@@ -46,6 +51,24 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   for(const selector of ['.qo-strength', '.qo-secret-meter', '.qo-accounts-table', '.qo-run-progress'])assert.ok(style.includes(selector),selector);
   assert.ok(html.includes(`v${pkg.version}`));
   assert.ok(!html.includes('示例数据'));
+  const parser=typeof Bun==='undefined'?null:new Bun.Transpiler({loader:'js'});
+  for(const file of files.filter(name=>name.endsWith('.js') && !name.startsWith('node_modules/'))){
+    const path=join(directory,file);
+    try{
+      if(parser)parser.transformSync(readFileSync(path,'utf8'));
+      else execFileSync(process.execPath,['--check',path],{windowsHide:true});
+    }catch(error){throw Error('前端脚本语法错误 '+file,{cause:error});}
+  }
   return {name:pkg.name,version:pkg.version,requiredFiles:files.length};
 }
-if(import.meta.main) console.log(JSON.stringify(checkPackage()));
+export async function checkRuntime(directory){
+  const plugin=await import(pathToFileURL(join(directory,'index.mjs')).href);
+  assert.equal(typeof plugin.default?.server,'function');
+  assert.equal(typeof plugin.default?.stop,'function');
+}
+
+if(import.meta.main){
+  const result=checkPackage();
+  if(typeof Bun!=='undefined')await checkRuntime(fileURLToPath(new URL('../',import.meta.url)));
+  console.log(JSON.stringify(result));
+}

@@ -33,6 +33,10 @@ test('语言偏好只改变显示，不影响检测策略和提示词',()=>{
   }finally{db.close()}
 });
 
+test('混合探针统计标题提供英日翻译',()=>{
+  expect(messages['混合探针']).toEqual(['Mixed probes','混合プローブ']);
+});
+
 test('英日翻译保留所有动态参数',()=>{
   const slots=text=>(text.match(/\{[0-9]+\}/g)??[]).sort();
   for(const [source,values] of Object.entries(messages)){

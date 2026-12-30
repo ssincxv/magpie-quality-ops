@@ -19,18 +19,18 @@ export async function onRequest(body,ctx){
     if(!blocked.get())return;
     if(ctx.session && db.query('SELECT 1 FROM detection_sessions WHERE session=? AND expires_at>?').get(ctx.session,Date.now()))return;
     const timeout=ctx.options?.gatewayTimeoutMs??30000;
-    if(Number.isInteger(timeout) && timeout>500 && /^(codex[/]|gpt-|o[134](?:-|$))/.test(body.model??ctx.model??'')){
+    if(Number.isInteger(timeout) && timeout>500 && /^(?:group[/])?(codex[/]|gpt-|o[134](?:-|$))/.test(body.model??ctx.model??'')){
       const deadline=started+Math.min(timeout,300000)-500;
       const enabled=db.query(`SELECT settings_json FROM app_state WHERE paused=0 AND json_extract(settings_json,'$.singleAccount')=1`);
       const switching=db.query(`SELECT 1 FROM route_actions WHERE desired_on=1 AND status IN ('queued','prepared','sent') LIMIT 1`);
       const exhausted=db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='single_exhausted'").get()
-        ?db.query(`SELECT 1 FROM single_exhausted e JOIN app_state s ON s.config_rev=e.revision WHERE e.checked_at>?`):null;
+        ?db.query(`SELECT 1 FROM single_exhausted e JOIN app_state s ON s.routing_rev=e.revision WHERE e.checked_at>? AND e.checked_at<=?`):null;
       while(!ctx.signal?.aborted && performance.now()+100<deadline){
         const state=enabled.get();
         if(!state)break;
         const settings=JSON.parse(state.settings_json);
         if(settings.enabled===false)break;
-        if(exhausted?.get(requestedAt) && !switching.get() && !pendingQualityJob(db,settings,Date.now()))break;
+        if(exhausted?.get(requestedAt,Date.now()) && !switching.get() && !pendingQualityJob(db,settings,Date.now()))break;
         await Bun.sleep(100);
         if(!blocked.get())return;
       }

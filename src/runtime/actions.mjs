@@ -74,11 +74,14 @@ function failedDirectQuality(db,action){
     AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id AND result='fail')`).get(action.job_id,action.account_key);
 }
 
-export function needsFailoverCheck(db,scope,key){
+export const verificationLifetime=15*60000;
+
+export function needsFailoverCheck(db,scope,key,time){
   return !!db.query(`SELECT 1 FROM single_failovers f JOIN accounts a ON a.account_key=?
     WHERE f.scope=? AND f.started=1 AND f.source_key<>a.account_key AND
       (f.verified_key IS NOT a.account_key OR f.config_rev IS NOT (SELECT routing_rev FROM app_state)
-       OR f.intent_rev IS NOT a.intent_rev)`).get(key,scope);
+       OR f.intent_rev IS NOT a.intent_rev OR f.verified_at IS NULL OR f.verified_at<=? OR f.verified_at>?)`)
+    .get(key,scope,time-verificationLifetime,time);
 }
 
 function startServing(db,key,time){
@@ -209,7 +212,7 @@ function routingContext(engine,action,signal){
       if(action.desired_on){
         if(accountScope(db,key)!==scope || holdsFor(db,key).length || !db.query('SELECT 1 FROM rules WHERE account_key=? AND selected=1').get(key))return false;
         const plan=accountPlan(db,key,settings);
-        if(!plan.autoEnabled || (plan.probe || plan.candy || plan.fingerprint) && needsFailoverCheck(db,scope,key))return false;
+        if(!plan.autoEnabled || (plan.probe || plan.candy || plan.fingerprint) && needsFailoverCheck(db,scope,key,now()))return false;
         const cycle=db.query('SELECT * FROM quality_cycles WHERE account_key=?').get(key);
         if(account.quality!=='healthy' || account.import_pending || !recovering && account.owner==='uncertain' || cycle?.phase!=='healthy' ||
           cycle.finished_at==null)return false;

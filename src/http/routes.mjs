@@ -24,6 +24,7 @@ const routes = [
   ['accounts/[^/]+/reset','POST'],
   ['accounts/[^/]+/concurrency','PUT'],
   ['accounts/[^/]+/usage-cap','PUT'],
+  ['accounts/[^/]+/warmup','PUT'],
   ['pictures','GET'],['deletions','POST'],['clear','POST'],['jobs/[^/]+','GET'],['actions/[^/]+','GET'],
   ['accounts/[^/]+/routing','POST'],['pictures/[^/]+','GET'],['deletions/[^/]+/undo','POST'],['selection-uploads/[\\w-]+/\\d+','PUT'],
 ].map(([pattern,method])=>[new RegExp(`^/api/${pattern}$`),method]);
@@ -180,6 +181,7 @@ export function apiHandler(app,port,pageAccess) {
         const catalogByKey=new Map();
         for(const entry of engine.catalog)if(!catalogByKey.has(entry.accountKey))catalogByKey.set(entry.accountKey,entry);
         const accounts=[];
+        const warming=new Map(db.query('SELECT * FROM warmups WHERE enabled=1').all().map(row=>[row.account_key,row]));
         const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
         const single=settings.singleAccount?engine.single.overview(settings,observedAt):null;
         let nextQualityAt=null;
@@ -231,6 +233,7 @@ export function apiHandler(app,port,pageAccess) {
             importPending:!!account.import_pending,
             singleState:singleRow?.state??null,singlePosition:singleRow?.position??null,
             htmlAutoState:settings.htmlAuto?activeHtml.get(key)??null:null,activeManualModes:activeManualModes.get(key)??[],
+            warmup:warming.has(key),warmupResult:warming.get(key)?.result??null,
             concurrency:concurrency?.get(key)??null,activity:activity?.get(key)?.display??null,
             lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},
             latestEvidence:account.evidence_json===null?[]:JSON.parse(account.evidence_json),beforeQuality:account.before_quality,
@@ -310,6 +313,14 @@ export function apiHandler(app,port,pageAccess) {
           save({code});return fail(code,errorStatus(code));
         } finally {resetting.delete(key);}
       }
+      if(segments[2]==='accounts' && segments[4]==='warmup')return json(command(()=>{
+        const key=segments[3];
+        if(typeof body.enabled!=='boolean')throw Error('invalid_warmup');
+        if(!db.query("SELECT 1 FROM accounts WHERE account_key=? AND present=1 AND provider='codex' AND kind='oauth'").get(key))throw Error('account_unavailable');
+        db.query(`INSERT INTO warmups(account_key,enabled) VALUES(?,?) ON CONFLICT(account_key)
+          DO UPDATE SET enabled=excluded.enabled,checked_at=NULL,result=NULL`).run(key,+body.enabled);
+        return {enabled:body.enabled};
+      }));
       if(segments[2]==='accounts' && segments[4]==='usage-cap')return json(command(()=>setCap(db,segments[3],body.cap,now())));
       if(segments[2]==='accounts' && segments[4]==='concurrency') {
         if(!app.host.setAccountConcurrency)throw Error('account_concurrency_unavailable');

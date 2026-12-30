@@ -26,6 +26,10 @@ export function openStore(path) {
           ALTER TABLE route_actions ADD COLUMN dispatch_reason TEXT;`);
       }
     });
+    db.exec(`CREATE TABLE IF NOT EXISTS warmups(
+      account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0, five_at INTEGER, week_at INTEGER, checked_at INTEGER, sent_at INTEGER, result TEXT
+    ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS probe_monitor(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       model TEXT NOT NULL, last_at INTEGER, score INTEGER, data TEXT NOT NULL CHECK(json_valid(data))
@@ -46,6 +50,8 @@ export function openStore(path) {
       CREATE TABLE IF NOT EXISTS single_scope_parked(scope TEXT NOT NULL,account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
         PRIMARY KEY(scope,account_key)) STRICT;`);
     withWrite(db,()=>{
+      const failoverColumns=new Set(db.query('PRAGMA table_info(single_failovers)').all().map(column=>column.name));
+      if(!failoverColumns.has('verified_at'))db.exec('ALTER TABLE single_failovers ADD COLUMN verified_at INTEGER');
       const columns=new Set(db.query('PRAGMA table_info(probe_monitor)').all().map(column=>column.name));
       if(!columns.has('sample_at')){
         db.exec(`ALTER TABLE probe_monitor ADD COLUMN sample_at INTEGER;

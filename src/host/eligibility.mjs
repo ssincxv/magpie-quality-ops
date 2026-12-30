@@ -3,7 +3,7 @@ import { headerState } from './ticket-setup.mjs';
 const names = {five:['5h','5 hours'],week:['7d','7 days','weekly','week']};
 const unknownWindow = () => ({state:'unknown', used:null, resetAt:null});
 
-function displayWindow(window) {
+function displayWindow(window,monthly) {
   if (typeof window?.name !== 'string' || !window.name.trim()) return null;
   const name = window.name.trim().slice(0,80);
   if (window.lane === 'image' || /^(image generation|图像生成)$/i.test(name)) return null;
@@ -15,7 +15,7 @@ function displayWindow(window) {
   if (window.text) return typeof window.display === 'string' && window.display.trim() ? {label, text:window.display.trim().slice(0,100)} : null;
   if (!Number.isFinite(window.used) || window.used < 0) return null;
   const resetAt=Date.parse(window.resetsAt);
-  const timed=(label==='5 小时' || label==='周额度') && !window.aside && !window.lane && !window.pool && Number.isFinite(resetAt);
+  const timed=(label==='5 小时' || label==='周额度' || monthly && label==='30 天') && !window.aside && !window.lane && !window.pool && Number.isFinite(resetAt);
   return {label, used:window.used,...(timed?{resetAt}:{})};
 }
 
@@ -57,7 +57,7 @@ function parseQuota(card,account,now,quotaSince,unknown){
   const readAt = Date.parse(card.readAt ?? card.asOf);
   if (card.error || card.readError || !Number.isFinite(readAt) || readAt > now || !Array.isArray(card.windows)) return unknown;
   if(card.windows.some(window=>typeof window?.name!=='string' || !window.name.trim()))return unknown;
-  const report = {readAt, windows:card.windows.map(displayWindow).filter(Boolean)};
+  const report = {readAt};
   const resetInfo=account.provider==='codex' && account.kind==='oauth' && displayResets(card.resets);
   if(resetInfo)report.resets=resetInfo;
   if(typeof card.plan==='string' && card.plan.trim())report.plan=card.plan.trim();
@@ -72,6 +72,7 @@ function parseQuota(card,account,now,quotaSince,unknown){
   const nativeFreeMonth=String(card.plan || account.plan || '').trim().toLowerCase()==='free' &&
     !primaryWindows.some(win=>!win.text && [...names.five,...names.week].includes(win.name.trim().toLowerCase())) &&
     primaryWindows.some(win=>win.name.trim().toLowerCase()==='30 days' && !win.text);
+  report.windows=card.windows.map(window=>displayWindow(window,nativeFreeMonth)).filter(Boolean);
   const five=weeklyOnly || nativeFreeMonth ? {state:'not_applicable',used:null,resetAt:null} : unknown.five;
   function readWindow(accepted) {
     let found;

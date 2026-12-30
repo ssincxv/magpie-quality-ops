@@ -719,7 +719,7 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
       return {...originalAccounts[0],accountKey:key,hostId:key,pin:`codex/${key}`,label:index===4?`${key}-${'very-long-account-name-'.repeat(6)}@example.test`:key,user:`${key}@example.test`};
     })];
     await page.locator('[data-page=accounts]').click();
-    const deepBox=page.locator('[data-account="scroll-4"] input[type=checkbox]');
+    const deepBox=page.locator('[data-account="scroll-4"] .qo-cell-check input[type=checkbox]');
     for(const width of [390,1280]){
       await page.setViewportSize({width,height:720});
       await deepBox.evaluate(node=>node.scrollIntoView({block:'center'}));
@@ -1144,10 +1144,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.31'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.32'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.31 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.32 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

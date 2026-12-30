@@ -9,6 +9,7 @@ import { applyOAuthRound } from '../domain/oauth401.mjs';
 import { consumeEvent,promoteRestingEvents } from './events.mjs';
 import { suggestedModel } from '../domain/settings.mjs';
 import { SingleAccount } from './single-account.mjs';
+import {warmNext} from './warmup.mjs';
 import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
 import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
@@ -431,6 +432,9 @@ export class Engine {
       if(!this.controller.signal.aborted)reconcileSwitches(this.db,this.epoch,this.now());
       if(!signal.aborted){
         try{this.monitor.tick();}catch{this.lastError='monitor_failed';}
+        if(settings.enabled && this.host.warmup && !this.warming && (settings.warmFive || settings.warmWeek)){
+          this.warming=warmNext(this,signal).catch(()=>{this.lastError='warmup_failed';}).finally(()=>{this.warming=null;});
+        }
         return available;
       }
     } finally { this.ticking=false; }
@@ -443,6 +447,7 @@ export class Engine {
     this.db.query('UPDATE app_state SET paused=1 WHERE singleton=1 AND worker_epoch=?').run(this.epoch);
     await Promise.allSettled(this.running);
     await this.monitor.drain();
+    await this.warming;
     while(this.ticking) await Bun.sleep(10);
   }
 

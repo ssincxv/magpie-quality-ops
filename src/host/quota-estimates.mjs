@@ -72,10 +72,16 @@ function publish(targets,after){
 
 export function quotaEstimates(read,now,observe){
   const latest=new Map();
-  let pending,nextRead=-Infinity,nextEmpty=-Infinity;
+  let pending,nextRead=-Infinity,nextEmpty=-Infinity,lastTime=-Infinity;
   return function estimates(accounts,statusByKey){
     const result=new Map(),time=now(),counts=new Map(),targets=new Map();
     const samples=[];
+    if(time<lastTime){
+      latest.clear();
+      nextRead=nextEmpty=-Infinity;
+      pending=null;
+    }
+    lastTime=time;
     const reading=!pending && time>=nextRead;
     const collecting=observe && reading;
     const present=new Set(accounts.map(account=>account.accountKey));
@@ -128,7 +134,8 @@ export function quotaEstimates(read,now,observe){
     }
     if(targets.size){
       nextRead=time+lifetime;
-      pending=readLedger(read,targets).then(after=>{
+      const request=readLedger(read,targets).then(after=>{
+        if(pending!==request)return;
         publish(targets,after);
         if(collecting){
           for(const entries of targets.values())for(const entry of entries){
@@ -136,8 +143,9 @@ export function quotaEstimates(read,now,observe){
           }
         }
       },()=>{}).then(()=>{
-        if(collecting)observe(samples,time);
-      }).catch(()=>{}).finally(()=>{pending=null;});
+        if(collecting && pending===request)observe(samples,time);
+      }).catch(()=>{}).finally(()=>{if(pending===request)pending=null;});
+      pending=request;
     }else if(collecting && samples.length && time>=nextEmpty){
       nextEmpty=time+lifetime;
       observe(samples,time);

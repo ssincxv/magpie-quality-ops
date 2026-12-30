@@ -34,9 +34,11 @@ test('原生网关在单账号候补检测时等待切换，保底保护仍受�
     const options={gatewayTimeoutMs:800};
     expect(await onRequest(body,{options})).toHaveProperty('magpie_quality_reserve',true);
     const pending=onRequest(body,{options:{gatewayTimeoutMs:3000}});
+    const grouped=onRequest({model:'group/gpt-sol'},{options:{gatewayTimeoutMs:3000}});
     await Bun.sleep(120);
     db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
     expect(await pending).toBeUndefined();
+    expect(await grouped).toBeUndefined();
     db.query("INSERT INTO holds VALUES('B','quota',NULL,?)").run(clock.now());
     const stop=new AbortController();
     const blocked=onRequest(body,{options:{gatewayTimeoutMs:60000},signal:stop.signal});
@@ -78,7 +80,7 @@ test('原生候补等待超过 30 秒，遵守五分钟上限和客户端取消'
       const pending=onRequest({model:'gpt-test'},{options:{gatewayTimeoutMs:scenario==='timeout'?600000:scenario==='gap'?60000:300000},signal:controller.signal}).finally(()=>{settled=true;});
       try{
         await Bun.sleep(50);
-        if(scenario==='future')db.query('INSERT INTO single_exhausted VALUES(1,?,?)').run(Date.now(),appState(db).config_rev);
+        if(scenario==='future')db.query('INSERT INTO single_exhausted VALUES(1,?,?)').run(Date.now(),appState(db).routing_rev);
         elapsed=31000;await Bun.sleep(210);
         if(scenario==='gap'){
           expect(settled).toBe(false);

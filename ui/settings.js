@@ -24,7 +24,7 @@ export function settingsPanel(view,refresh) {
     if(['Enter',' ','ArrowDown','ArrowUp'].includes(event.key))makePickerSpace(event);
   });
   const wheels=[...form.querySelectorAll('.qo-round-input')].map(setupRoundsWheel);
-  const flags=['restEnabled','quotaProtection','trigger'+'5xx','htmlAuto','accountHoursEnabled'];
+  const flags=['warmFive','warmWeek','restEnabled','quotaProtection','trigger'+'5xx','htmlAuto','accountHoursEnabled'];
   const hourFields=['accountHoursStart','accountHoursEnd'];
   const steps=['restMinutes','secondRestMinutes','thirdRestMinutes','lastRestMinutes'];
   const nums={imageDays:'imageDays',imageLimit:'imageLimit',newRule401:'unauthorizedRounds',detectionConcurrency:'detectionConcurrency',htmlConcurrency:'htmlConcurrency',importCooldownMinutes:'importCooldownMinutes',unknownRetryMinutes:'unknownRetryMinutes',minimumRestMinutes:'minimumRestMinutes',observationMinutes:'observationMinutes',observationFailureBuckets:'observationFailureBuckets'};

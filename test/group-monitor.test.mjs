@@ -48,6 +48,16 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     await page.goto(`http://127.0.0.1:${port}`);
     await page.locator('[data-pair-key]').fill(gatewayKey);await page.locator('[data-pair-submit]').click();
     await page.locator('[data-account="A"]').getByText('并发 1 / 3').waitFor();
+    const warm=page.locator('[data-account="A"] [data-warmup]');
+    expect(await warm.isChecked()).toBe(false);
+    for(const enabled of [true,false]){
+      const saved=page.waitForResponse(response=>response.url().endsWith('/api/accounts/A/warmup'));
+      await warm.setChecked(enabled);
+      expect(await (await saved).json()).toEqual({enabled});
+      await page.waitForFunction(()=>!document.querySelector('[data-account="A"] [data-warmup]')?.disabled);
+      expect(await warm.isChecked()).toBe(enabled);
+      expect(await page.locator('[data-account="B"] [data-warmup]').isChecked()).toBe(false);
+    }
     const quotaCell=page.locator('[data-account="A"] .qo-cell-quota');
     for(const width of [320,1280]){
       await page.setViewportSize({width,height:780});
@@ -87,6 +97,13 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     expect((await (await capSaved).json()).cap).toBe(85);
     await page.locator('[data-account="A"]').getByRole('button',{name:/5 小时用量上限：85%/}).waitFor();
     await page.locator('[data-page=settings]').click();
+    for(const name of ['warmFive','warmWeek']){
+      const input=page.locator(`[name="${name}"]`);
+      expect(await input.isChecked()).toBe(true);
+      const toggled=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.request().postDataJSON().patch[name]===false);
+      await input.uncheck();
+      expect((await (await toggled).json()).settings[name]).toBe(false);
+    }
     expect(await page.locator('[data-setting-panel=qo-usage-cap-panel],[name=autoUsageCap],[data-cap-options]').count()).toBe(0);
     await page.locator('[data-setting-panel=qo-observation-panel]').click();
     expect(await page.getByRole('spinbutton',{name:'质量下降判定阈值（失败时段数）'}).inputValue()).toBe('2');

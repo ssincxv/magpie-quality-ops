@@ -7,26 +7,29 @@ import {checkAnswer,evaluateShort,grade,questions,shortQuestion,summarize} from 
 import {preflight,quotaIsCurrent} from '../host/eligibility.mjs';
 
 const hour=3600000;
+const sampleLimit=200;
 
 function historyOf(data){
   return Array.isArray(data.deepHistory)?data.deepHistory:data.deep?[data.deep]:[];
 }
 
 function isCompleteDeep(result){
-  return result?.complete===true || result?.replies===20;
+  return result?.status!=='blocked' && result?.status!=='interrupted' && (result?.complete===true || result?.replies===20);
 }
 
 function asOf(data,now){
   const current=Math.floor(now/hour)*hour;
   const futureSamples=data.samples.filter(sample=>sample.at>now);
   const futureBuckets=new Set(futureSamples.map(sample=>Math.floor(sample.at/hour)*hour));
-  data.samples=data.samples.filter(sample=>sample.at<=now);
+  data.samples=data.samples.filter(sample=>sample.at<=now).slice(0,sampleLimit);
   data.trend=data.trend.filter(point=>point.at>current-168*hour && point.at<=current && !futureBuckets.has(point.at));
   if(futureSamples.length && data.samples.length){
     data.trend=data.trend.filter(point=>point.at!==current);
     data.trend.push({at:current,score:summarize(data.samples).score});
   }
   const visibleHistory=historyOf(data).filter(result=>result.at<=now).sort((left,right)=>right.at-left.at);
+  if(data.deepHistory)data.deepHistory=visibleHistory;
+  if(data.statusAt>now){delete data.status;delete data.statusAt;}
   const selected=visibleHistory.find(isCompleteDeep)??visibleHistory[0];
   if(selected){
     data.deep=selected.replies===undefined?{...selected,replies:selected.valid,valid:null,score:null,grade:null}:selected;
@@ -153,7 +156,7 @@ export class ProbeMonitor {
     const deck=deep?questions():[shortQuestion(auto && kind==='dog'?'mix':kind,data.samples,auto)];
     if(!deep)task.kind=deck[0].kind;
     if(auto)data.lastAt=started;
-    let hits=0,valid=0,replies=0,blocked=false;
+    let hits=0,valid=0,replies=0,attempts=0,blocked=false;
     try{
       for(const item of deck){
         if(!this.current(task))break;
@@ -169,6 +172,7 @@ export class ProbeMonitor {
         }
         const sent=engine.now();
         let reply;
+        attempts++;
         try{reply=await engine.host.runPinned(account,plan,item.prompt,deep || item.answer!==undefined?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal);}
         catch{reply={outcome:'unknown'};}
         if(!this.current(task))break;
@@ -183,7 +187,7 @@ export class ProbeMonitor {
           }
         }else{
           data.samples.unshift({kind:item.kind,auto,at,ms:Math.max(0,at-sent),...evaluateShort(item,reply)});
-          data.samples.length=Math.min(200,data.samples.length);
+          data.samples.length=Math.min(sampleLimit,data.samples.length);
           const bucket=Math.floor(at/hour)*hour;
           data.trend=data.trend.filter(point=>point.at<bucket && point.at>bucket-168*hour);
           data.trend.push({at:bucket,score:summarize(data.samples).score});
@@ -200,12 +204,13 @@ export class ProbeMonitor {
       const score=valid?Math.round(100*hits/valid):null;
       const history=historyOf(raw);
       history.unshift({at:data.statusAt,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
-        sent:replies,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:task.progress===deck.length});
+        sent:attempts,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:data.status==='done'});
       data.deepHistory=history.slice(0,20);
-    }
+    }else data.deepHistory=historyOf(raw);
     const savedAt=engine.now();
-    const futureSamples=raw.samples.filter(sample=>sample.at>savedAt);
-    data.samples=[...data.samples.filter(sample=>sample.at<=savedAt),...futureSamples].sort((left,right)=>right.at-left.at);
+    const currentSamples=data.samples.filter(sample=>sample.at<=savedAt);
+    const futureSamples=raw.samples.filter(sample=>sample.at>savedAt).slice(0,sampleLimit-currentSamples.length);
+    data.samples=[...futureSamples,...currentSamples];
     const futureBuckets=new Set(futureSamples.map(sample=>Math.floor(sample.at/hour)*hour));
     const futureTrend=raw.trend.filter(point=>point.at>savedAt || futureBuckets.has(point.at));
     data.trend=[...data.trend.filter(point=>!futureTrend.some(item=>item.at===point.at)),...futureTrend].sort((left,right)=>left.at-right.at);

@@ -116,11 +116,13 @@ export class MagpieHost {
     return Object.fromEntries(accounts.map(account=>[account.accountKey,laneReading(live?.data,account).used]));
   }
 
-  async accountConcurrency(accounts,{requireConfigured=false}={}){
-    const [live,catalog]=await Promise.all([
-      this.json('/v1/magpie/concurrency',{timeout:3500}).catch(()=>null),
+  async accountConcurrency(accounts,{requireConfigured=false,retryStaleLoad}={}){
+    const readLoad=()=>this.json('/v1/magpie/concurrency',{timeout:3500}).catch(()=>null);
+    const [initial,catalog]=await Promise.all([
+      readLoad(),
       this.json('/v1/magpie/admin/providers',{admin:true,timeout:3500}).catch(()=>null),
     ]);
+    const live=retryStaleLoad?.()?await readLoad():initial;
     const providers=new Map((!catalog?.fileError && Array.isArray(catalog?.providers)?catalog.providers:[]).map(provider=>[provider.id,provider]));
     return new Map(accounts.map(account=>{
       const lane=laneReading(live?.data,account);
@@ -282,6 +284,13 @@ export class MagpieHost {
     const current=await this.eligibility(account,model);
     if(current.cooldown==='active')return {outcome:'limit',code:'host_confirmed_429'};
     return {outcome:'unknown',code:'unattributed_429'};
+  }
+
+  async warmup(account,model,signal,guard){
+    const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers:detectionHeaders(),
+      body:{model:`codex/${model}`,input:'hi',max_output_tokens:16,store:false,stream:false},signal,guard,timeout:30000});
+    const payload=await response.json().catch(()=>null);
+    return response.ok && !payload?.error && ['completed','incomplete'].includes(payload?.status);
   }
 
   async runPinned(account, settings, input, instructions, signal, {mode}={}) {

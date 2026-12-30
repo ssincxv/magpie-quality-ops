@@ -6,6 +6,21 @@ import { tmpdir } from 'node:os';
 import { openStore, withWrite } from '../src/db/open.mjs';
 import { migrate } from '../src/db/migrate.mjs';
 import { prunePictures } from '../src/db/records.mjs';
+import {needsFailoverCheck} from '../src/runtime/actions.mjs';
+
+test('旧换号表升级保留待处理记录，缺少验证时间必须复核',()=>{
+  const path=join(mkdtempSync(join(tmpdir(),'quality-upgrade-')),'test.sqlite');
+  let db=openStore(path);
+  try{
+    db.exec(`ALTER TABLE single_failovers DROP COLUMN verified_at;
+      INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('B','lab','codex','B','oauth','B');
+      INSERT INTO single_scope_state(scope) VALUES('');
+      INSERT INTO single_failovers SELECT '','A',1,'B',routing_rev,intent_rev FROM app_state,accounts WHERE account_key='B'`);
+    db.close();db=openStore(path);
+    expect(db.query('SELECT verified_key,verified_at FROM single_failovers').get()).toEqual({verified_key:'B',verified_at:null});
+    expect(needsFailoverCheck(db,'','B',Date.now())).toBe(true);
+  }finally{db.close();}
+});
 
 test('其他连接写入、重开和时钟推进后图片保留不依赖旧检查标记',()=>{
   const file=join(mkdtempSync(join(tmpdir(),'quality-retention-')),'test.sqlite');

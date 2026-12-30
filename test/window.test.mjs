@@ -8,6 +8,8 @@ import {claim,enqueue,finishQualityBatches,pendingQualityJob,pendingScopeJob} fr
 import {queueAction,userAction} from '../src/runtime/actions.mjs';
 import {admitConversation} from '../src/http/admission.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
+import {readQuotaCard} from '../src/host/eligibility.mjs';
+import {MagpieHost} from '../src/host/magpie.mjs';
 
 const minute=60000;
 async function fixture(run,patch={}){
@@ -548,6 +550,112 @@ test('满血额度与宿主限流同时恢复，确认解除后直接接替',()=
   expect(active()).toEqual([]);expect(host.calls).toEqual([]);
   host.status.cooldown='clear';clock.advance(2*minute);await tick();
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
+}));
+
+for(const mode of ['control','gap','gapFull','delayed','restart','retry','reset','exact','before'])test('预检时间边界 '+mode,()=>fixture(async({tick,submit,host,clock,active,db,restart})=>{
+  await tick();await submit('B');host.calls.length=0;host.writes.length=0;
+  let used=95;
+  host.eligibility=async row=>{
+    if(row.accountKey!=='A')return host.status;
+    const card={readAt:new Date(clock.now()-10000).toISOString(),windows:[{name:'5h',used},{name:'7d',used:10}]};
+    return {...host.status,quota:readQuotaCard(card,row,clock.now())};
+  };
+  if(mode==='retry')host.probeReply={outcome:'unknown'};
+  clock.advance(2*minute);await tick(4);
+  expect(host.calls).toEqual([['B','probe']]);expect(active()).toEqual(['A']);
+  if(mode==='retry'){
+    host.probeReply={outcome:'pass'};
+    const due=db.query("SELECT next_quality FROM rules WHERE account_key='B'").get().next_quality;
+    expect(due-clock.now()).toBe(5*minute);
+    clock.advance(due-clock.now()+minute);await tick(6);
+    expect(host.calls.length).toBe(2);return;
+  }
+  if(mode.startsWith('gap')){clock.advance(51000);await tick(1);clock.advance(9000);}else clock.advance(minute);
+  if(mode==='gap'||mode==='reset'){if(mode==='reset')used=1;await tick(5);clock.advance(minute);}
+  used=100;await tick(1);
+  expect(active()).toEqual([]);
+  if(mode==='delayed'||mode==='restart')clock.advance(16*minute);
+  if(mode==='exact'||mode==='before')clock.advance(14*minute-Number(mode==='before'));
+  if(mode==='restart')await restart();else await tick(6);
+  expect(active()).toEqual(['B']);
+  expect(host.calls.length).toBe(['delayed','restart','reset','exact'].includes(mode)?2:1);
+}));
+
+for(const result of ['pass','unknown'])test('唯一候补预检不确定，耗尽只紧急复核一次 '+result,()=>fixture(async({tick,submit,host,clock,active})=>{
+  await tick();await submit('B');host.calls.length=0;
+  let used=95;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:used===100?'full':'ok',used},week:{state:'ok'}}}:host.status;
+  host.probeReply={outcome:'unknown'};clock.advance(2*minute);await tick();
+  expect(host.calls).toEqual([['B','probe']]);
+  host.probeReply={outcome:result};used=100;clock.advance(minute);await tick(12);
+  expect(host.calls).toEqual([['B','probe'],['B','probe']]);
+  expect(active()).toEqual(result==='pass'?['B']:[]);
+}));
+
+test('宿主并发未知时有限账号等待，明确无限制仍可放行',()=>fixture(async({engine,host,tick})=>{
+  await tick();const adapter=new MagpieHost();let limit=1;
+  adapter.json=async path=>{
+    if(path.includes('/admin/'))return {providers:[{id:'codex',maxConcurrency:limit}]};
+    throw Error('unavailable');
+  };
+  host.accountConcurrency=adapter.accountConcurrency.bind(adapter);
+  const signal=AbortSignal.timeout(300);
+  const error=await engine.single.acquire('gpt-test',signal).catch(reason=>reason);
+  expect(signal.aborted).toBe(true);expect(error).toBe(signal.reason);
+  expect(engine.single.leases.size).toBe(0);
+  limit=0;engine.single.reading=null;
+  const lease=await engine.single.acquire('gpt-test',AbortSignal.timeout(1000));
+  lease.release();
+}));
+
+for(const busy of [0,1])test('获取供应商配置耗时超过一秒时丢弃过期并发快照 '+busy,()=>fixture(async({host,engine,tick})=>{
+  await tick();const adapter=new MagpieHost();let reads=0;
+  adapter.json=async path=>{
+    if(path.includes('/admin/')){
+      if(reads===1)await Bun.sleep(1100);
+      return {providers:[{id:'codex',maxConcurrency:1}]};
+    }
+    return {data:{'codex@a@example.test':{busy:reads++===0?1-busy:busy,limit:1}}};
+  };
+  host.accountConcurrency=adapter.accountConcurrency.bind(adapter);
+  const signal=AbortSignal.timeout(1900);
+  const result=await engine.single.acquire('gpt-test',signal).catch(reason=>reason);
+  if(busy){expect(signal.aborted).toBe(true);expect(result).toBe(signal.reason);}
+  else{expect(result.target.accountKey).toBe('A');result.release();}
+  expect(reads).toBeGreaterThan(1);expect(engine.single.leases.size).toBe(0);
+}));
+
+test('并发在两分钟截止后才空闲不能补发',()=>fixture(async({engine,clock,host,tick})=>{
+  await tick();let reads=0;
+  host.accountConcurrency=async()=>{
+    reads++;clock.advance(reads===1?119000:2000);
+    return new Map([['A',{used:reads===1?1:0,limit:1}]]);
+  };
+  await expect(engine.single.acquire('gpt-test',AbortSignal.timeout(3500))).rejects.toThrow('single_not_ready');
+  expect(reads).toBe(2);expect(engine.single.leases.size).toBe(0);
+}));
+
+test('资格查询期间并发快照过期，需要按新快照判断',()=>fixture(async({host,engine,tick})=>{
+  await tick();let reads=0;
+  host.accountConcurrency=async()=>new Map([['A',{used:reads++,limit:1}]]);
+  host.eligibility=async()=>{engine.single.reading.until=performance.now()-1;return host.status;};
+  const lease=await engine.single.acquire('gpt-test',AbortSignal.timeout(350)).catch(()=>null);
+  lease?.release();expect(lease).toBeNull();expect(reads).toBeGreaterThan(1);
+}));
+
+test('换号时连续读取候补失败仍等待，下次读数恢复后接管',()=>fixture(async({tick,submit,host,clock,active,db})=>{
+  await tick();await submit('B');
+  let unknown=true;
+  host.eligibility=async row=>{
+    if(row.accountKey==='A')return {...host.status,quota:{...host.status.quota,five:{state:'full',used:100}}};
+    if(unknown)throw Error('timeout');
+    return host.status;
+  };
+  clock.advance(minute);await tick(5);
+  expect(active()).toEqual([]);
+  expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
+  unknown=false;clock.advance(5100);await tick(6);
+  expect(active()).toEqual(['B']);
 }));
 
 for(const period of ['five','week','month'])test('临近额度上限预检一次，耗尽后直接启用 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
