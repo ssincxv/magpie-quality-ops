@@ -12,6 +12,18 @@ test('GitHub 安装从依赖声明解析 Playwright，离线包单独捆绑',()=
   expect(manifest.bundleDependencies).toBeUndefined();
 });
 
+test('插件导入和显式选取浏览器不加载 Playwright；禁用时不构造渲染器',()=>{
+  const script=`
+    await import('./index.mjs');
+    const {browserPath,makeRenderer}=await import('./src/render/capture.mjs');
+    process.env.QUALITY_OPS_CHROMIUM=process.execPath;
+    console.log(JSON.stringify([browserPath()===process.execPath,typeof makeRenderer(),makeRenderer(null),
+      Object.keys(require.cache).some(path=>path.includes('playwright-core'))]));`;
+  const child=Bun.spawnSync([process.execPath,'-e',script],{cwd:join(import.meta.dir,'..'),windowsHide:true});
+  expect(child.exitCode).toBe(0);
+  expect(JSON.parse(child.stdout.toString())).toEqual([true,'function',null,false]);
+});
+
 test('导入、构造和重复启动不额外绑定端口', async () => {
   let bindings = 0;
   const plugin = createPlugin(async () => {

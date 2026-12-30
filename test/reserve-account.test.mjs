@@ -8,6 +8,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {onRequest} from '../src/host/reserve-hooks.mjs';
+import {enqueue} from '../src/runtime/queue.mjs';
 import * as middleware from '../src/host/reserve-middleware.mjs';
 import {MagpieHost} from '../src/host/magpie.mjs';
 import {detectionHeaders} from '../src/host/detection-session.mjs';
@@ -36,9 +37,69 @@ test('原生网关在单账号候补检测时等待切换，保底保护仍受�
     await Bun.sleep(120);
     db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
     expect(await pending).toBeUndefined();
+    db.query("INSERT INTO holds VALUES('B','quota',NULL,?)").run(clock.now());
+    const stop=new AbortController();
+    const blocked=onRequest(body,{options:{gatewayTimeoutMs:60000},signal:stop.signal});
+    try{
+      await Bun.sleep(120);
+      db.exec("UPDATE accounts SET observed_on=0, manual='manual_off'");
+      await engine.single.plan(Date.now(),null,stop.signal);
+      expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeTruthy();
+      const result=await Promise.race([blocked,Bun.sleep(600).then(()=>null)]);
+      expect(result?.magpie_quality_reserve).toBe(true);
+    }finally{stop.abort();await blocked;}
   }finally{
     if(previous===undefined)delete process.env.QUALITY_OPS_DATA_DIR;
     else process.env.QUALITY_OPS_DATA_DIR=previous;
+    await engine.stop();db.close();rmSync(directory,{recursive:true,force:true});
+  }
+});
+
+test('原生候补等待超过 30 秒，遵守五分钟上限和客户端取消',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ops-budget-'));
+  const previous=process.env.QUALITY_OPS_DATA_DIR;
+  const {db,clock,engine}=await setup(join(directory,'quality.sqlite'));
+  process.env.QUALITY_OPS_DATA_DIR=directory;
+  const original=Object.getOwnPropertyDescriptor(performance,'now');
+  let elapsed=0;
+  try{
+    saveSettings(db,appState(db).config_rev,{singleAccount:true},clock.now());
+    db.exec('UPDATE accounts SET observed_on=0');
+    enqueue(db,{key:'B',mode:'quality',source:'scheduled',dedupe:'budget'},Date.now());
+    Object.defineProperty(performance,'now',{configurable:true,value:()=>elapsed});
+    for(const scenario of ['gap','switch','timeout','cancel','future']){
+      elapsed=0;
+      db.exec('DELETE FROM single_exhausted');
+      db.query('UPDATE jobs SET due_at=?').run(Date.now()+(scenario==='gap'?60000:0));
+      db.exec('UPDATE accounts SET observed_on=0');
+      if(scenario==='future')db.query('UPDATE jobs SET due_at=?').run(Date.now()+60000);
+      const controller=new AbortController();
+      let settled=false;
+      const pending=onRequest({model:'gpt-test'},{options:{gatewayTimeoutMs:scenario==='timeout'?600000:scenario==='gap'?60000:300000},signal:controller.signal}).finally(()=>{settled=true;});
+      try{
+        await Bun.sleep(50);
+        if(scenario==='future')db.query('INSERT INTO single_exhausted VALUES(1,?,?)').run(Date.now(),appState(db).config_rev);
+        elapsed=31000;await Bun.sleep(210);
+        if(scenario==='gap'){
+          expect(settled).toBe(false);
+          db.query('UPDATE jobs SET due_at=?').run(Date.now());
+          elapsed=58000;await Bun.sleep(150);expect(settled).toBe(false);
+          db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
+        }
+        expect(settled).toBe(scenario==='future');
+        if(scenario==='cancel')controller.abort();
+        if(scenario==='timeout')elapsed=299500;
+        if(scenario==='switch'){
+          elapsed=298000;await Bun.sleep(150);expect(settled).toBe(false);
+          db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
+        }
+        await Bun.sleep(180);expect(settled).toBe(true);
+        expect((await pending)?.magpie_quality_reserve).toBe(['switch','gap'].includes(scenario)?undefined:true);
+      }finally{controller.abort();await pending;}
+    }
+  }finally{
+    if(original)Object.defineProperty(performance,'now',original);else delete performance.now;
+    if(previous===undefined)delete process.env.QUALITY_OPS_DATA_DIR;else process.env.QUALITY_OPS_DATA_DIR=previous;
     await engine.stop();db.close();rmSync(directory,{recursive:true,force:true});
   }
 });

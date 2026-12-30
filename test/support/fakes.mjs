@@ -1,3 +1,5 @@
+import {readHostStatus} from '../../src/host/eligibility.mjs';
+
 export class FakeClock {
   constructor(start = Date.UTC(2026,11,3)) { this.value = start; }
   now = () => this.value;
@@ -17,7 +19,12 @@ export class FakeHost {
     this.textReply = {outcome:'completed',text:'21'};
   }
   async listAccounts() { return structuredClone(this.rows); }
-  async eligibility() { return structuredClone(this.status); }
+  async eligibility(account,model,options) {
+    const status=structuredClone(this.status);
+    if(!this.providerSnapshot)return status;
+    const {providers,now}=this.providerSnapshot(account,model,options);
+    return {...status,...readHostStatus({providers},account,model,now)};
+  }
   async readRouting(key) { return structuredClone(this.rows.find(row => row.accountKey === key)); }
   async setRouting(key, enabled) {
     this.rows.find(row => row.accountKey === key).observedOn = enabled;

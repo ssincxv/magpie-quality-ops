@@ -6,7 +6,7 @@ import { preflight, quotaIsCurrent, requiredWindowKeys } from '../host/eligibili
 import { capReached } from '../db/stability.mjs';
 
 export async function runChecks({db,host, account, settings, items, before, context, reserve, finishAttempt, stillCurrent, now, signal, render, channel='direct'}) {
-  const currentQuota=()=>quotaIsCurrent(snapshot.quota,context.latestStatus?.(),now());
+  const currentQuota=()=>quotaIsCurrent(snapshot.quota,context.latestStatus?.(snapshot.quota),now());
   const blocked=()=>preflight(snapshot,{...context,now:now()}) ?? modelIssue(settings,account) ??
     (!currentQuota()?'quota_unknown':!context.manual && (settings.singleAccount || settings.quotaProtection) &&
       capReached(db,account.accountKey,snapshot.quota)?'usage_cap_reached':null);

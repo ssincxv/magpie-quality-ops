@@ -6,11 +6,12 @@ export const candyPrompt = `在一个黑色的袋子里放有三种口味的糖�
 export function scoreCandy(text) {
   if (typeof text !== 'string' || !text.trim()) return {outcome:'unknown', code:'no_final'};
   const normalized = text.normalize('NFKC').trim();
-  const splitDigits = /\d[\s*_]+\d/u.test(normalized);
+  const numbers = normalized.match(/[0-9二十一]+/gu);
+  if (numbers?.length !== 1) return {outcome:'fail', code:'incorrect', answer:null, expected:'21'};
   const plain = normalized.toLowerCase().replace(/[\s*_`"'“”]/gu, '');
   const chinese = /^(?:(?:最终)?(?:答案|结果)(?:为|是)?[:：]?|(?:最少|至少)(?:需要)?(?:取出|抽取|摸出)?|(?:需要|取出|抽取|摸出))?(?:21|二十一)(?:个|颗|粒)?(?:糖果|糖)?(?:即可)?[。.!！]?$/u;
   const english = /^(?:(?:the)?answer(?:is|:)?|atleast)?21(?:candies)?[.!]?$/u;
-  const passed = !splitDigits && (chinese.test(plain) || english.test(plain));
+  const passed = chinese.test(plain) || english.test(plain);
   const numeric = /^[0-9]{1,8}$/.test(plain) ? plain : null;
   return {outcome:passed ? 'pass' : 'fail', code:passed ? 'correct' : 'incorrect', answer:passed ? '21' : numeric, expected:'21'};
 }

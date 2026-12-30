@@ -25,7 +25,7 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
     const fallback=enabled.length===1 ? db.query(`SELECT account_key FROM accounts WHERE account_key=?
       AND host_instance=? AND provider='codex' AND present=1 AND observed_on=0
       AND NOT EXISTS(SELECT 1 FROM route_actions action WHERE action.account_key=accounts.account_key
-        AND action.intent_rev=accounts.intent_rev AND action.desired_on=1 AND action.status='uncertain')
+        AND action.desired_on=1 AND action.status='uncertain')
       AND NOT EXISTS(
         SELECT 1 FROM accounts WHERE host_instance=? AND provider='codex' AND present=1 AND observed_on IS NOT 0)`)
       .get(enabled[0].accountKey,instance,instance)?.account_key:null;
@@ -104,7 +104,9 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
     if (!changed.length) return {settings,configRev:revision};
     const methodsChanged=changed.includes('probe') || changed.includes('candy') || changed.includes('fingerprint');
     const policy = changed.some(field => ![...cycleSettings,'monitorEnabled','monitorSeconds','cialloSeconds','enabled','ungroupedEnabled','probe','candy','fingerprint','imageDays','imageLimit','htmlMinutes','customModels','detectionConcurrency','htmlConcurrency','singleOrder','singleQueue','minimumRestMinutes','language','tokenUnit','timeZone','importCooldownMinutes','accountHoursEnabled','accountHoursStart','accountHoursEnd'].includes(field));
-    db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+? WHERE singleton=1').run(JSON.stringify(settings),Number(policy));
+    const routing=changed.some(field=>!['language','tokenUnit'].includes(field));
+    db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+?,routing_rev=routing_rev+? WHERE singleton=1')
+      .run(JSON.stringify(settings),Number(policy),Number(routing));
     if (policy) db.exec('UPDATE rules SET count401=0,credential_epoch=NULL,revoked_epoch=NULL WHERE selected=1');
     if(changed.includes('monitorEnabled') && settings.monitorEnabled){
       db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE state='queued' AND source='scheduled' AND mode='quality'
@@ -180,28 +182,29 @@ function restoreSingleParked(db,settings,now){
 }
 
 export function selectAccounts(db, revision, keys, catalog, now=Date.now()) {
-  if (!Array.isArray(keys) || keys.some(key => !catalog.some(row => row.accountKey === key))) throw Error('invalid_selection');
+  if (!Array.isArray(keys)) throw Error('invalid_selection');
   const selected = new Set(keys);
+  const missing=new Set(selected);
+  for(const row of catalog)missing.delete(row.accountKey);
+  if(missing.size)throw Error('invalid_selection');
   return withWrite(db, () => {
     checkRevision(db,revision);
     const settings=getSettings(db);
-    const old = db.query('SELECT * FROM rules').all();
-    for (const rule of old) {
-      if (rule.selected && !selected.has(rule.account_key)) db.query('UPDATE rules SET selected=0,rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL,next_quality=NULL,next_html=NULL WHERE rule_id=?').run(rule.rule_id);
-    }
+    const old=new Map();
+    for(const row of db.query('SELECT account_key,selected FROM rules').iterate())old.set(row.account_key,row.selected);
+    const disable=db.query('UPDATE rules SET selected=0,rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL,next_quality=NULL,next_html=NULL WHERE account_key=?');
+    for(const [key,active] of old)if(active && !selected.has(key))disable.run(key);
     for (const key of selected) {
-      const previous=getRule(db,key);
-      if (previous?.selected) continue;
+      if (old.get(key)) continue;
       const plan=accountPlan(db,key,settings);
-      const ready=previous?null:getAccount(db,key)?.import_ready_at;
+      const ready=old.has(key)?null:getAccount(db,key)?.import_ready_at;
       const quality = settings.enabled && plan.autoEnabled && (plan.probe || plan.candy || plan.fingerprint) ? ready??now+plan.qualityMinutes*60000 : null;
       const html = plan.autoEnabled && plan.htmlAuto ? ready??now+plan.htmlMinutes*60000 : null;
       db.query(`INSERT INTO rules(rule_id,account_key,max401,next_quality,next_html) VALUES (?,?,?,?,?) ON CONFLICT(account_key) DO UPDATE SET
         selected=1,rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL,next_quality=excluded.next_quality,next_html=excluded.next_html`).run(crypto.randomUUID(),key,settings.newRule401,quality,html);
     }
-    const targets=catalog.filter(row => selected.has(row.accountKey));
-    if (!settings.model && targets.length) Object.assign(settings,suggestedModel(targets));
-    db.query('UPDATE app_state SET config_rev=config_rev+1,settings_json=? WHERE singleton=1').run(JSON.stringify(settings));
+    if(!settings.model && selected.size)Object.assign(settings,suggestedModel(catalog.filter(row=>selected.has(row.accountKey))));
+    db.query('UPDATE app_state SET config_rev=config_rev+1,routing_rev=routing_rev+1,settings_json=? WHERE singleton=1').run(JSON.stringify(settings));
     return {selectedKeys:[...selected],configRev:revision+1,settings};
   });
 }

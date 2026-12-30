@@ -4,6 +4,7 @@ import {appState,getSettings,saveSettings,selectAccounts} from '../src/db/catalo
 import {changeGroup,listGroups} from '../src/db/groups.mjs';
 import {readCap,setCap} from '../src/db/stability.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {claim,enqueue,finishQualityBatches,pendingQualityJob,pendingScopeJob} from '../src/runtime/queue.mjs';
 import {queueAction,userAction} from '../src/runtime/actions.mjs';
 import {admitConversation} from '../src/http/admission.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
@@ -35,6 +36,115 @@ async function fixture(run,patch={}){
     await run({db,clock,host,tick,active,submit,save,restart,overview,engine});
   }finally{await engine.stop();db.close();}
 }
+
+test('分组队列只含启用组，当前账号优先且等待位次连续',()=>fixture(async({db,engine,clock})=>{
+  db.exec("INSERT INTO monitor_groups(id,name) VALUES('g','Group')");
+  const keys=['A','B'];
+  const settings={...getSettings(db),singleOrder:'manual',singleQueue:['B','A']};
+  for(let membership=0;membership<4;membership++){
+    db.exec('DELETE FROM group_members');
+    const scope=key=>membership & (1<<keys.indexOf(key))?'g':'';
+    for(const key of keys)if(scope(key))db.query("INSERT INTO group_members VALUES(?,'g')").run(key);
+    for(let enabled=0;enabled<4;enabled++){
+      settings.ungroupedEnabled=!!(enabled & 1);
+      db.query('UPDATE monitor_groups SET enabled=?').run(enabled>>1);
+      for(const first of [null,...keys])for(const second of [null,...keys]){
+        engine.single.choose('',first);engine.single.choose('g',second);
+        const result=engine.single.overview(settings,clock.now());
+        const active=[],waiting=[];
+        for(const [group,current,flag] of [['',first,1],['g',second,2]]){
+          const members=['B','A'].filter(key=>scope(key)===group && (enabled & flag));
+          const rest=members.filter(key=>key!==current);
+          const head=members.includes(current)?[current]:[];
+          expect(result.queues[group]??[]).toEqual(head.concat(rest));
+          for(const key of members)expect(result.accounts.get(key).position).toBe(key===current?null:rest.indexOf(key)+1);
+          active.push(...head);waiting.push(...rest);
+        }
+        expect(result.queue).toEqual(active.concat(waiting));
+        expect(result.currentKey).toBe(active[0]??null);
+      }
+    }
+  }
+}));
+
+test('在用账号的临时失败只推迟复测，恢复时间由重试配置决定',async()=>{
+  for(const delay of [1,2,5,60])for(const code of ['transport_error','request_timeout','model_unavailable']){
+    await fixture(async({tick,host,clock,active})=>{
+      await tick();host.calls=[];host.writes=[];
+      host.probeReply={outcome:'unknown',code};clock.advance(30*minute);await tick();
+      host.probeReply={outcome:'pass'};clock.advance(delay*minute-1);await tick();
+      expect(host.calls).toEqual([['A','probe']]);expect(active()).toEqual(['A']);
+      clock.advance(1);await tick();
+      expect(host.calls).toEqual([['A','probe'],['A','probe']]);expect(host.writes).toEqual([]);
+    },{unknownRetryMinutes:delay});
+  }
+});
+
+test('批次成员差集只影响同组共享的排队任务，手动任务独立存活',()=>fixture(async({db,engine,clock})=>{
+  const change=command=>changeGroup(db,{expectedRev:appState(db).config_rev,...command},getSettings(db),clock.now());
+  change({action:'create',name:'Other'});change({action:'assign',id:listGroups(db)[0].id,accountKeys:['B']});
+  const batches=mask=>['one','two','three'].filter((_,index)=>mask & (1<<index));
+  const add=(key,source,mask,dedupe)=>{
+    const job=enqueue(db,{key,source,mode:'quality',dedupe},clock.now());
+    db.query("UPDATE jobs SET options_json=json_set(options_json,'$.batchIds',json(?)) WHERE job_id=?").run(JSON.stringify(batches(mask)),job);
+    return job;
+  };
+  for(let winner=1;winner<8;winner++)for(let other=1;other<8;other++)for(const source of ['batch','manual']){
+    db.exec('DELETE FROM jobs');
+    const first=add('A','manual',winner,'first');
+    db.query("UPDATE jobs SET state='done',worker_epoch=? WHERE job_id=?").run(engine.epoch,first);
+    const second=add('A',source,other,'same'),separate=add('B',source,other,'separate');
+    const read=job=>db.query("SELECT state,json_extract(options_json,'$.batchIds') AS batches FROM jobs WHERE job_id=?").get(job);
+    const untouched=read(separate);
+    expect(finishQualityBatches(db,first,'',clock.now())).toBe(true);
+    const remainder=other & ~winner;
+    const result=read(second);
+    expect(result.state).toBe(!remainder && source==='batch'?'cancelled':'queued');
+    if(result.state==='queued')expect(JSON.parse(result.batches)).toEqual(batches(remainder));
+    expect(read(separate)).toEqual(untouched);
+    finishQualityBatches(db,first,'',clock.now());expect(read(second)).toEqual(result);
+  }
+}));
+
+test('并发快照枚举直连、宿主已计入、尚未计入、释放和过期组合',()=>fixture(async({host,engine})=>{
+  host.accountConcurrency=async()=>new Map();
+  const single=engine.single;
+  for(let existing=0;existing<=4;existing++)for(let added=0;added<=4;added++){
+    single.leases.clear();
+    const prior=Array.from({length:existing},()=>({key:'A',responding:true}));
+    for(const lease of prior)single.leases.add(lease);
+    single.reading=null;
+    const snapshot=single.limits();await snapshot.values;
+    single.leases.add({key:'B'});
+    for(let index=0;index<added;index++)single.leases.add({key:'A'});
+    for(let released=0;released<=existing;released++){
+      for(let used=0;used<=5;used++)for(let limit=0;limit<=6;limit++){
+        const allowed=limit===0 || (used+added<limit && existing-released+added<limit);
+        expect(single.hasCapacity('A',{used,limit},snapshot)).toBe(allowed);
+        expect(single.hasCapacity('A',{used,limit},{})).toBe(false);
+      }
+      if(released<existing)single.leases.delete(prior[released]);
+    }
+  }
+  single.leases.clear();
+}));
+
+test('空闲调度器中待检测与可领取资格同窗，跨午夜、导入和手动例外',()=>fixture(async({db,engine,clock})=>{
+  const settings=getSettings(db);
+  for(const source of ['scheduled','manual','event','batch'])for(const override of [0,1])for(const pending of [0,1])for(const on of [0,1]){
+    const manual=['manual','batch'].includes(source);
+    for(const minutes of [-61,-60,-1,0,1,59,60])for(const delay of [-1,0,1]){
+      const time=clock.now()+minutes*minute;
+      db.exec('DELETE FROM jobs');
+      db.query("UPDATE accounts SET schedule_override=?,import_pending=?,observed_on=?,import_ready_at=? WHERE account_key='A'").run(override,pending,on,clock.now());
+      const id=enqueue(db,{key:'A',source,mode:'quality',dedupe:'window'},time+delay);
+      const eligible=!!((override || minutes>=-60 && minutes<60) && (!pending || !on) && (manual || minutes>=0) && delay<=0);
+      expect(!!pendingQualityJob(db,settings,time)).toBe(eligible);
+      expect(!!pendingScopeJob(db,'',settings,time)).toBe(eligible);
+      expect(claim(db,engine.epoch,time)?.job_id).toBe(eligible?id:undefined);
+    }
+  }
+},{timeZone:'UTC',accountHoursEnabled:true,accountHoursStart:'23:00',accountHoursEnd:'01:00'}));
 
 for(const category of ['unknown','skip'])test('P1 保留满血在用账号并按未知间隔复测 '+category,()=>fixture(async({tick,host,engine,active,clock,db})=>{
   await tick();host.writes=[];host.calls=[];
@@ -70,6 +180,11 @@ test('P1 只修改组内检测配置不切换业务账号',()=>fixture(async({db
   await tick(6);expect(active()).toEqual(['B']);host.writes=[];host.calls=[];
   for(const probe of [true,false,true]){
     change({...group,action:'update',effort:'high',probe});await tick(6);
+    expect(overview().currentKey).toBe('B');expect(active()).toEqual(['B']);expect(host.writes).toEqual([]);
+  }
+  for(const effort of ['medium','high'])for(let mask=0;mask<8;mask++){
+    change({...group,action:'update',effort,probe:!!(mask&1),candy:!!(mask&2),fingerprint:!!(mask&4)});
+    await tick(2);
     expect(overview().currentKey).toBe('B');expect(active()).toEqual(['B']);expect(host.writes).toEqual([]);
   }
   expect(host.calls).toEqual([]);
@@ -347,7 +462,7 @@ for(const mode of ['restart','toggle'])test('空组先核对排在第三位以�
   clock.advance(1);await tick();expect(host.calls).toEqual([['D','probe']]);
 }));
 
-test('满血候补优先于已到期的观察账号，接替后不会立即复测',()=>fixture(async({host,engine,clock,active,tick,submit,db})=>{
+test('满血候补优先于已到期的观察账号，接替只测一次',()=>fixture(async({host,engine,clock,active,tick,submit,db})=>{
   await tick();await submit('B');
   host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',label:'C',observedOn:false});
   const rows=await engine.reload();selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
@@ -357,11 +472,11 @@ test('满血候补优先于已到期的观察账号，接替后不会立即复�
   clock.advance(31*minute);
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full',used:100},week:{state:'ok'}}}:host.status;
   await tick(8);
-  expect(host.calls).toEqual([]);
+  expect(host.calls).toEqual([['B','probe']]);
   expect(active()).toEqual(['B']);
 },{observationFailureBuckets:2}));
 
-test('候补额度首次未知，重读后恢复，不消耗质量检测',()=>fixture(async({host,clock,tick,submit,active})=>{
+test('候补额度首次未知，重读后恢复，只在确认可用后检测',()=>fixture(async({host,clock,tick,submit,active})=>{
   await tick();await submit('B');clock.advance(31*minute);
   let reads=0;host.calls.length=0;
   host.eligibility=async row=>{
@@ -370,10 +485,10 @@ test('候补额度首次未知，重读后恢复，不消耗质量检测',()=>fi
     return host.status;
   };
   await tick(4);clock.advance(1000);await tick(4);
-  expect(active()).toEqual(['B']);expect(host.calls).toEqual([]);
+  expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
 }));
 
-for(const failure of ['拒绝启用','未知','读取异常','周耗尽','固定上限'])test('候补不可用后继续查找，不重测 '+failure,()=>fixture(async({host,clock,tick,submit,active,engine,db})=>{
+for(const failure of ['拒绝启用','未知','读取异常','周耗尽','固定上限'])test('候补不可用后继续查找，只检测额度可用账号 '+failure,()=>fixture(async({host,clock,tick,submit,active,engine,db})=>{
   await tick();await submit('B');
   host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',label:'ChatGPT C',observedOn:false});
   const rows=await engine.reload();selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
@@ -397,7 +512,7 @@ for(const failure of ['拒绝启用','未知','读取异常','周耗尽','固定
   await tick(8);
   expect([...new Set(reads)]).toEqual(['A','B','C']);
   expect(attempts).toEqual(failure==='拒绝启用'?['B','C']:['C']);
-  expect(active()).toEqual(['C']);expect(host.calls).toEqual([]);
+  expect(active()).toEqual(['C']);expect(host.calls).toEqual(attempts.map(key=>[key,'probe']));
 }));
 
 test('满血额度与宿主限流同时恢复，确认解除后直接接替',()=>fixture(async({tick,clock,host,active,restart,submit,db})=>{
@@ -425,8 +540,66 @@ test('连续两个满血候补不可用时先检查第三个，再决定是否�
   };
   await tick(8);
   expect([...new Set(reads)]).toEqual(['A','C','B','D']);
-  expect(active()).toEqual(['D']);expect(host.calls).toEqual([]);
+  expect(active()).toEqual(['D']);expect(host.calls).toEqual([['D','probe']]);
 }));
+
+for(const order of [['D','C','B'],['B','D','C'],['C','B','D']])for(const result of ['pass','fail','unknown'])test('额度耗尽后按队列实测候补 '+order.join('')+' '+result,()=>fixture(async({tick,host,engine,db,submit,clock,save,active})=>{
+  await tick();await submit('B');
+  for(const key of ['C','D'])host.rows.push({...host.rows[0],accountKey:key,hostId:key,label:key,observedOn:false});
+  const rows=await engine.reload();selectAccounts(db,appState(db).config_rev,rows.map(row=>row.accountKey),rows,clock.now());
+  await submit('C');await submit('D');
+  save({singleOrder:'manual',singleQueue:['A',...order]});
+  const [empty,first,second]=order,checks=[];
+  host.eligibility=async row=>['A',empty].includes(row.accountKey)?{...host.status,quota:{five:{state:'ok'},week:{state:'full',used:100}}}:host.status;
+  host.probeOnce=async row=>{
+    checks.push(row.accountKey);
+    return {outcome:row.accountKey===first?result:'pass'};
+  };
+  host.writes.length=0;
+  clock.advance(2*minute);await tick(12);
+  const winner=result==='pass'?first:second;
+  expect(checks).toEqual(result==='pass'?[first]:[first,second]);
+  expect(active()).toEqual([winner]);
+  expect(host.writes).toEqual([['A',false],[winner,true]]);
+}));
+
+for(const outcome of ['pass','fail','unknown'])test('额度换号重启不跳过检测、不重用旧满血 '+outcome,async()=>{
+  for(const cut of [1,2,3,4])await fixture(async({tick,submit,host,clock,restart,active})=>{
+    await tick();await submit('B');
+    const trace=[],write=host.setRouting.bind(host);
+    host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:host.status;
+    host.probeOnce=async row=>{trace.push([row.accountKey,outcome]);return {outcome};};
+    host.setRouting=async(key,on,...args)=>{trace.push([key,on]);return write(key,on,...args);};
+    clock.advance(2*minute);await tick(cut);await restart();await tick(6);
+    expect(trace).toEqual([['A',false],['B',outcome],...(outcome==='pass'?[['B',true]]:[])]);
+    expect(active()).toEqual(outcome==='pass'?['B']:[]);
+  });
+});
+
+for(const grouped of [false,true])test('最终启用核对按分组模型识别专属 429 '+grouped,async()=>{
+  for(const blocked of [true,false])await fixture(async({tick,host,clock,db,submit,active})=>{
+    const model=grouped?'gpt-group':'gpt-test';
+    if(grouped){
+      const change=command=>changeGroup(db,{expectedRev:appState(db).config_rev,...command},getSettings(db),clock.now());
+      change({action:'create',name:'Test',model});
+      change({action:'assign',id:listGroups(db)[0].id,accountKeys:['A','B']});
+    }
+    await tick();await submit('B');host.writes=[];
+    const checked=[],read=host.eligibility.bind(host);
+    host.providerSnapshot=(row,actual,options)=>{
+      const final=!!db.query("SELECT 1 FROM route_actions WHERE account_key='B' AND desired_on=1 AND status='prepared'").get();
+      if(final)checked.push([actual,options.refresh]);
+      const limit={status:429,model:blocked?model:'another-model',until:new Date(clock.now()+minute).toISOString()};
+      return {now:clock.now(),providers:[{id:'codex',off:false,replyHeaders:['x-codex-turn-state'],account:{agent:'codex',logins:[{agent:'codex',user:row.user}]},
+        accountRests:{[row.user.toLowerCase()]:final?[limit]:[]}}]};
+    };
+    host.eligibility=async(row,...args)=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:read(row,...args);
+    clock.advance(2*minute);await tick(8);
+    expect(checked).toEqual([[model,true]]);
+    expect(host.writes).toEqual(blocked?[['A',false]]:[['A',false],['B',true]]);
+    expect(active()).toEqual(blocked?[]:['B']);
+  });
+});
 
 test('固定上限达到时切换账号，额度重置后保留手动值',()=>fixture(async({engine,clock,tick,active,submit,db,host})=>{
   await tick();await submit('B');
@@ -439,10 +612,204 @@ test('固定上限达到时切换账号，额度重置后保留手动值',()=>fi
   expect(readCap(db,'A').cap).toBe(85);
 }));
 
+for(const mode of ['quota','manual-off','manual-on'])for(const lost of [true,false])test('满血换号与手动开关回读 '+mode+' lost='+lost,()=>fixture(async({tick,submit,host,db,engine,clock,active})=>{
+  await tick();await submit('B');
+  const write=host.setRouting.bind(host);
+  host.writes.length=0;
+  host.setRouting=async(key,on)=>{
+    const result=await write(key,on);
+    if(lost)throw Error('reply_lost');
+    return result;
+  };
+  const full={...host.status,quota:{five:{state:'full',used:100},week:{state:'ok'}}};
+  if(mode==='quota'){
+    host.eligibility=async row=>row.accountKey==='A'?full:host.status;
+    engine.updateAccountStatus('A',full);
+  }else{
+    const key=mode==='manual-on'?'B':'A';
+    const revision=db.query('SELECT intent_rev FROM accounts WHERE account_key=?').get(key).intent_rev;
+    userAction(db,key,key==='B',revision,crypto.randomUUID(),clock.now());
+  }
+  await tick(6);
+  expect(active()).toEqual(['B']);
+  expect(host.writes).toEqual([['A',false],['B',true]]);
+  expect(db.query("SELECT count(*) AS total FROM route_actions WHERE status='uncertain'").get().total).toBe(0);
+  if(mode==='manual-off')expect(db.query("SELECT manual FROM accounts WHERE account_key='A'").get().manual).toBe('manual_off');
+}));
+
+for(const window of ['five','week','month'])test('在用账号旧读数过期，刷新确认用尽后只测有额度候补 '+window,()=>fixture(async({tick,host,submit,clock,active})=>{
+  await tick();await submit('B');host.calls.length=0;
+  host.eligibility=async(row,model,{refresh})=>{
+    if(row.accountKey!=='A')return host.status;
+    const period={state:refresh?'full':'unknown',used:refresh?100:null};
+    return {...host.status,quota:{...host.status.quota,[window]:period}};
+  };
+  clock.advance(2*minute);await tick(6);
+  expect(active()).toEqual(['B']);
+  expect(host.calls).toEqual([['B','probe']]);
+}));
+
+for(const delivery of ['ack','readback','reload','restart','sent'])test('单账号写后事件交错：每一步互斥且复核后才能确认 '+delivery,async()=>{
+  for(const event of ['ok','language','unit','model','login','quota','cooldown','provider','offline','disable']){
+    await fixture(async({db,tick,submit,host,engine,clock,save,active,restart})=>{
+      await tick();await submit('B');host.writes=[];
+      const write=host.setRouting.bind(host),read=host.readRouting.bind(host);
+      const trace=[],reviews=[];
+      let applied=false,offline=false;
+      const deferred=['reload','restart','sent'].includes(delivery);
+      host.readRouting=async key=>{if(offline)throw Error('read_failed');return read(key);};
+      host.setRouting=async(key,on,guard)=>{
+        if(!guard())throw Error('stale_intent');
+        const result=await write(key,on);trace.push(active());
+        if(key==='B' && on){
+          applied=true;
+          if(event==='language')save({language:'en'});
+          if(event==='unit')save({tokenUnit:'yi'});
+          if(event==='model')save({model:'new-model'});
+          if(event==='disable')userAction(db,'B',false,1,crypto.randomUUID(),clock.now());
+          offline=deferred;
+          if(delivery!=='ack')throw Error('lost');
+        }
+        return result;
+      };
+      host.eligibility=async(row,model,options)=>{
+        if(row.accountKey!=='B' || !applied)return host.status;
+        reviews.push([model,options.refresh]);
+        if(event==='offline')throw Error('offline');
+        const quota={...host.status.quota,week:{state:'full'}};
+        const invalid={login:{login:'required'},quota:{quota},cooldown:{cooldown:'active'},provider:{providerOn:false}};
+        return {...host.status,...invalid[event]};
+      };
+      const {actionId}=userAction(db,'B',true,0,crypto.randomUUID(),clock.now());
+      const status=()=>db.query('SELECT status FROM route_actions WHERE action_id=?').get(actionId).status;
+      await tick(1);offline=false;
+      if(deferred)expect(status()).toBe('uncertain');
+      if(delivery==='sent')db.query("UPDATE route_actions SET status='sent',reason_code=NULL WHERE action_id=?").run(actionId);
+      if(delivery==='restart' || delivery==='sent')await restart();
+      else if(deferred)await engine.reload();
+      await tick(8);
+      const accepted=['ok','language','unit'].includes(event);
+      expect({event,dual:trace.filter(keys=>keys.length>1),active:active(),confirmed:status()==='confirmed'}).toEqual({
+        event,dual:[],active:accepted?['B']:['A'],confirmed:accepted});
+      expect(host.writes.filter(([key,on])=>key==='B' && on)).toHaveLength(1);
+      if(!['model','disable'].includes(event))expect(reviews).toContainEqual(['gpt-test',true]);
+      if(!accepted)expect(trace).toEqual([[],['B'],[],['A']]);
+    });
+  }
+});
+
+test('手动切换预检拒绝不可用目标，原账号持续服务且不返回成功',async()=>{
+  for(const reason of ['full','week','month','cap','unknown','expired','limit','login','provider','offline']){
+    await fixture(async({db,tick,host,clock,submit,active,engine})=>{
+      await tick();await submit('B');host.writes=[];host.calls=[];
+      const quota=structuredClone(host.status.quota);
+      if(reason==='full')quota.five.state='full';
+      if(reason==='week' || reason==='month')quota[reason]={state:'full'};
+      if(reason==='cap'){setCap(db,'B',80,clock.now());quota.five.used=80;}
+      if(reason==='unknown')quota.five.state='unknown';
+      if(reason==='expired')quota.report={readAt:clock.now()-minute-1};
+      const checks=[];
+      host.eligibility=async(row,model,options)=>{
+        if(row.accountKey!=='B')return host.status;
+        checks.push([model,options.refresh]);
+        if(reason==='offline')throw Error('offline');
+        return {...host.status,quota,...({limit:{cooldown:'active'},login:{login:'required'},provider:{providerOn:false}})[reason]};
+      };
+      const revision=db.query("SELECT intent_rev FROM accounts WHERE account_key='B'").get().intent_rev;
+      const {actionId}=userAction(db,'B',true,revision,crypto.randomUUID(),clock.now());
+      for(let step=0;step<4;step++){
+        await tick(1);
+        expect({reason,active:active(),writes:host.writes,current:engine.single.current('')}).toEqual({reason,active:['A'],writes:[],current:'A'});
+        const {status}=db.query('SELECT status FROM route_actions WHERE action_id=?').get(actionId);
+        expect(['refused','conflict']).toContain(status);
+      }
+      expect(checks[0]).toEqual(['gpt-test',true]);expect(host.calls).toEqual([]);
+    });
+  }
+});
+
+test('手动切换在预检后失效时禁止启用，必要时只恢复原账号',async()=>{
+  for(const stage of ['config','intent','before-enable','before-write','after-write'])await fixture(async({db,tick,host,clock,submit,active,save})=>{
+    await tick();await submit('B');host.writes=[];
+    const write=host.setRouting.bind(host);
+    host.eligibility=async row=>{
+      if(row.accountKey!=='B')return host.status;
+      if(stage==='config')save({model:'gpt-changed'});
+      if(stage==='intent')userAction(db,'B',false,1,crypto.randomUUID(),clock.now());
+      if(stage==='before-enable' && !active().includes('A'))return {...host.status,cooldown:'active'};
+      if(stage==='after-write' && active().includes('B'))return {...host.status,login:'required'};
+      return host.status;
+    };
+    host.setRouting=async(key,on,guard)=>{
+      if(stage==='before-write' && key==='A' && !on)setCap(db,'B',50,clock.now());
+      if(!guard())throw Error('stale_intent');
+      return write(key,on);
+    };
+    const {actionId}=userAction(db,'B',true,0,crypto.randomUUID(),clock.now());
+    await tick(6);
+    expect(host.writes).toEqual(stage==='after-write'?[['A',false],['B',true],['B',false],['A',true]]:
+      stage==='before-enable'?[['A',false],['A',true]]:[]);
+    expect(active()).toEqual(['A']);
+    expect(db.query('SELECT status FROM route_actions WHERE action_id=?').get(actionId).status).not.toBe('confirmed');
+  });
+});
+
+for(const cleared of [true,false])test('旧额度和限流并存，手动启用后以最新核对为准 '+cleared,()=>fixture(async({db,host,clock,tick,submit,active})=>{
+  await tick();await submit('B');
+  const limited={...host.status,cooldown:'active',quota:{five:{state:'full',used:100},week:{state:'ok'}}};
+  host.eligibility=async row=>row.accountKey==='A'?limited:host.status;
+  clock.advance(minute);await tick(6);expect(active()).toEqual(['B']);
+  host.eligibility=async row=>row.accountKey==='A' && !cleared?{...host.status,cooldown:'active'}:host.status;
+  const revision=db.query("SELECT intent_rev FROM accounts WHERE account_key='A'").get().intent_rev;
+  userAction(db,'A',true,revision,crypto.randomUUID(),clock.now());
+  await tick(6);
+  expect(active()).toEqual([cleared?'A':'B']);
+  expect(db.query("SELECT reason FROM holds WHERE account_key='A'").all()).toEqual(cleared?[]:[{reason:'limit'}]);
+}));
+
+for(const reserve of [false,true])test('换号时手动停用检测中的候补，迟到的通过结果不覆盖用户意图 '+reserve,()=>fixture(async({db,host,engine,clock,tick,submit,active})=>{
+  await tick();await submit('B');
+  host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',label:'ChatGPT C',observedOn:false});
+  const rows=await engine.reload();selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
+  await submit('C');host.calls.length=0;host.writes.length=0;
+  const write=host.setRouting.bind(host);
+  host.setRouting=async(key,on)=>{
+    const result=await write(key,on);
+    if(reserve && key==='A' && !on)host.rows[1].observedOn=true;
+    return result;
+  };
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:host.status;
+  const probe=host.probeOnce.bind(host);
+  host.probeOnce=async row=>{
+    if(row.accountKey==='B'){
+      const revision=db.query("SELECT intent_rev FROM accounts WHERE account_key='B'").get().intent_rev;
+      userAction(db,'B',false,revision,crypto.randomUUID(),clock.now());
+    }
+    return probe(row);
+  };
+  clock.advance(minute);await tick(10);
+  expect(host.calls).toEqual([['B','probe'],['C','probe']]);
+  expect(active()).toEqual(['C']);
+  expect(host.writes.filter(([,on])=>on)).toEqual([['C',true]]);
+  expect(db.query("SELECT manual FROM accounts WHERE account_key='B'").get().manual).toBe('manual_off');
+}));
+
+test('满血手动启用后立即复核已恢复的额度，不被旧保护再次关闭',()=>fixture(async({tick,submit,host,db,engine,clock,active})=>{
+  await tick();await submit('B');
+  const full={...host.status,quota:{five:{state:'full',used:100},week:{state:'ok'}}};
+  host.eligibility=async row=>row.accountKey==='A'?full:host.status;
+  clock.advance(minute);await tick();expect(active()).toEqual(['B']);
+  host.eligibility=async()=>host.status;
+  const revision=db.query("SELECT intent_rev FROM accounts WHERE account_key='A'").get().intent_rev;
+  userAction(db,'A',true,revision,crypto.randomUUID(),clock.now());
+  await tick();expect(active()).toEqual(['A']);
+  expect(db.query("SELECT 1 FROM holds WHERE account_key='A' AND reason='quota'").get()).toBeNull();
+}));
+
 test('额度触顶立即换到有效满血，额度恢复不抢占，手动启用直接切换',()=>fixture(async({engine,tick,active,host,submit,db})=>{
   await tick();await submit('B');host.calls.length=0;
   engine.updateAccountStatus('A',{quota:{five:{state:'full',used:100},week:{state:'ok'}}});
-  await tick();expect(active()).toEqual(['B']);expect(host.calls).toHaveLength(0);
+  await tick();expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
   engine.updateAccountStatus('A',host.status);await tick();expect(active()).toEqual(['B']);
   const revision=db.query('SELECT intent_rev FROM accounts WHERE account_key=?').get('A').intent_rev;
   userAction(db,'A',true,revision,crypto.randomUUID(),engine.now());await tick();expect(active()).toEqual(['A']);

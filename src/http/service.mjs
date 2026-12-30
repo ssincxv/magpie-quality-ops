@@ -5,24 +5,14 @@ import { pageAccess } from './page-access.mjs';
 import manifest from '../../package.json' with {type:'json'};
 
 const publicRoot = new URL('../../ui/', import.meta.url);
-const assets = new Map([['/', 'index.html'], ...['style.css','app.js','api.js','history.js','settings.js','refresh-v2.js','gallery.js','view.js','appearance.js','accounts.js','account-list.js','group-settings.js','group-actions.js'].map(file=>['/'+file,file])]);
-
-assets.set('/geist-latin-wght-normal.woff2','geist-latin-wght-normal.woff2');
-assets.set('/run-progress.js','run-progress.js');
-assets.set('/i18n.js','i18n.js');
-assets.set('/messages.js','messages.js');
-assets.set('/monitor.js','monitor.js');
-assets.set('/monitor-dog.png','monitor-dog.png');
-assets.set('/monitor-ciallo.png','monitor-ciallo.png');
-assets.set('/region-settings.js','region-settings.js');
-assets.set('/fingerprint-settings.js','fingerprint-settings.js');
-assets.set('/fingerprint-actions.png','fingerprint-actions.png');
-assets.set('/reset-motion.js','reset-motion.js');
-assets.set('/reset-card-foil.png','reset-card-foil.png');
-assets.set('/seat-tune.png','seat-tune.png');
-assets.set('/history-delete-icon.png','history-delete-icon.png');
+const assets=new Map([['/','index.html']]);
+for(const file of [
+  'style.css','app.js','api.js','history.js','settings.js','refresh-v2.js','gallery.js','view.js','appearance.js',
+  'accounts.js','account-list.js','group-settings.js','group-actions.js','run-progress.js','i18n.js','messages.js',
+  'monitor.js','region-settings.js','fingerprint-settings.js','reset-motion.js','geist-latin-wght-normal.woff2','zone.tab',
+  'monitor-dog.png','monitor-ciallo.png','probe-score.png','fingerprint-actions.png','reset-card-foil.png','seat-tune.png','history-delete-icon.png',
+])assets.set('/'+file,file);
 assets.set('/q-short-tail.png','../page/q-short-tail.png');
-assets.set('/zone.tab','zone.tab');
 
 export function startService(options = {}) {
   const port = Number(options.port ?? manifest.magpie.page.service.port);

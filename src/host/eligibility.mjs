@@ -33,20 +33,27 @@ function displayResets(resets) {
 }
 
 export function readQuota(cards, account, now, quotaSince = null) {
+  const user=typeof account?.user==='string' && account.user.toLowerCase();
+  let matched;
+  if(user && Array.isArray(cards?.data))for(const card of cards.data){
+    if(card?.provider!==account.provider || card?.from || typeof card?.user!=='string' || card.user.toLowerCase()!==user)continue;
+    if(matched)return readQuotaCard(null,account,now);
+    matched=card;
+  }
+  return readQuotaCard(matched,account,now,quotaSince);
+}
+
+export function readQuotaCard(card,account,now,quotaSince=null){
   const unknown = {five:unknownWindow(),week:unknownWindow()};
-  try{return parseQuota(cards,account,now,quotaSince,unknown);}
+  if(!card)return unknown;
+  try{return parseQuota(card,account,now,quotaSince,unknown);}
   catch(error){
     if(error instanceof TypeError || error instanceof RangeError)return unknown;
     throw error;
   }
 }
 
-function parseQuota(cards,account,now,quotaSince,unknown){
-  if (!Array.isArray(cards?.data) || !account.user) return unknown;
-  const matches = cards.data.filter(row => row?.provider === account.provider && !row.from && typeof row.user === 'string'
-    && row.user.toLowerCase() === account.user.toLowerCase());
-  if (matches.length !== 1) return unknown;
-  const card = matches[0];
+function parseQuota(card,account,now,quotaSince,unknown){
   const readAt = Date.parse(card.readAt ?? card.asOf);
   if (card.error || card.readError || !Number.isFinite(readAt) || readAt > now || !Array.isArray(card.windows)) return unknown;
   if(card.windows.some(window=>typeof window?.name!=='string' || !window.name.trim()))return unknown;
@@ -68,10 +75,14 @@ function parseQuota(cards,account,now,quotaSince,unknown){
   const five=weeklyOnly || nativeFreeMonth ? {state:'not_applicable',used:null,resetAt:null} : unknown.five;
   if (now-readAt > 60_000) return {...unknown,five,report,...(nativeFreeMonth?{month:unknownWindow()}:{})};
   function readWindow(accepted) {
-    const found = (card.windows ?? []).filter(window => !window.aside && !window.text && !window.lane && !window.pool
-      && accepted.includes(window.name?.trim().toLowerCase()));
-    if (found.length !== 1) return unknownWindow();
-    const {unlimited,used,resetsAt} = found[0];
+    let found;
+    for(const window of primaryWindows){
+      if(window.text || !accepted.includes(window.name.trim().toLowerCase()))continue;
+      if(found)return unknownWindow();
+      found=window;
+    }
+    if(!found)return unknownWindow();
+    const {unlimited,used,resetsAt} = found;
     if (quotaSince !== null && readAt <= quotaSince && (unlimited || used < 100)) return unknownWindow();
     if (unlimited) return {state:'unlimited', used:null, resetAt:null};
     if (!Number.isFinite(used) || used < 0) return unknownWindow();

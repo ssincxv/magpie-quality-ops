@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core';
+import { browserPath } from './capture.mjs';
 import { animatedWebp } from './animated-webp.mjs';
 
 const source=(await Bun.stdin.text()).trim().replace(/^```(?:html)?\s*\n?([\s\S]+?)\n?```$/i,'$1');
@@ -6,7 +7,8 @@ if(!source || Buffer.byteLength(source)>524288) throw Error('invalid_html');
 let browser;
 const timeout=setTimeout(()=>{void browser?.close();},15000);
 try {
-  browser=await chromium.launch({executablePath:process.argv[2],headless:true,chromiumSandbox:true,timeout:6000,
+  const executablePath=process.argv[3]==='managed-first'?browserPath(process.argv[2]):process.argv[2];
+  browser=await chromium.launch({executablePath,headless:true,chromiumSandbox:true,timeout:6000,
     args:['--disable-background-networking','--disable-extensions','--disable-sync','--disable-breakpad','--disable-crash-reporter','--no-pings','--disable-quic','--no-proxy-server',
       '--host-resolver-rules=MAP * ~NOTFOUND','--force-webrtc-ip-handling-policy=disable_non_proxied_udp','--disk-cache-size=1','--media-cache-size=1']});
   const context=await browser.newContext({viewport:{width:960,height:600},deviceScaleFactor:1,offline:true,acceptDownloads:false,serviceWorkers:'block',permissions:[]});

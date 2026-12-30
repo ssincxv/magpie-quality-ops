@@ -21,7 +21,6 @@ function checkAccounts(){
   if(document.documentElement.scrollWidth>innerWidth+1)issues.push('horizontal scroll');
   const frame=document.querySelector('#quality-ops-plugin').getBoundingClientRect();
   if(frame.left>1 || frame.right<document.documentElement.clientWidth-1)issues.push('unused width');
-  const widths=new Set();
   for(const row of table.querySelectorAll('[data-account]')){
     const rect=selector=>row.querySelector(selector).getBoundingClientRect();
     const center=selector=>{const box=rect(selector);return box.top+box.height/2;};
@@ -40,9 +39,22 @@ function checkAccounts(){
     const middle=center('.qo-cell-quality');
     const trend=row.querySelector('[data-monitor] span');
     if(trend && trend.getBoundingClientRect().bottom>rect('.qo-cell-quality').bottom+1)issues.push('monitor score overflow');
-    if(Math.abs(center('.qo-cell-quality .qo-status-image')-middle)>1 || Math.abs(center('.qo-route-toggle')-middle)>1)issues.push('route center');
+    if(trend){
+      const badge=rect('.qo-cell-quality .qo-status-image'),score=trend.getBoundingClientRect();
+      if(score.left<badge.right+2 || score.right>rect('.qo-cell-quality').right+1 || Math.abs(score.top+score.height/2-(badge.top+badge.height/2))>1)issues.push(`monitor score placement ${row.dataset.account} cell=${rect('.qo-cell-quality').width.toFixed(1)} badge=${badge.width.toFixed(1)} score=${score.width.toFixed(1)}`);
+    }
+    const queue=row.querySelector('.qo-route-queue');
+    if(queue){
+      const toggle=rect('.qo-route-toggle'),box=queue.getBoundingClientRect();
+      if(box.left<toggle.right+2 || box.right>rect('.qo-cell-route').right+1 || Math.abs(box.top+box.height/2-(toggle.top+toggle.height/2))>1)issues.push('route queue placement');
+    }
     const note=rect('.qo-route-detail');
     if(note.height && (note.top<rect('.qo-route-toggle').bottom || note.bottom>rect('.qo-cell-route').bottom+1))issues.push('route note');
+    const stacked=rect('.qo-cell-route').top>=rect('.qo-cell-quality').bottom-1;
+    const toggleCenter=center('.qo-route-toggle');
+    if(Math.abs(center('.qo-cell-quality .qo-status-image')-middle)>1 ||
+      (!stacked && Math.abs(toggleCenter-middle)>1) ||
+      (stacked && !note.height && Math.abs(toggleCenter-center('.qo-cell-route'))>1))issues.push('route center');
     const link=row.querySelector('[data-open-account]');
     const text=document.createRange();text.selectNodeContents(link);
     if(new Set([...text.getClientRects()].map(line=>line.top)).size!==1 || link.title!==link.textContent ||
@@ -50,14 +62,19 @@ function checkAccounts(){
     if(innerWidth>=1920 && link.scrollWidth>link.clientWidth+1)issues.push('wide account label');
     const metrics=row.querySelectorAll('.qo-seat-load');
     if(metrics.length!==2)issues.push('missing metric');
-    for(const metric of metrics)widths.add(metric.offsetWidth);
+    for(const metric of metrics){
+      const button=metric.querySelector('.qo-seat-limit');
+      if(!button)continue;
+      const text=document.createRange();text.selectNodeContents(metric.firstChild);
+      const gap=button.getBoundingClientRect().left-text.getBoundingClientRect().right;
+      if(gap<0 || gap>10)issues.push('metric gap');
+    }
   }
-  if(widths.size!==1)issues.push('metric widths');
-  const controls='.qo-seat-load,.qo-seat-limit,.qo-subscription-term,.qo-last-quality,.qo-cycle-due,.qo-reset-count,.qo-quota-estimate,.qo-token-estimate,[data-manual-run],.qo-run-label,[data-route-toggle]';
+  const controls='.qo-seat-load,.qo-seat-limit,.qo-subscription-term,.qo-last-quality,.qo-cycle-due,.qo-reset-count,.qo-quota-estimate,.qo-token-estimate,.qo-monitor-link,.qo-route-action,.qo-route-queue,[data-manual-run],.qo-run-label,[data-route-toggle]';
   for(const node of table.querySelectorAll(controls+(desktop?',.qo-column-sort':''))){
     if(!node.getClientRects().length)continue;
     const bounds=node.getBoundingClientRect(),cell=node.closest('td,th').getBoundingClientRect();
-    if(bounds.left<cell.left-1 || bounds.right>cell.right+1 || (node.clientWidth && node.scrollWidth>node.clientWidth+1))issues.push(node.className);
+    if(bounds.left<cell.left-1 || bounds.right>cell.right+1 || (node.clientWidth && node.scrollWidth>node.clientWidth+1))issues.push(`${node.className} w=${bounds.width.toFixed(1)} cell=${cell.width.toFixed(1)} sw=${node.scrollWidth}/${node.clientWidth}`);
     if(node.matches('[data-manual-run]') && matchMedia('(pointer:coarse)').matches && bounds.height<44)issues.push('touch target');
   }
   return issues;
@@ -90,6 +107,7 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
     saveSettings(db,1,{language,model:'gpt-test',effort:'medium',htmlAuto:false,enabled:false,importCooldownMinutes:60},now);
     syncAccounts(db,host.rows,'lab');
     db.exec("UPDATE accounts SET quality='healthy'");
+    db.exec("UPDATE accounts SET host_reserve=1 WHERE account_key='B'");
     db.query("INSERT INTO quality_observations(account_key,started_at,bucket_ms,last_bucket,failures,next_at) VALUES('B',?,1800000,0,1,?)").run(now,now+600000);
     appendHistory(db,{job_id:'layout',account_key:'A',source:'manual'},
       {ruleId:null,label:longName,started:now,finished:now,category:'pass',beforeQuality:'healthy',afterQuality:'healthy',beforeOn:1,actionStatus:'none',evidence:[]},
@@ -121,6 +139,21 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
       expect(await account.locator('.qo-token-estimate').allTextContents()).toEqual(Array(2).fill(hasTouch?{zh:'12.35亿',ja:'12.35億',en:'12.35 × 100M'}[language]:'1.23B'));
       expect(await account.locator('[data-manual-run]:visible').count()).toBe(6);
       const mode=hasTouch?'touch':'mouse';
+      const original=host.rows[1].label;
+      const routing=await account.locator('[data-route-toggle]').elementHandle();
+      for(const [index,method] of ['html','probe','candy','fingerprint','dog','ciallo'].entries()){
+        await page.setViewportSize({width:[360,707,1008,1242,1440,1920][index],height:820});
+        const button=await account.locator('[data-manual-run="'+method+'"]').elementHandle();
+        await button.focus();
+        const label=index===5?original:'refresh-'+index;
+        host.rows[1].label=label;
+        await page.locator('[data-page=accounts]').evaluate(node=>node.click());
+        await page.locator('[data-account="B"] [data-open-account]').filter({hasText:label}).waitFor();
+        expect(await button.evaluate(node=>node.isConnected && document.activeElement===node && node.getBoundingClientRect().width>0),method).toBe(true);
+        await button.dispose();
+        expect(await routing.evaluate(node=>node.isConnected && node===node.closest('tr').querySelector('[data-route-toggle]'))).toBe(true);
+      }
+      await routing.dispose();
       for(const width of sizes){
         await page.setViewportSize({width,height:820});
         expect(await page.evaluate(checkAccounts),mode+' accounts '+width).toEqual([]);
@@ -162,7 +195,8 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
       await editor.fill('1000');
       expect((await metric.boundingBox()).width).toBe(before.width);
       await editor.press('Escape');
-      expect((await metric.boundingBox()).width).toBe(before.width);
+      expect(await metric.locator('input').count()).toBe(0);
+      expect(await metric.evaluate(node=>node.style.inlineSize)).toBe('');
       await account.locator('[data-open-account]').click();
       for(const panel of ['detail','history']){
         if(panel==='history')await page.locator('[data-page=history]').click();

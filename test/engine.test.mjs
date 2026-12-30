@@ -31,6 +31,55 @@ test('修改静置时长按原起点重算，静置引起的排期同步更新',
   }finally{await engine.stop();db.close();}
 });
 
+test('账号选择的集合差、规则修订、去重和冲突回滚与参考模型一致',async()=>{
+  const db=openStore(':memory:'),engine=new Engine(db,new FakeHost());
+  try{
+    const catalog=await engine.reload();
+    const expected=new Map();
+    const rows=()=>db.query('SELECT account_key AS key,selected,rule_rev AS rev FROM rules ORDER BY account_key').all();
+    let revision=1;
+    for(const previous of [0,1,2,3])for(const next of [0,1,2,3])for(const mask of [previous,next]){
+      const keys=['B','A'].filter((_,index)=>mask & (1<<index));
+      const before=rows();
+      expect(()=>selectAccounts(db,revision-1,keys,catalog)).toThrow('revision_conflict');
+      expect(()=>selectAccounts(db,revision,[...keys,'missing'],catalog)).toThrow('invalid_selection');
+      expect(rows()).toEqual(before);
+      const result=selectAccounts(db,revision,keys.concat(keys),catalog);
+      expect(result.selectedKeys).toEqual(keys);
+      expect(result.configRev).toBe(++revision);
+      for(const key of ['A','B']){
+        const prior=expected.get(key),selected=Number(keys.includes(key));
+        if(prior || selected)expected.set(key,{key,selected,rev:prior?prior.rev+Number(prior.selected!==selected):1});
+      }
+      expect(rows()).toEqual([...expected.values()].sort((left,right)=>left.key.localeCompare(right.key)));
+    }
+  }finally{await engine.stop();db.close()}
+});
+
+test('批量提交按首次出现顺序去重，失败整体回滚，同请求复用首次结果',async()=>{
+  for(const mode of ['html','quality'])for(let mask=0;mask<16;mask++){
+    const db=openStore(':memory:'),engine=new Engine(db,new FakeHost());
+    try{
+      const catalog=await engine.reload();
+      selectAccounts(db,1,['A','B'],catalog,engine.now());
+      const accountKeys=Array.from({length:4},(_,index)=>mask & (1<<index)?'B':'A');
+      const command={source:'batch',mode,requestId:'submit',accountKeys};
+      for(const invalid of [[],['A','missing'],['B',null],['A',2]]){
+        expect(()=>engine.submit({...command,accountKeys:invalid})).toThrow('invalid_selection');
+        expect(db.query('SELECT count(*) AS count FROM jobs').get().count).toBe(0);
+        expect(db.query('SELECT count(*) AS count FROM commands').get().count).toBe(0);
+      }
+      const reply=engine.submit(command);
+      expect(engine.submit(command)).toEqual(reply);
+      const rows=db.query('SELECT job_id,account_key,options_json FROM jobs ORDER BY rowid').all();
+      expect(rows.map(row=>row.account_key)).toEqual([...new Set(accountKeys)]);
+      expect(rows.map(row=>row.job_id)).toEqual(reply.jobIds);
+      for(const row of rows)expect(JSON.parse(row.options_json)).toMatchObject({model:'gpt-test',effort:'medium'});
+      expect(()=>engine.submit({...command,accountKeys:['B']})).toThrow('request_conflict');
+    }finally{await engine.stop();db.close()}
+  }
+});
+
 test('订阅采用同账号最新有档位的额度读数，缺失或迟到的读数不覆盖它',async()=>{
   const db=openStore(':memory:');
   const engine=new Engine(db,new FakeHost());

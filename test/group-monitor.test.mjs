@@ -190,14 +190,25 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     }
     await page.locator('[data-page=accounts]').click();
     await page.locator('[data-account="A"] .qo-route-detail').filter({hasText:'使用中'}).waitFor();
-    const queued=page.locator('[data-account="B"] .qo-route-detail');
-    await queued.filter({hasText:'排队 1 ·'}).waitFor();
-    await page.locator('[data-account="D"] .qo-route-detail').filter({hasText:'排队 2 ·'}).waitFor();
+    const queued=page.locator('[data-account="B"] .qo-route-queue');
+    await queued.filter({hasText:/^排队 1$/}).waitFor();
+    await page.locator('[data-account="D"] .qo-route-queue').filter({hasText:/^排队 2$/}).waitFor();
     await page.locator('[data-account="C"] .qo-route-detail').filter({hasText:'使用中'}).waitFor();
+    for(const width of [320,390,1280]){
+      await page.setViewportSize({width,height:780});
+      expect(await page.locator('[data-account="D"]').evaluate(row=>{
+        const toggle=row.querySelector('.qo-route-toggle').getBoundingClientRect();
+        const queue=row.querySelector('.qo-route-queue')?.getBoundingClientRect();
+        const route=row.querySelector('.qo-cell-route').getBoundingClientRect();
+        return !!queue && queue.left>=toggle.right+2 && queue.right<=route.right+1 &&
+          Math.abs(queue.top+queue.height/2-(toggle.top+toggle.height/2))<1;
+      }),`queue beside toggle ${width}px`).toBe(true);
+    }
     await queued.click({button:'right'});
     await page.getByText('排队下移',{exact:true}).click();
-    await queued.filter({hasText:'排队 2 ·'}).waitFor();
-    await page.locator('[data-account="D"] .qo-route-detail').filter({hasText:'排队 1 ·'}).waitFor();
+    await queued.filter({hasText:/^排队 2$/}).waitFor();
+    await page.locator('[data-account="D"] .qo-route-queue').filter({hasText:/^排队 1$/}).waitFor();
+    expect((await page.locator('.qo-route-detail').allTextContents()).join(' ')).not.toContain('满血待用');
     await page.locator('[data-page=settings]').click();
     await page.locator('[data-setting-panel=qo-detection-panel]').click();
     expect(await page.locator('[name=detectionConcurrency]').isVisible()).toBe(false);

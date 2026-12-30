@@ -81,7 +81,7 @@ export function changeGroup(db,command,settings,now) {
     }
   }
   if(affected.length || autoChanged.length){restoreImportDue(db);recalculateCycles(db,settings,now);}
-  db.exec('UPDATE app_state SET config_rev=config_rev+1');
+  db.exec('UPDATE app_state SET config_rev=config_rev+1,routing_rev=routing_rev+1');
   return {groups:listGroups(db)};
 
   function members(){return db.query('SELECT account_key FROM group_members WHERE group_id=?').all(id).map(row=>row.account_key);}

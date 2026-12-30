@@ -7,6 +7,28 @@ import {runInNewContext} from 'node:vm';
 import {startService} from '../src/http/service.mjs';
 import {FakeHost} from './support/fakes.mjs';
 
+test('自动配置换号等待，保留自定义值和端口，失败不阻止进入',async()=>{
+  const boot=readFileSync(new URL('../page/boot.js',import.meta.url),'utf8');
+  for(const timeout of [undefined,30000,15000,60000,300000]){
+    let options={port:4567,extra:true,gatewayTimeoutMs:timeout};
+    const writes=[],navigations=[];
+    const bridge={get:async()=>options,set:async value=>{writes.push(value);return options=value;}};
+    const sandbox={URL,setTimeout,clearTimeout,window:{magpie:{ready:Promise.resolve({}),options:bridge}},
+      document:{baseURI:'https://example.test/',querySelector:()=>({addEventListener(){}})},
+      location:{replace:href=>navigations.push(href)}};
+    runInNewContext(boot,sandbox);await Bun.sleep(10);
+    await sandbox.openQualityOps();
+    const upgrade=timeout==null || timeout===30000;
+    expect(writes.length).toBe(upgrade?1:0);
+    expect(options).toEqual({port:4567,extra:true,gatewayTimeoutMs:upgrade?60000:timeout});
+    expect(navigations).toHaveLength(2);
+    if(timeout==null){
+      options.gatewayTimeoutMs=30000;bridge.set=async()=>{throw Error('busy');};
+      await sandbox.openQualityOps();expect(navigations).toHaveLength(3);
+    }
+  }
+});
+
 for(const stage of ['宿主','设置'])test(stage+'无响应时提示超时，重连后忽略迟到的结果',async()=>{
   const boot=readFileSync(new URL('../page/boot.js',import.meta.url),'utf8');
   const stalled=Promise.withResolvers(),navigations=[];

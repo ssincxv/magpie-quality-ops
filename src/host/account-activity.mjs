@@ -12,13 +12,18 @@ function outputSpeed(route){
   return Math.round(tokens*10000/duration)/10;
 }
 
-export function accountActivity(routes,accounts,now){
-  const identities=new Map(),activity=new Map();
+export function uniqueUsers(accounts,oauthOnly=false){
+  const identities=new Map();
   for(const {provider,kind,user,accountKey} of accounts){
-    if(provider!=='codex' || kind!=='oauth' || typeof user!=='string' || !user)continue;
+    if(typeof user!=='string' || !user || oauthOnly && (provider!=='codex' || kind!=='oauth'))continue;
     const identity=user.toLowerCase();
     identities.set(identity,identities.has(identity)?null:accountKey);
   }
+  return identities;
+}
+
+export function accountActivity(routes,accounts,now){
+  const identities=uniqueUsers(accounts,true),activity=new Map();
   for(const route of routes){
     if(route.canceled)continue;
     const attempt=route.tries?.at(-1);

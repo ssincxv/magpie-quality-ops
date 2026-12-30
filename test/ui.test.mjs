@@ -1,6 +1,6 @@
 import { test,expect } from 'bun:test';
 import { chromium } from 'playwright-core';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startService } from '../src/http/service.mjs';
@@ -9,6 +9,75 @@ import { FakeHost } from './support/fakes.mjs';
 import {openStore} from '../src/db/open.mjs';
 import {saveSettings,syncAccounts} from '../src/db/catalog.mjs';
 import {appendHistory} from '../src/db/records.mjs';
+
+test('探针评分图标复用、变分动效、缺测断线及键盘读数',async()=>{
+  const host=new FakeHost(),values=new Map();
+  host.verifyManagementKey=async()=>{};
+  const store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
+  const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
+  const directory=mkdtempSync(join(tmpdir(),'probe-chart-'));
+  const service=startService({port,application:{directory,host,store}});
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:browserPath(),headless:true,chromiumSandbox:true});
+    const page=await browser.newPage({reducedMotion:'no-preference',colorScheme:'light',viewport:{width:1440,height:900}});
+    page.setDefaultTimeout(5500);
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    let value=87;
+    const hour=3600000,end=Math.floor(Date.now()/hour)*hour;
+    const trend=Array.from({length:168},(_,index)=>({at:end-(167-index)*hour,score:index===90?null:Math.round(78+10*Math.sin(index/8)+6*Math.cos(index/2))}));
+    trend[0].score=0;trend[167].score=100;
+    const data={model:'gpt-test',summary:{score:87,grade:'A',hits:18,valid:20,total:22,replies:21,latency:842,ciallo:1},
+      trend,samples:Array.from({length:6},(_,index)=>({at:end-index*hour,kind:index%2?'ciallo':'dog',hit:index===2?0:1,ms:780+index*23}))};
+    await page.route('**/api/overview',async route=>{
+      const response=await route.fetch(),payload=await response.json();
+      Object.assign(payload.accounts[0],{quality:'healthy',monitorScore:value});
+      await route.fulfill({response,json:payload});
+    });
+    await page.route('**/api/monitor?*',route=>route.fulfill({json:data}));
+    await page.goto('http://127.0.0.1:'+port);
+    await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
+    const badge=page.locator('[data-monitor="A"]'),number=badge.locator('.qo-probe-score');
+    await number.waitFor();
+    expect(await number.textContent()).toBe('87');
+    expect(await number.evaluate(node=>getComputedStyle(node,'::before').maskImage)).toContain('probe-score.png');
+    const handle=await number.elementHandle();
+    await badge.focus();
+    const change=async next=>{
+      value=next;
+      await page.locator('[data-page=accounts]').evaluate(node=>node.click());
+      await page.waitForFunction(next=>document.querySelector('[data-monitor="A"] .qo-probe-score')?.dataset.score===String(next),next);
+    };
+    await change(92);
+    expect(await handle.evaluate(node=>node.isConnected && node.parentElement===document.activeElement && node.getAnimations().length>0)).toBe(true);
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await handle.evaluate(node=>Promise.all(node.getAnimations().map(animation=>animation.finished)));
+    await change(87);
+    expect(await handle.evaluate(node=>node.getAnimations().length)).toBe(0);
+    const preview=process.env.QUALITY_OPS_LAYOUT_PREVIEWS;
+    if(preview){mkdirSync(preview,{recursive:true});await page.locator('[data-account="A"]').screenshot({path:join(preview,'probe-row.png')});}
+    await badge.click();
+    const dialog=page.locator('dialog.qo-monitor'),chart=dialog.getByRole('slider');
+    await chart.waitFor();
+    expect(await dialog.textContent()).not.toContain('仅供观察');
+    expect(await chart.getAttribute('aria-valuemax')).toBe('167');
+    for(const path of await chart.locator('path').all())expect((await path.getAttribute('d')).split('M')).toHaveLength(3);
+    await chart.press('Home');expect(await chart.getAttribute('aria-valuetext')).toContain('0 分');
+    await chart.press('ArrowRight');expect(await chart.getAttribute('aria-valuenow')).toBe('2');
+    await chart.press('End');expect(await chart.getAttribute('aria-valuetext')).toContain('100 分');
+    for(const width of [1440,320]){
+      await page.setViewportSize({width,height:850});await page.emulateMedia({colorScheme:width===320?'dark':'light'});
+      await chart.hover({position:{x:80,y:50}});
+      expect(await chart.locator('.qo-probe-grid span').evaluateAll(nodes=>nodes.every(node=>node.offsetHeight<24 && node.getBoundingClientRect().left>0))).toBe(true);
+      expect(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+      if(preview)await dialog.screenshot({path:join(preview,'probe-'+width+'.png')});
+    }
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+    data.trend=[];await badge.click();await dialog.locator('.qo-probe-empty').waitFor();
+    expect(errors).toEqual([]);
+  }finally{await browser?.close();await service.stop();rmSync(directory,{recursive:true,force:true})}
+},35000);
 
 test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响截图',async()=>{
   const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
@@ -51,6 +120,7 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     await monitor.locator('[data-sample=dog]').waitFor({timeout:4000});
     await monitor.locator('[data-check=deep]').click();
     await monitor.locator('[data-deep-result]').waitFor({timeout:4000});
+    expect(await monitor.locator('[data-deep-result]').textContent()).toContain('回复 20 / JSON 有效 0 / 正确 0');
     await page.keyboard.press('Escape');
     await page.locator('[data-account="A"] [data-manual-run=html]').click();
     const thumbnail=page.locator('[data-account="A"] [data-open-gallery]');
@@ -96,6 +166,8 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
       const saved=page.waitForResponse(response=>response.url().endsWith('/api/settings') && response.ok() && response.request().postDataJSON()?.patch?.monitorEnabled===(value==='short'));
       await modePicker.selectOption(value);
       expect((await (await saved).json()).settings.monitorEnabled).toBe(value==='short');
+      await page.locator('[name=detectionMode]:enabled').waitFor({state:'attached',timeout:5000});
+      expect(await modePicker.inputValue()).toBe(value);
     };
     await chooseMode('short');
     expect(await page.locator('[data-group-rows]').isVisible()).toBe(false);
@@ -1059,10 +1131,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.26'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.27'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.26 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.27 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

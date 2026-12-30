@@ -36,7 +36,9 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     const account=engine.catalog.find(entry=>entry.accountKey===key) ?? await host.readRouting(key).catch(()=>null);
     if(signal.aborted)return;
     if(!account) {db.query('UPDATE accounts SET quota_check_at=? WHERE account_key=?').run(time+60000,key);continue;}
-    const snapshot=await host.eligibility(account,settings.model,{refresh:!!candidate || prior.includes('quota') || prior.includes('limit'),quotaSince:quotaHeldSince(db,key)}).catch(()=>null);
+    const serving=single && row.observed_on===1 && !row.import_pending;
+    const refresh=!!candidate || serving || prior.includes('quota') || prior.includes('limit');
+    const snapshot=await host.eligibility(account,settings.model,{refresh,quotaSince:quotaHeldSince(db,key)}).catch(()=>null);
     if(signal.aborted)return;
     if(!snapshot){
       db.query(`UPDATE accounts SET quota_check_at=?,limit_check_at=CASE WHEN limit_check_at<=? THEN ? ELSE limit_check_at END
@@ -49,7 +51,7 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
         !actual?.present || actual.intent_rev!==row.intent_rev || actual.risk_rev!==row.risk_rev ||
         db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state='running'").get(key))return;
       const readAt=snapshot.quota?.report?.readAt;
-      if(Number.isFinite(readAt) && readAt<engine.statusByKey.get(key)?.quotaReadAt){
+      if(Number.isFinite(readAt) && (readAt>engine.now() || readAt<engine.statusForQuota(key,snapshot.quota)?.quotaReadAt)){
         db.query('UPDATE accounts SET quota_check_at=?,limit_check_at=CASE WHEN limit_check_at<=? THEN ? ELSE limit_check_at END WHERE account_key=?').run(time+5000,time,time+5000,key);
         return;
       }
@@ -65,7 +67,7 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
       if(full && settings.quotaProtection) changed=!!db.query("INSERT OR IGNORE INTO holds VALUES (?,'quota',?,?)").run(key,rule.rule_id,time).changes;
       if(available)changed=!!db.query("DELETE FROM holds WHERE account_key=? AND reason='quota'").run(key).changes || changed;
       if(snapshot.cooldown==='active') changed=!!db.query("INSERT OR IGNORE INTO holds VALUES (?,'limit',?,?)").run(key,rule.rule_id,time).changes || changed;
-      if(candidate && ready && actual.quality==='healthy' && prior.includes('limit')){
+      if((candidate || serving && actual.manual==='manual_on') && ready && actual.quality==='healthy' && prior.includes('limit')){
         changed=!!db.query("DELETE FROM holds WHERE account_key=? AND reason='limit'").run(key).changes || changed;
       }
       const nextQuota=Math.min(time+60000,...windows.filter(win=>full && win.resetAt>time).map(win=>win.resetAt));

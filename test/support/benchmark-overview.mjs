@@ -1,10 +1,14 @@
-import {openStore} from '../../src/db/open.mjs';
-import {syncAccounts} from '../../src/db/catalog.mjs';
-import {apiHandler} from '../../src/http/routes.mjs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {FakeHost} from './fakes.mjs';
 import {createHash} from 'node:crypto';
 
 const [accountCount=500,actionsPerAccount=200]=process.argv.slice(2,4).map(Number);
+const root=process.argv[4];
+const source=root && !root.startsWith('--')?pathToFileURL(resolve(root,'src')+'/'):new URL('../../src/',import.meta.url);
+const {openStore}=await import(new URL('db/open.mjs',source).href);
+const {syncAccounts}=await import(new URL('db/catalog.mjs',source).href);
+const {apiHandler}=await import(new URL('http/routes.mjs',source).href);
 const indexed=!process.argv.includes('--without-indexes');
 const db=openStore(':memory:');
 const host=new FakeHost(),now=()=>Date.UTC(2026,11,3);

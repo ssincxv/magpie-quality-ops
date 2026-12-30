@@ -1,6 +1,6 @@
 import { expect,test } from 'bun:test';
 import { openStore,withWrite } from '../src/db/open.mjs';
-import { listHistory,listPictures,appendHistory,savePicture,clearKind,hideBatch,undoBatch } from '../src/db/records.mjs';
+import { listHistory,listPictures,appendHistory,savePicture,clearKind,hideBatch,undoBatch,expireDeletions,storeAccountSpeeds,prunePictures } from '../src/db/records.mjs';
 import { getSettings,saveSettings,selectAccounts } from '../src/db/catalog.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
 import { Engine } from '../src/runtime/engine.mjs';
@@ -45,6 +45,146 @@ async function fixture(){
   }
   return {db,engine,clock,options,append};
 }
+
+test('图片按年龄及账号截断，隐藏、撤回、改限和回滚均遵循同一参考模型',async()=>{
+  const {db,engine,clock}=await fixture();
+  const now=clock.now(),cutoff=now-7*86400000;
+  const add=db.query(`INSERT INTO pictures(picture_id,account_key,captured_at,source,model,effort,width,height,webp)
+    VALUES(?,?,?,'manual','test','high',1,1,X'ff')`);
+  const read=()=>db.query('SELECT picture_id FROM pictures ORDER BY picture_id').all().map(row=>row.picture_id);
+  const change=count=>saveSettings(db,db.query('SELECT config_rev FROM app_state').get().config_rev,{imageLimit:count},now);
+  const ids=items=>items.map(row=>row.id).sort();
+  const top=(items,count)=>['A','B'].flatMap(key=>items.filter(row=>row.key===key)
+    .sort((left,right)=>right.time-left.time || right.id.localeCompare(left.id)).slice(0,count));
+  try{
+    for(let mask=0;mask<32;mask++)for(const limit of [1,2,4]){
+      clearKind(db,'image');
+      const rows=['A','B'].flatMap(key=>[cutoff-1,cutoff,now,now,now-1].map((time,index)=>({key,time,id:key+index,hidden:!!(mask & (1<<index))})));
+      for(const row of rows)add.run(row.id,row.key,row.time);
+      const hidden=rows.filter(row=>row.hidden).map(row=>row.id);
+      const batch=hidden.length && hideBatch(db,'image',hidden,null,now);
+      const retained=rows.filter(row=>row.time>=cutoff);
+      const visible=top(retained.filter(row=>!row.hidden),2);
+      const masked=retained.filter(row=>row.hidden);
+      expect(()=>withWrite(db,()=>{prunePictures(db,now);throw Error('rollback')})).toThrow('rollback');
+      expect(read()).toEqual(ids(rows));
+      withWrite(db,()=>prunePictures(db,now));
+      expect(read()).toEqual(ids([...masked,...visible]));
+      change(limit);
+      if(batch){
+        const restored=undoBatch(db,batch.batchId,now);
+        expect(restored.restored).toBe(top([...masked,...visible],limit).filter(row=>row.hidden).length);
+      }
+      withWrite(db,()=>prunePictures(db,now));
+      expect(read()).toEqual(ids(top([...masked,...visible],limit)));
+      change(2);
+    }
+  }finally{await engine.stop();db.close()}
+});
+
+test('稀疏 TPS 更新只接受严格更新的时间，迟到、重复及空值不覆盖',async()=>{
+  const {db,engine}=await fixture();
+  try{
+    const expected=new Map();
+    for(let step=0;step<256;step++){
+      const key=step%3?'A':'B',at=step*19%71;
+      const measurement=step%5?{at,model:'test-'+step,tps:step+1}:null;
+      storeAccountSpeeds(db,new Map([[key,{measurement}]]));
+      if(measurement && (!expected.has(key) || at>expected.get(key).at))expected.set(key,measurement);
+      for(const account of ['A','B']){
+        expect(db.query('SELECT measured_at AS at,model,tps FROM account_speeds WHERE account_key=?').get(account)).toEqual(expected.get(account)??null);
+      }
+    }
+  }finally{await engine.stop();db.close()}
+});
+
+test('撤回与到期互斥，清理不提前删除其他批次且不连带删除截图',async()=>{
+  const {db,engine,clock,append,options}=await fixture();
+  try{
+    for(const offset of [-1,0,1])for(const undo of [true,false]){
+      const job=append(1);append(2);
+      const now=clock.now();
+      savePicture(db,job,image,options,now,job.job_id);
+      const first=hideBatch(db,'history',['run-1','run-1'],'A',now);
+      const second=hideBatch(db,'history',['run-2'],'A',now+2);
+      const time=first.expiresAt+offset;
+      if(undo && offset<0)expect(undoBatch(db,first.batchId,time).restored).toBe(1);
+      if(undo && offset>=0)expect(()=>undoBatch(db,first.batchId,time)).toThrow('undo_expired');
+      expireDeletions(db,time);expireDeletions(db,time);
+      expect(undoBatch(db,second.batchId,time).restored).toBe(1);
+      expect(listHistory(db).total).toBe(undo && offset<0?2:1);
+      expect(listPictures(db,'A')).toHaveLength(1);
+      expect(listPictures(db,'A')[0].run_id).toBe(offset<0?'run-1':null);
+      expect(db.query('PRAGMA foreign_key_check').all()).toEqual([]);
+      clearKind(db,'image');clearKind(db,'history');
+    }
+  }finally{await engine.stop();db.close()}
+});
+
+test('取消和中断只可回写同一历史代次，清理图片独立',async()=>{
+  for(const reason of ['job_cancelled','fixture_interruption'])for(const source of ['manual','batch'])for(let mask=0;mask<8;mask++){
+    const {db,engine}=await fixture();
+    try{
+      const gate=Promise.withResolvers();
+      engine.run=()=>gate.promise;
+      engine.submit({source,mode:'quality',accountKey:source==='manual'?'A':undefined,requestId:'fixture'});
+      engine.fillSlots();expect(engine.running.size).toBe(1);
+      for(const [bit,kind] of ['history','image','history'].entries())if(mask & (1<<bit))clearKind(db,kind);
+      gate.reject(Error(reason));await Promise.all(engine.running);
+      expect(db.query('SELECT state FROM jobs').get().state).toBe(reason==='job_cancelled'?'cancelled':'interrupted');
+      expect(listHistory(db).total).toBe(mask & 5?0:1);
+    }finally{await engine.stop();db.close()}
+  }
+});
+
+test('历史分页等价于可见记录的分类过滤、排序和切片',async()=>{
+  const {db,engine,clock,append}=await fixture();
+  const kinds=['pass','fail','limit','unknown','skip','html'];
+  try{
+    const model=Array.from({length:37},(_,index)=>{
+      const category=kinds[index%kinds.length];
+      return {id:append(index,category).job_id,category};
+    }).reverse();
+    const hidden=model.filter((_,index)=>index%3===0).map(row=>row.id);
+    const batch=hideBatch(db,'history',hidden,null,clock.now());
+    for(const restored of [false,true]){
+      if(restored)undoBatch(db,batch.batchId,clock.now());
+      for(let mask=0;mask<64;mask++){
+        const types=kinds.filter((_,bit)=>mask & (1<<bit)).reverse();
+        const expected=model.filter(row=>types.includes(row.category) && (restored || !hidden.includes(row.id)));
+        for(const page of [1,2,99]){
+          const result=listHistory(db,{types:types.concat(types),page});
+          const current=Math.min(page,Math.max(1,Math.ceil(expected.length/10)));
+          expect([result.total,result.page]).toEqual([expected.length,current]);
+          expect(result.items.map(row=>row.run_id)).toEqual(expected.slice((current-1)*10,current*10).map(row=>row.id));
+        }
+      }
+      expect(listHistory(db,{key:'B'}).total).toBe(0);
+      expect(listHistory(db,{source:'event'}).total).toBe(0);
+      expect(listHistory(db,{from:clock.now()}).total).toBe(0);
+    }
+  }finally{await engine.stop();db.close()}
+});
+
+test('同毫秒历史正反翻页等价，缺项撤回必须整体回滚',async()=>{
+  const {db,engine,clock,append}=await fixture();
+  try{
+    const ids=Array.from({length:103},(_,index)=>append(index).job_id).sort().reverse();
+    db.exec('UPDATE history SET finished_at=1');
+    for(const size of [10,20,50])for(let offset=0;offset<ids.length;offset+=size){
+      const result=listHistory(db,{size,page:1+offset/size});
+      expect(result.items.map(row=>row.run_id)).toEqual(ids.slice(offset,offset+size));
+    }
+    for(const count of [2,5,20]){
+      const selected=ids.splice(0,count);
+      const batch=hideBatch(db,'history',selected,null,clock.now());
+      db.query('DELETE FROM history WHERE run_id=?').run(selected[0]);
+      expect(()=>undoBatch(db,batch.batchId,clock.now())).toThrow('undo_expired');
+      expect(listHistory(db).total).toBe(ids.length);
+      expect(db.query('SELECT count(*) AS hidden FROM history WHERE deleted_by=?').get(batch.batchId).hidden).toBe(count-1);
+    }
+  }finally{await engine.stop();db.close()}
+});
 
 test('51 条历史按日期、账号和结果分页，跨页删除一次撤回',async()=>{
   const {db,engine,clock,append}=await fixture();

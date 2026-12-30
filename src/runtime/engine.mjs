@@ -29,7 +29,7 @@ export class Engine {
     this.epoch=withWrite(db,()=>{
       db.exec(`UPDATE app_state SET worker_epoch=worker_epoch+1,paused=0;
         UPDATE accounts SET owner='uncertain' WHERE account_key IN (SELECT account_key FROM route_actions WHERE status='sent');
-        UPDATE route_actions SET status='uncertain',reason_code='restart_before_ack' WHERE status='sent';
+        UPDATE route_actions SET status='uncertain',dispatch_reason=coalesce(dispatch_reason,reason_code),reason_code='restart_before_ack' WHERE status='sent';
         UPDATE route_actions SET status='queued' WHERE status='prepared';
         UPDATE rules SET count401=0,revoked_epoch=NULL WHERE rule_id IN (SELECT rule_id FROM jobs WHERE state='running');
         UPDATE jobs SET state='interrupted',lease_until=NULL WHERE state='running';`);
@@ -70,15 +70,26 @@ export class Engine {
     this.probeDisabled=!!db.query("SELECT 1 FROM attempts WHERE item='probe' AND result='budget_violation' LIMIT 1").get();
   }
 
-  updateAccountStatus(key,snapshot){
+  statusForQuota(key,quota){
     const previous=this.statusByKey.get(key);
+    const now=this.now(),readAt=quota?.report?.readAt;
+    if(previous?.quotaReadAt>now && Number.isFinite(readAt) && readAt<=now && now-readAt<=60000){
+      const {quotaReadAt,quota:oldQuota,resetCredits,subscription,...status}=previous;
+      if(subscription?.readAt<=now)status.subscription=subscription;
+      return status;
+    }
+    return previous;
+  }
+
+  updateAccountStatus(key,snapshot){
+    const previous=this.statusForQuota(key,snapshot.quota);
     const report=snapshot.quota?.report;
+    const previousRead=previous?.quotaReadAt;
+    const outdated=Number.isFinite(report?.readAt) && (report.readAt>this.now() || report.readAt<previousRead);
     let subscription=previous?.subscription;
-    if(report?.plan && Number.isFinite(report.readAt) && (!subscription || report.readAt>=subscription.readAt)){
+    if(!outdated && report?.plan && Number.isFinite(report.readAt) && (!subscription || report.readAt>=subscription.readAt)){
       subscription={plan:report.plan,readAt:report.readAt,paidUntil:report.plan.trim().toLowerCase()==='free'?null:report.paidUntil??null};
     }
-    const previousRead=previous?.quotaReadAt;
-    const outdated=Number.isFinite(report?.readAt) && Number.isFinite(previousRead) && report.readAt<previousRead;
     const resetCredits=snapshot.login==='required'?null:report?.resets && !outdated?report.resets:previous?.resetCredits;
     this.statusByKey.set(key,{...previous,...snapshot,subscription,resetCredits,
       quota:outdated?previous.quota:(snapshot.quota??previous?.quota),
@@ -95,14 +106,18 @@ export class Engine {
     const loading=this.host.listAccounts().then(async listed=>{
       if (stopped()) throw Error('job_cancelled');
       const rows=syncAccounts(this.db,listed,this.host.instance ?? 'lab',protectedRouting,this.now());
-      resolveUncertain(this.db,listed,protectedRouting,this.now());
+      await resolveUncertain(this,listed,protectedRouting);
+      if(stopped())throw Error('job_cancelled');
       this.syncProviderPool?.(this.db,rows,this.now());
       this.catalog=rows;
-      if(this.host.quotaSnapshot && this.now()-this.quotaRead>=15000) {
+      if(this.host.quotaSnapshot && (this.quotaRead>this.now() || this.now()-this.quotaRead>=15000)) {
         this.quotaRead=this.now();
         const snapshot=await this.host.quotaSnapshot(rows).catch(()=>new Map());
         if(stopped())throw Error('job_cancelled');
         for(const [key,value] of snapshot)this.updateAccountStatus(key,value);
+        if(snapshot.size && getSettings(this.db).enabled){
+          try{this.host.sampleQuota?.(rows,this.statusByKey);}catch{this.host.trialError=true;}
+        }
       }
       return rows;
     }).finally(()=>{
@@ -118,40 +133,45 @@ export class Engine {
     if(!['manual','batch'].includes(source) || (source==='manual' ? !['html','candy','probe','fingerprint','quality'].includes(mode) : !['html','quality'].includes(mode))) throw Error('invalid_mode');
     if(groupRun!==undefined && (groupRun!==true || source!=='batch' || mode!=='quality' || !Array.isArray(accountKeys)))throw Error('invalid_group_run');
     return once(this.db,requestId,{source,mode,accountKey,accountKeys,groupRun},this.now(),()=>{
-      const available=this.db.query('SELECT account_key FROM rules JOIN accounts USING(account_key) WHERE selected=1 AND present=1').all().map(row=>row.account_key);
-      if(source==='batch' && accountKeys!==undefined && (!Array.isArray(accountKeys) || accountKeys.some(key=>!available.includes(key))))throw Error('invalid_selection');
-      const keys=source==='manual' ? [accountKey] : [...new Set(accountKeys??available)];
+      let keys=[accountKey];
+      if(source==='batch'){
+        const available='SELECT account_key FROM rules JOIN accounts USING(account_key) WHERE selected=1 AND present=1';
+        if(accountKeys===undefined)keys=this.db.query(available).all().map(row=>row.account_key);
+        else{
+          if(!Array.isArray(accountKeys))throw Error('invalid_selection');
+          keys=[...new Set(accountKeys)];
+          const selected=this.db.query(available+' AND account_key=?');
+          if(keys.some(key=>typeof key!=='string' || !selected.get(key)))throw Error('invalid_selection');
+        }
+      }
       if(!keys.length) throw Error('invalid_selection');
       const settings=getSettings(this.db);
       const now=this.now(),open=inAccountHours(settings,now);
-      for(const key of keys){
-        const account=getAccount(this.db,key);
-        if(!open && !account?.schedule_override)throw Error('outside_account_hours');
-      }
+      if(!open && keys.some(key=>!getAccount(this.db,key)?.schedule_override))throw Error('outside_account_hours');
       if(!settings.model && this.catalog.length){
         const selected=new Set(this.db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key));
         const targets=selected.size ? this.catalog.filter(account=>selected.has(account.accountKey)) : this.catalog;
         const suggestion=suggestedModel(targets);
-        if(suggestion.model)this.db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,policy_rev=policy_rev+1 WHERE singleton=1').run(JSON.stringify({...settings,...suggestion}));
-      }
-      let targets=keys;
-      if(mode==='quality'){
-        targets=keys.filter(key=>{
-          const plan=accountPlan(this.db,key,settings);
-          return plan.probe || plan.candy || plan.fingerprint;
-        });
-        if(!targets.length)throw Error('invalid_methods');
+        if(suggestion.model){
+          Object.assign(settings,suggestion);
+          this.db.query('UPDATE app_state SET settings_json=?,config_rev=config_rev+1,routing_rev=routing_rev+1,policy_rev=policy_rev+1 WHERE singleton=1').run(JSON.stringify(settings));
+        }
       }
       if(settings.singleAccount && source==='batch' && mode==='quality'){
         const order=new Map(this.single.rows(settings).map((row,index)=>[row.key,index]));
-        targets=targets.slice().sort((left,right)=>(order.get(left)??Infinity)-(order.get(right)??Infinity));
+        keys.sort((left,right)=>(order.get(left)??Infinity)-(order.get(right)??Infinity));
       }
-      return {requestId,jobIds:targets.map(key=>{
-        const shared=mergeManualJob(this.db,key,mode,requestId,now,source);
+      const jobIds=[];
+      for(const key of keys){
+        const plan=accountPlan(this.db,key,settings);
+        if(mode==='quality' && !plan.probe && !plan.candy && !plan.fingerprint)continue;
+        const shared=mergeManualJob(this.db,key,mode,requestId,now,source,plan);
         if(mode!=='html' || shared)this.db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=?
           AND state='queued' AND mode=? AND source='scheduled' AND job_id IS NOT ?`).run(now,key,mode==='html'?'html':'quality',shared);
-        return shared??enqueue(this.db,{key,source,mode,requestId,dedupe:`command:${requestId}:${key}`},now);
-      })};
+        jobIds.push(shared??enqueue(this.db,{key,source,mode,requestId,dedupe:`command:${requestId}:${key}`},now,plan));
+      }
+      if(!jobIds.length)throw Error('invalid_methods');
+      return {requestId,jobIds};
     });
   }
 
@@ -183,7 +203,7 @@ export class Engine {
           const plan=accountPlan(this.db,rule.account_key,settings);
           const enabled=plan.autoEnabled && (mode==='html' ? plan.htmlAuto : plan.probe||plan.candy||plan.fingerprint);
           const resting=mode==='quality' && !observing && settings.restEnabled && rule.rest_until>now;
-          const pending=this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND state IN ('queued','running') LIMIT 1`).get(rule.account_key,mode);
+          const pending=this.db.query(`SELECT 1 FROM jobs WHERE account_key=? AND mode=? AND (state='queued' OR state='running') LIMIT 1`).get(rule.account_key,mode);
           if(enabled && !resting && !pending) enqueue(this.db,{key:rule.account_key,source:'scheduled',mode,dedupe:`scheduled:${rule.rule_id}:${rule.rule_rev}:${mode}:${due}:${this.epoch}`},now);
           if(observing){
             if(enabled && !pending)this.db.query('UPDATE quality_observations SET next_at=? WHERE account_key=?').run(now+plan.observationMinutes*60000,rule.account_key);
@@ -211,7 +231,7 @@ export class Engine {
     const result=await runChecks({db,host:this.host,account,settings,items:options.items,before:original.quality,channel:options.channel,
       context:{manual:job.source==='manual' || job.source==='batch',html:job.mode==='html',restUntil:settings.restEnabled && !earlyRecovery ? original.rest_until:null,
         serving:settings.singleAccount && original.observed_on===1 && this.single.isCurrent(job.account_key),
-        latestStatus:()=>this.statusByKey.get(job.account_key),
+        latestStatus:quota=>this.statusForQuota(job.account_key,quota),
         probeDisabled:this.probeDisabled,quotaSince:quotaHeldSince(db,job.account_key)},
       now:this.now,signal,render:this.render,stillCurrent,
       reserve:item=>reserveAttempt(db,job,item,this.now()),
@@ -293,7 +313,7 @@ export class Engine {
         db.query('UPDATE rules SET next_html=? WHERE rule_id=? AND selected=1').run(finished+settingsNow.htmlMinutes*60000,job.rule_id);
         db.query("UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=? AND mode='html' AND source='scheduled' AND state='queued'").run(finished,job.account_key);
       }
-      if(settingsNow.singleAccount)this.single.finish(job,cycle,result,finished);
+      if(settingsNow.singleAccount)this.single.finish(job,cycle,result,finished,!!original.import_pending);
       if(cycle && result.category==='fail')for(const lease of this.single.leases)if(lease.key===job.account_key)lease.controller?.abort();
     });
   }
@@ -357,7 +377,7 @@ export class Engine {
       this.cancelStaleJobs();
       const signal=this.work.signal;
       const waitingForReserve=this.syncProviderPool && !this.db.query('SELECT 1 FROM accounts WHERE present=1 AND (observed_on=1 OR host_reserve=1)').get();
-      if(this.syncProviderPool && now-this.poolRead>=(waitingForReserve?2000:30000)){
+      if(this.syncProviderPool && (now<this.poolRead || now-this.poolRead>=(waitingForReserve?2000:30000))){
         this.poolRead=now;
         await this.reload();
         if(this.controller.signal.aborted)return;
@@ -384,9 +404,9 @@ export class Engine {
         if(signal.aborted)return;
         for(const {event,cursor} of events)consumeEvent(this.db,event,cursor,this.now());
       }
-      if(now-this.lastMaintenance>=3000) {
+      if(now<this.lastMaintenance || now-this.lastMaintenance>=3000) {
         expireDeletions(this.db,now);
-        withWrite(this.db,()=>prunePictures(this.db,now));
+        prunePictures(this.db,now);
         this.lastMaintenance=now;
       }
       this.fillSlots();
@@ -400,8 +420,7 @@ export class Engine {
         const observing=this.db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(key);
         try{
           const independent=action.origin==='user' || action.schedule_action || observing || action.reason_code==='reserve';
-          await dispatchAction(this.db,this.host,action,this.epoch,independent?this.controller.signal:signal,this.now,this.statusByKey,
-            (key,snapshot)=>this.updateAccountStatus(key,snapshot));
+          await dispatchAction(this,action,independent?this.controller.signal:signal);
         }
         finally{this.routingWrites.delete(key);}
         if(!action.desired_on && !this.loading && !this.controller.signal.aborted &&

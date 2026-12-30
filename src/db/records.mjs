@@ -10,14 +10,17 @@ const targetOf = kind => {
 };
 
 export function storeAccountSpeeds(db,activity){
-  const known=new Map(db.query('SELECT account_key,measured_at FROM account_speeds').all().map(row=>[row.account_key,row.measured_at]));
-  const newer=[...activity].filter(([key,{measurement}])=>measurement && measurement.at>(known.get(key)??-Infinity));
+  const known=db.query('SELECT measured_at FROM account_speeds WHERE account_key=?');
+  const newer=[];
+  for(const [key,{measurement}] of activity){
+    if(measurement && measurement.at>(known.get(key)?.measured_at??-Infinity))newer.push([key,measurement]);
+  }
   if(!newer.length)return;
   withWrite(db,()=>{
     const save=db.query(`INSERT INTO account_speeds(account_key,model,measured_at,tps) VALUES(?,?,?,?)
       ON CONFLICT(account_key) DO UPDATE SET model=excluded.model,measured_at=excluded.measured_at,tps=excluded.tps
       WHERE excluded.measured_at>account_speeds.measured_at`);
-    for(const [key,{measurement:{model,at,tps}}] of newer)save.run(key,model,at,tps);
+    for(const [key,{model,at,tps}] of newer)save.run(key,model,at,tps);
   });
 }
 
@@ -42,6 +45,7 @@ export function listHistory(db, {key=null, source=null, search='', aliasKeys=[],
     conditions.push(`finished_at${comparison}?`); params.push(bound);
     activeConditions.push(`run_at${comparison}?`);activeParams.push(bound);
   }
+  const allHistory=conditions.length===1 && categories.every(category=>visible.includes(category));
   if (!visible.length) conditions.push('0');
   else { conditions.push(`category IN (${visible.map(() => '?').join(',')})`); params.push(...visible); }
   const where=conditions.join(' AND ');
@@ -55,11 +59,17 @@ export function listHistory(db, {key=null, source=null, search='', aliasKeys=[],
   const table=timeline ? 'timeline':'history';
   const bindings=timeline ? [key,...params]:params;
   return db.transaction(() => {
-    const total=db.query(`${timeline} SELECT COUNT(*) AS total FROM ${table} WHERE ${where}`).get(...bindings).total;
+    const total=allHistory
+      ? db.query('SELECT (SELECT count(*) FROM history)-(SELECT count(*) FROM history WHERE deleted_by IS NOT NULL) AS total').get().total
+      : db.query(`${timeline} SELECT COUNT(*) AS total FROM ${table} WHERE ${where}`).get(...bindings).total;
     const current=Math.min(page,Math.max(1,Math.ceil(total/size)));
     const offset=(current-1)*size;
-    const items=db.query(`${timeline} SELECT * FROM ${table} WHERE ${where} ORDER BY finished_at DESC,run_id DESC LIMIT ? OFFSET ?`).all(...bindings,size,offset)
+    const count=Math.min(size,total-offset),remaining=total-offset-count;
+    const reverse=!timeline && remaining<offset;
+    const order=reverse?'finished_at,run_id':'finished_at DESC,run_id DESC';
+    const items=db.query(`${timeline} SELECT * FROM ${table} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...bindings,count,reverse?remaining:offset)
       .map(({evidence_json,...row}) => ({...row,evidence:JSON.parse(evidence_json)}));
+    if(reverse)items.reverse();
     const result={items,total,page:current,pageSize:size,first:total ? offset+1:0,last:total ? offset+items.length:0};
     if(!pending)return result;
     if(!visible.includes('html'))activeConditions.push("mode<>'html'");
@@ -99,11 +109,20 @@ export function listPictures(db,key) {
     WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC`).all(key);
 }
 export function prunePictures(db, now) {
-  const settings=getSettings(db);
-  db.query('DELETE FROM pictures WHERE captured_at<?').run(now-settings.imageDays*86400000);
-  db.query(`DELETE FROM pictures WHERE picture_id IN (SELECT picture_id FROM
-    (SELECT picture_id,row_number() OVER (PARTITION BY account_key ORDER BY captured_at DESC,picture_id DESC) AS rank
-    FROM pictures WHERE deleted_by IS NULL) WHERE rank>?)`).run(settings.imageLimit);
+  return withWrite(db,()=>{
+    const {imageDays,imageLimit}=getSettings(db);
+    db.query('DELETE FROM pictures WHERE captured_at<?').run(now-imageDays*86400000);
+    const {data_version}=db.query('PRAGMA main.data_version').get();
+    const checked=db.query('SELECT cap,version FROM picture_checked').get();
+    if(!checked || checked.cap!==imageLimit || checked.version!==data_version){
+      db.exec('INSERT OR IGNORE INTO picture_dirty SELECT DISTINCT account_key FROM pictures WHERE deleted_by IS NULL; DELETE FROM picture_checked');
+      db.query('INSERT INTO picture_checked VALUES(?,?)').run(imageLimit,data_version);
+    }
+    const trim=db.query(`DELETE FROM pictures WHERE picture_id IN (SELECT picture_id FROM pictures
+      WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT -1 OFFSET ?)`);
+    for(const {account_key} of db.query('SELECT account_key FROM picture_dirty').iterate())trim.run(account_key,imageLimit);
+    db.exec('DELETE FROM picture_dirty');
+  });
 }
 
 export function appendHistory(db,job,record,options) {
@@ -121,6 +140,7 @@ export function savePicture(db,job,image,options,finished,runId) {
 }
 
 export function expireDeletions(db,now) {
+  if(!db.query('SELECT 1 FROM deletions WHERE expires_at<=? LIMIT 1').get(now))return;
   return withWrite(db, () => {
     for (const {table} of Object.values(targets)) db.query(`DELETE FROM ${table} WHERE deleted_by IN (SELECT batch_id FROM deletions WHERE expires_at<=?)`).run(now);
     db.query('DELETE FROM deletions WHERE expires_at<=?').run(now);
@@ -142,14 +162,19 @@ export function undoBatch(db,batchId,now) {
   return withWrite(db, () => {
     const batch=db.query('SELECT * FROM deletions WHERE batch_id=?').get(batchId);
     if(!batch || now>=batch.expires_at) throw Error('undo_expired');
-    const {table,id,epoch}=targetOf(batch.target);
+    const {table,epoch}=targetOf(batch.target);
     if(appState(db)[epoch]!==batch.epoch) throw Error('undo_expired');
-    const hidden=db.query(`SELECT ${id} AS id FROM ${table} WHERE deleted_by=?`).all(batchId);
-    if(batch.target==='history' && hidden.length!==batch.item_count) throw Error('undo_expired');
-    db.query(`UPDATE ${table} SET deleted_by=NULL WHERE deleted_by=?`).run(batchId);
-    if(batch.target==='image') prunePictures(db,now);
-    const present=db.query(`SELECT 1 FROM ${table} WHERE ${id}=?`);
-    const restored=hidden.filter(row => present.get(row.id)).length;
+    const update=`UPDATE ${table} SET deleted_by=NULL WHERE deleted_by=?`;
+    let restored;
+    if(batch.target==='history'){
+      restored=db.query(update).run(batchId).changes;
+      if(restored!==batch.item_count)throw Error('undo_expired');
+    }else{
+      const hidden=db.query(update+' RETURNING picture_id').all(batchId);
+      prunePictures(db,now);
+      const present=db.query('SELECT 1 FROM pictures WHERE picture_id=?');
+      restored=hidden.filter(row=>present.get(row.picture_id)).length;
+    }
     db.query('DELETE FROM deletions WHERE batch_id=?').run(batchId);
     return {restored,retentionExcluded:batch.item_count-restored,serverNow:now};
   });

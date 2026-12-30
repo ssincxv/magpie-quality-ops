@@ -1,4 +1,4 @@
-:root{color-scheme:light dark}body{margin:0}*{box-sizing:border-box}[hidden]{display:none!important}
+﻿:root{color-scheme:light dark}body{margin:0}*{box-sizing:border-box}[hidden]{display:none!important}
 
   #quality-ops-plugin {
     container: quality-ops / inline-size;
@@ -86,21 +86,20 @@
     #quality-ops-plugin .qo-accounts-table :is(thead tr, tbody tr[data-account]) > :is(th, td):first-child { padding-inline-start: 10px; }
     #quality-ops-plugin .qo-accounts-table :is(thead tr, tbody tr[data-account]) > :is(th, td):last-child { padding-inline-end: 10px; }
     #quality-ops-plugin .qo-accounts-table thead th:first-child { width: 37px; min-width: 37px; }
-    #quality-ops-plugin .qo-accounts-table thead th:nth-child(2) { width: 1%; min-width: 210px; }
-    #quality-ops-plugin .qo-accounts-table thead th:nth-child(3) { width: 29%; min-width: 280px; }
-    #quality-ops-plugin .qo-accounts-table thead th:nth-child(4) { width: 8%; min-width: 80px; }
-    #quality-ops-plugin .qo-accounts-table thead th:nth-child(5) { width: 9%; }
+    #quality-ops-plugin .qo-accounts-table thead th:nth-child(2) { width: 1%; min-width: 184px; }
+    #quality-ops-plugin .qo-accounts-table thead th:nth-child(3) { width: 28%; min-width: 250px; }
+    #quality-ops-plugin .qo-accounts-table thead th:nth-child(4) { width: 9%; min-width: 126px; }
+    #quality-ops-plugin .qo-accounts-table thead th:nth-child(5) { width: 9%; min-width: 107px; }
     #quality-ops-plugin .qo-accounts-table thead th:nth-child(6) { width: 9%; min-width: 82px; }
-    #quality-ops-plugin .qo-accounts-table .qo-rest-heading { width: 16%; min-width: 155px; }
-    #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 18%; min-width: 244px; }
-    html:not(:lang(zh)) #quality-ops-plugin .qo-accounts-table thead th:last-child { min-width: 190px; }
+    #quality-ops-plugin .qo-accounts-table .qo-rest-heading { width: 14%; min-width: 140px; }
+    #quality-ops-plugin .qo-accounts-table thead th:last-child { width: 16%; min-width: 190px; }
     html:lang(en) #quality-ops-plugin .qo-route-toggle[data-check-required] span:last-child { white-space:normal; max-inline-size:5.5em; text-wrap:balance; }
     html:lang(ja) #quality-ops-plugin .qo-route-toggle[data-check-required] span:last-child { white-space:normal; max-inline-size:4em; text-wrap:balance; }
     #quality-ops-plugin .qo-accounts-table .qo-account-identity { grid-template-columns: 38px max-content; }
     #quality-ops-plugin .qo-accounts-table .qo-account-main {
-      --account-space: clamp(156px, min(100cqw - 1044px, 80cqw - 794px), 560px);
+      --account-space: clamp(148px, min(100cqw - 1068px, 80cqw - 800px), 560px);
       inline-size: max-content;
-      min-inline-size: min(204px, var(--account-space));
+      min-inline-size: min(158px, var(--account-space));
       max-inline-size: var(--account-space);
     }
     #quality-ops-plugin .qo-accounts-table .qo-model-activity { contain: inline-size; inline-size: 100%; }
@@ -166,21 +165,56 @@
   }
   #quality-ops-plugin .qo-accounts-table { --qo-route-control-height: 31px; }
   #quality-ops-plugin .qo-quality-control { display: flex; align-items: center; min-height: var(--qo-route-control-height); }
-  #quality-ops-plugin .qo-monitor-link { display:grid; grid-template-rows:1fr auto 1fr; justify-items:center; max-width:100%; padding:0; background:none; border:none; color:var(--qo-muted); cursor:pointer; }
-  #quality-ops-plugin .qo-monitor-link img { grid-row:2; cursor:pointer; }
-  #quality-ops-plugin .qo-monitor-link span { grid-row:3; font-size:11px; line-height:15px; white-space:nowrap; }
-  #quality-ops-plugin .qo-monitor-link:hover span { color:var(--qo-focus); text-decoration:underline; }
-  #quality-ops-plugin dialog.qo-monitor { width:500px; overflow-wrap:anywhere; font-size:13px; }
-  #quality-ops-plugin .qo-monitor :is(h3,h4) { margin:0; font-weight:550; }
-  #quality-ops-plugin .qo-monitor-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(78px,1fr)); gap:10px; padding:12px; background:var(--qo-soft); border-radius:10px; margin:12px 0 16px; }
-  #quality-ops-plugin .qo-monitor-stats strong { display:block; margin-top:4px; font-variant-numeric:tabular-nums; }
-  #quality-ops-plugin .qo-monitor-chart { display:flex; align-items:end; gap:1px; height:70px; margin-top:8px; border-bottom:1px solid var(--qo-line); background:linear-gradient(transparent 49%,var(--qo-line) 50%,transparent 51%); }
-  #quality-ops-plugin .qo-monitor-chart [role=img] { flex:1; max-width:16px; border-radius:3px 3px 0 0; background:var(--qo-focus); }
-  #quality-ops-plugin .qo-monitor-axis { color:var(--qo-muted); font-size:11px; margin-top:4px; }
+  #quality-ops-plugin .qo-monitor-link { display:inline-flex; align-items:center; justify-content:flex-start; gap:5px; max-width:100%; padding:0; background:none; border:none; color:var(--qo-muted); cursor:pointer; }
+  #quality-ops-plugin .qo-monitor-link img { flex:none; max-inline-size:100%; cursor:pointer; }
+  #quality-ops-plugin .qo-monitor-link .qo-probe-score { display:inline-flex; flex:none; align-items:center; gap:3px; font-size:11px; font-weight:650; line-height:15px; font-variant-numeric:tabular-nums; white-space:nowrap; color:var(--score-color,var(--qo-muted)); }
+  #quality-ops-plugin .qo-probe-score::before { content:''; width:15px; height:15px; background:currentColor; mask:url('./probe-score.png') center / contain no-repeat; }
+  #quality-ops-plugin .qo-monitor-link:hover .qo-probe-score { text-decoration:underline; text-underline-offset:2px; }
+  #quality-ops-plugin :is(.qo-probe-score,.qo-probe-dial)[data-tone=high] { --score-color:var(--qo-pass); }
+  #quality-ops-plugin :is(.qo-probe-score,.qo-probe-dial)[data-tone=mid] { --score-color:var(--qo-accent); }
+  #quality-ops-plugin :is(.qo-probe-score,.qo-probe-dial)[data-tone=low] { --score-color:var(--qo-fail); }
+  #quality-ops-plugin :is(.qo-probe-score,.qo-probe-dial)[data-tone=poor] { --score-color:var(--qo-danger-ink); }
+  #quality-ops-plugin dialog.qo-monitor { width:560px; max-width:calc(100% - 24px); overflow-wrap:anywhere; font-size:13px; font-variant-numeric:tabular-nums; }
+  #quality-ops-plugin .qo-monitor :is(h3,h4) { margin:0; font-weight:600; }
+  #quality-ops-plugin .qo-monitor h3 { display:flex; gap:8px; align-items:center; font-size:16px; }
+  #quality-ops-plugin .qo-monitor h3::before { content:''; width:20px; height:20px; background:var(--qo-accent); mask:url('./probe-score.png') center / contain no-repeat; }
+  #quality-ops-plugin .qo-monitor-stats { display:grid; grid-template-columns:auto repeat(2,minmax(0,1fr)); align-items:center; gap:12px 24px; padding:16px; background:var(--qo-soft); border-radius:10px; margin:14px 0 18px; font-size:12px; }
+  #quality-ops-plugin .qo-monitor-stats strong { display:block; margin-top:2px; font-size:16px; font-weight:600; }
+  #quality-ops-plugin .qo-probe-dial { grid-row:span 2; width:104px; aspect-ratio:1; border-radius:50%; display:grid; align-content:center; justify-items:center; background:radial-gradient(closest-side,var(--qo-soft) 86%,transparent 88%),conic-gradient(var(--score-color,var(--qo-muted)) var(--score),var(--qo-line) 0); }
+  #quality-ops-plugin .qo-probe-dial strong { font-size:28px; line-height:1.15; color:var(--score-color,var(--qo-muted)); }
+  #quality-ops-plugin .qo-probe-dial span { color:var(--qo-muted); font-size:10px; max-width:80%; text-align:center; }
+  #quality-ops-plugin .qo-probe-caption { display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:6px; }
+  #quality-ops-plugin .qo-probe-caption output { font-size:12px; color:var(--qo-accent); }
+  #quality-ops-plugin .qo-monitor-chart { margin:20px 8px 16px 32px; color:var(--qo-muted); font-size:11px; }
+  #quality-ops-plugin .qo-probe-plot { position:relative; height:132px; touch-action:pan-y; }
+  #quality-ops-plugin .qo-probe-plot[tabindex] { cursor:crosshair; outline-offset:3px; }
+  #quality-ops-plugin .qo-probe-plot:focus-visible { outline:1px solid var(--qo-muted); }
+  #quality-ops-plugin .qo-probe-area { stroke:none; fill:var(--qo-accent); opacity:.13; mask-image:linear-gradient(black,transparent); }
+  #quality-ops-plugin .qo-probe-plot svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; fill:none; stroke:var(--qo-accent); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round; }
+  #quality-ops-plugin .qo-probe-grid { position:absolute; width:100%; border-top:1px dashed var(--qo-line); }
+  #quality-ops-plugin .qo-probe-grid span { position:absolute; right:calc(100% + 8px); width:max-content; white-space:nowrap; transform:translateY(-55%); }
+  #quality-ops-plugin .qo-probe-dates { display:flex; justify-content:space-between; padding-top:10px; }
+  #quality-ops-plugin .qo-probe-cursor { position:absolute; inset-block:0; border-left:1px dashed var(--qo-accent); opacity:.55; }
+  #quality-ops-plugin .qo-probe-dot { position:absolute; width:10px; height:10px; transform:translate(-50%,-50%); background:var(--qo-accent); border-radius:50%; border:2px solid var(--qo-card); }
+  #quality-ops-plugin .qo-probe-empty { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:var(--qo-card); padding:4px 10px; }
   #quality-ops-plugin .qo-monitor-actions { display:flex; flex-wrap:wrap; gap:6px; }
-  #quality-ops-plugin .qo-monitor-list { max-height:190px; overflow:auto; font-variant-numeric:tabular-nums; }
-  #quality-ops-plugin .qo-monitor-list div { display:grid; grid-template-columns:1.3fr 1fr 1fr 1fr; gap:5px; padding:7px 0; border-top:1px solid var(--qo-line); font-size:12px; }
+  #quality-ops-plugin .qo-monitor-actions button { flex:auto; }
+  #quality-ops-plugin .qo-monitor [role=status]:empty { display:none; }
+  #quality-ops-plugin .qo-monitor-list { margin-top:14px; max-height:160px; overflow:auto; }
+  #quality-ops-plugin .qo-monitor-list div { display:grid; grid-template-columns:1.5fr 1fr 1fr 1fr; gap:5px; padding:7px 0; border-top:1px solid var(--qo-line); font-size:12px; }
+  #quality-ops-plugin .qo-monitor-list [data-hit="1"] span:nth-child(3) { color:var(--qo-pass); }
+  #quality-ops-plugin .qo-monitor-list [data-hit="0"] span:nth-child(3) { color:var(--qo-fail); }
   #quality-ops-plugin .qo-monitor-list span:last-child { text-align:right; }
+  @media(max-width:470px){
+    #quality-ops-plugin dialog.qo-monitor { padding:12px; }
+    #quality-ops-plugin .qo-monitor-stats { gap:10px 6px; padding:10px 6px; font-size:11px; }
+    #quality-ops-plugin .qo-monitor-stats > div:not(.qo-probe-dial) strong { font-size:13px; }
+    #quality-ops-plugin .qo-probe-dial { width:84px; }
+    #quality-ops-plugin .qo-probe-dial strong { font-size:23px; }
+    #quality-ops-plugin .qo-probe-dates span:is(:nth-child(2),:nth-child(4),:nth-child(5),:nth-child(7)) { display:none; }
+    #quality-ops-plugin .qo-probe-plot { height:106px; }
+    #quality-ops-plugin .qo-monitor-list div { font-size:11px; }
+  }
   #quality-ops-plugin .qo-route-detail {
     grid-row: 3;
     margin-block-start: 3px;
@@ -191,6 +225,8 @@
     text-align: start;
     overflow-wrap: anywhere;
   }
+  #quality-ops-plugin .qo-route-action { grid-row:2; display:inline-flex; align-items:center; gap:3px; max-inline-size:100%; min-inline-size:0; }
+  #quality-ops-plugin .qo-route-queue { color:var(--qo-muted); font-size:11px; line-height:1.25; white-space:nowrap; }
   #quality-ops-plugin .qo-route-toggle {
     grid-row: 2;
     display: inline-grid;
@@ -689,7 +725,7 @@
   @container quality-ops (max-width: 1210px) {
     #quality-ops-plugin .qo-accounts-table, #quality-ops-plugin .qo-accounts-table tbody { display: block; }
     #quality-ops-plugin .qo-accounts-table thead tr { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-    #quality-ops-plugin .qo-accounts-table tbody tr { position: relative; display: grid; align-items: start; padding: 14px 12px; gap: 10px 8px; grid-template-columns: 24px minmax(76px, .65fr) minmax(0, 1.5fr); grid-template-areas: "pick account account" ". quota quota" ". quality route" ". rest rest" "html html controls"; }
+    #quality-ops-plugin .qo-accounts-table tbody tr { position: relative; display: grid; align-items: start; padding: 14px 12px; gap: 10px 8px; grid-template-columns: 24px minmax(128px, .65fr) minmax(0, 1.5fr); grid-template-areas: "pick account account" ". quota quota" ". quality route" ". rest rest" "html html controls"; }
     #quality-ops-plugin .qo-accounts-table tbody tr + tr { border-top: 1px solid var(--qo-line); }
     #quality-ops-plugin .qo-accounts-table tbody tr[data-account] > :is(th, td) { min-width: 0; padding: 0; border: 0; }
     #quality-ops-plugin .qo-accounts-table .qo-cell-check { position: static; grid-area: pick; }
@@ -704,10 +740,13 @@
     #quality-ops-plugin .qo-cell-run { grid-area: controls; padding-top: 5px; }
     #quality-ops-plugin .qo-mobile-label { display: block; margin-bottom: 5px; color: var(--qo-muted); font-size: 11px; }
   }
+  @container quality-ops (width < 650px) {
+    html:lang(en) #quality-ops-plugin .qo-accounts-table tbody tr[data-account] { grid-template-columns: 24px minmax(167px, .65fr) minmax(0, 1.5fr); grid-template-areas:"pick account account" "quota quota quota" ". quality route" ". rest rest" "html html html" "controls controls controls"; }
+  }
   @container quality-ops (650px <= width <= 1210px) {
     #quality-ops-plugin .qo-accounts-table tbody tr[data-account] {
       align-items: center;
-      grid-template-columns: 24px 80px minmax(150px,.72fr) minmax(310px,1.28fr);
+      grid-template-columns: 24px minmax(167px,.75fr) minmax(140px,.75fr) minmax(270px,1.3fr);
       grid-template-areas: "pick account account quota" ". quality route rest" ". html controls controls";
     }
     #quality-ops-plugin .qo-accounts-table .qo-quota-controls { max-inline-size: none; }
@@ -715,7 +754,7 @@
   @container quality-ops (980px <= width <= 1210px) {
     #quality-ops-plugin .qo-accounts-table tbody tr[data-account] {
       row-gap: 6px;
-      grid-template-columns: 24px minmax(210px,1fr) minmax(296px,1.2fr) 80px minmax(146px,.5fr) minmax(160px,.68fr);
+      grid-template-columns: 24px minmax(160px,1fr) minmax(245px,1.15fr) minmax(167px,.55fr) minmax(140px,.55fr) minmax(135px,.68fr);
       grid-template-areas: "pick account quota quality route rest" "pick account quota html controls controls";
     }
     #quality-ops-plugin .qo-cell-rest .qo-last-quality:has(time) { white-space: normal; }
@@ -907,12 +946,12 @@
 #quality-ops-plugin .qo-group-scan {display:inline-flex;align-items:center;gap:5px;margin-inline-end:8px;vertical-align:middle}
 #quality-ops-plugin .qo-seat-metrics {display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin-top:3px;font-size:10.5px;line-height:1.5;font-weight:500;color:var(--qo-muted);font-variant-numeric:tabular-nums}
 #quality-ops-plugin .qo-model-activity {max-inline-size:100%;overflow-wrap:anywhere}
-#quality-ops-plugin .qo-seat-load {display:inline-flex;align-items:center;inline-size:min(156px,100%);gap:4px;padding:1px 4px 1px 6px;border:1px solid var(--qo-line);border-radius:999px;background:var(--qo-soft);overflow-wrap:normal}
+#quality-ops-plugin .qo-seat-load {display:inline-flex;align-items:center;inline-size:fit-content;max-inline-size:100%;gap:3px;padding:1px 3px 1px 5px;border:1px solid var(--qo-line);border-radius:999px;background:var(--qo-soft);overflow-wrap:normal;white-space:nowrap}
 #quality-ops-plugin .qo-seat-load::before {content:'';inline-size:13px;block-size:13px;flex:none;background:currentColor;mask:url("seat-tune.png") center / contain no-repeat}
-#quality-ops-plugin .qo-seat-limit {flex:none;margin-inline-start:auto;min-inline-size:4em;block-size:20px;padding:0 3px;border:0;border-radius:999px;background:transparent;color:var(--qo-ink);font:inherit;font-weight:650;line-height:1.2;text-align:center}
+#quality-ops-plugin .qo-seat-limit {flex:none;margin-inline-start:0;min-inline-size:calc(4ch + 2px);block-size:20px;padding:0 3px;border:0;border-radius:999px;background:transparent;color:var(--qo-ink);font:inherit;font-weight:650;line-height:1.2;text-align:center}
 #quality-ops-plugin .qo-seat-limit:is(:hover,.qo-seat-limit-input) {background:color-mix(in srgb,var(--qo-focus) 13%,transparent)}
 #quality-ops-plugin .qo-seat-load:focus-within {border-color:var(--qo-focus)}
-#quality-ops-plugin .qo-seat-limit-input {inline-size:4em;caret-color:var(--qo-focus)}
+#quality-ops-plugin .qo-seat-limit-input {inline-size:auto;min-inline-size:0;caret-color:var(--qo-focus)}
 #quality-ops-plugin .qo-quota-controls {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:5px 6px;max-inline-size:360px}
 #quality-ops-plugin .qo-quota-controls [data-refresh-quota] {grid-area:1/1}
 #quality-ops-plugin .qo-quota-readout {grid-area:1/2;min-inline-size:0}
@@ -982,6 +1021,12 @@
 #quality-ops-plugin .qo-group-fold {font-weight:650;margin-right:16px;overflow-wrap:anywhere}
 #quality-ops-plugin .qo-accounts-table tbody .qo-group-row {display:table-row;background:var(--qo-soft)}
 #quality-ops-plugin .qo-accounts-table .qo-group-row td {padding:6px 12px}
+@container quality-ops (1210px < width <= 1232px) {
+  #quality-ops-plugin .qo-accounts-table .qo-account-main {
+    --account-space: clamp(144px, 100cqw - 1072px, 560px);
+  }
+}
+
 @container quality-ops (width > 1210px) {
   #quality-ops-plugin .qo-accounts-table .qo-group-row td {padding-inline:10px}
 }
@@ -1128,6 +1173,7 @@
 }
 @container quality-ops (max-width: 380px) {
   #quality-ops-plugin .qo-accounts-table tbody tr { grid-template-areas:"pick account account" "quota quota quota" ". quality route" ". rest rest" "html html html" "controls controls controls"; }
+  html:lang(en) #quality-ops-plugin .qo-accounts-table tbody tr[data-account], html:lang(ja) #quality-ops-plugin .qo-accounts-table tbody tr[data-account] { grid-template-areas:"pick account account" "quota quota quota" ". quality quality" ". route route" ". rest rest" "html html html" "controls controls controls"; }
   #quality-ops-plugin .qo-cell-quota [data-refresh-countdowns]:has(.qo-quota-estimate:not([hidden])) .qo-quota-line {grid-template-columns:3.4em minmax(6px,1fr) 24px 4.9rem 3.5rem}
   #quality-ops-plugin .qo-quota-controls .qo-use-reset {gap:3px;padding-inline:4px}
   #quality-ops-plugin .qo-quota-controls .qo-reset-stack {inline-size:26px;block-size:16px}
@@ -1494,4 +1540,10 @@
   #quality-ops-plugin .qo-settings-nav button { min-height:44px; }
   #quality-ops-plugin .qo-settings-panel [data-bank-title] { font-size:14px; }
 #quality-ops-plugin .qo-settings-panel .qo-bank-action { width:var(--setting-height); height:var(--setting-height); }
+}
+
+@container quality-ops (width > 1210px) {
+  @media (pointer: coarse) {
+    #quality-ops-plugin .qo-accounts-table .qo-cell-run .qo-run-group { flex-wrap: wrap; justify-content: flex-start; }
+  }
 }

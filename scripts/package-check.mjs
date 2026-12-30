@@ -20,18 +20,18 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   files.push('ui/i18n.js','ui/messages.js');
   files.push('STABILITY.md');
   files.push('src/domain/monitor.mjs','src/runtime/monitor.mjs','ui/monitor.js');
-  files.push('ui/monitor-dog.png','ui/monitor-ciallo.png');
+  files.push('ui/monitor-dog.png','ui/monitor-ciallo.png','ui/probe-score.png');
   files.push('scripts/package-check.mjs','scripts/pack-local.mjs','src/db/catalog.mjs','src/db/groups.mjs');
   files.push('src/db/migrate.mjs','src/db/open.mjs','src/db/records.mjs','src/db/stability.mjs');
   files.push('src/domain/candy.mjs','src/domain/oauth401.mjs','src/domain/settings.mjs','src/domain/verdict.mjs');
   files.push('src/host/account-activity.mjs','src/host/accounts.mjs','src/host/detection-session.mjs','src/host/eligibility.mjs');
-  files.push('src/host/magpie.mjs','src/host/quota-estimates.mjs','src/host/releases.mjs','src/host/ticket-setup.mjs');
+  files.push('src/db/quota-trials.mjs','src/host/magpie.mjs','src/host/quota-estimates.mjs','src/host/releases.mjs','src/host/ticket-setup.mjs');
   files.push('src/http/admission.mjs','src/http/application.mjs','src/http/page-access.mjs','src/http/routes.mjs');
   files.push('src/http/service.mjs','src/http/session.mjs','src/render/capture.mjs','src/runtime/actions.mjs');
   files.push('src/runtime/detect.mjs','src/runtime/engine.mjs','src/runtime/events.mjs','src/runtime/gateway-key.mjs');
   files.push('src/runtime/paths.mjs','src/runtime/queue.mjs','src/runtime/reconcile.mjs','src/runtime/registration.mjs');
-  files.push('ui/api.js','ui/appearance.js','ui/compact.css','ui/gallery.js');
-  files.push('ui/history.js','ui/key-text-frames.png','ui/strength-meter.css','ui/style.css');
+  files.push('ui/api.js','ui/appearance.js','ui/gallery.js');
+  files.push('ui/history.js','ui/key-text-frames.png','ui/style.css');
   files.push('ui/UI-Moments-LICENSE.txt','ui/view.js');
   const bank=JSON.parse(readFileSync(join(directory,'node_modules/lmfpd-data/bundle.json'),'utf8'));
   for(const part of bank.files['shared_detector.bin'].parts)files.push(join('node_modules/lmfpd-data/chunks',part));
@@ -41,6 +41,9 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
     assert.equal(version,JSON.parse(readFileSync(join(directory,'node_modules',name,'package.json'),'utf8')).version);
   }
   const html=readFileSync(join(directory,'ui/index.html'),'utf8');
+  const style=readFileSync(join(directory,'ui/style.css'),'utf8');
+  assert.ok(html.includes('href="style.css"'));
+  for(const selector of ['.qo-strength', '.qo-secret-meter', '.qo-accounts-table', '.qo-run-progress'])assert.ok(style.includes(selector),selector);
   assert.ok(html.includes(`v${pkg.version}`));
   assert.ok(!html.includes('示例数据'));
   return {name:pkg.name,version:pkg.version,requiredFiles:files.length};

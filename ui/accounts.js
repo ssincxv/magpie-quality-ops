@@ -1,6 +1,6 @@
 import {t, localized, locale} from './i18n.js';
 import { api } from './api.js';
-import {openMonitor} from './monitor.js';
+import {openMonitor,scoreBadge} from './monitor.js';
 import { create,qualityBadge,quotaLine } from './appearance.js';
 import { invoke,localStamp,names,notify,qualitySchedule,evidenceText } from './view.js';
 
@@ -9,7 +9,7 @@ import {bindResetMotion,paintResetStack} from './reset-motion.js';
 import { listedAccounts } from './account-list.js';
 import { groupActions } from './group-actions.js';
 
-const singleStateLabels=localized({observation:'观察期',healthy:'满血待用',degraded:'降智',import:'待首检',pending:'待检测'});
+const singleStateLabels=localized({observation:'观察期',degraded:'降智',import:'待首检',pending:'待检测'});
 const holdLabels=localized({quality:'质量隔离',baseline:'门票基线待核实',limit:'限流保护',quota:'额度保护'});
 
 function paintSubscriptionTerm(node,now){
@@ -218,6 +218,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   const root=document.querySelector('#qo-accounts'),body=root.querySelector('[data-accounts]');
   const pendingQuota=new Map();
   const pendingManualRuns=new Set();
+  const pendingRouting=new Set();
   const quotaMessages=new Map();
   const resetDialog=root.querySelector('[data-reset-dialog]');
   const resetSubmit=resetDialog.querySelector('[data-reset-submit]');
@@ -247,6 +248,11 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     field.title=usageCap?t("输入 1～100 的整数，Enter 保存，Esc 取消。"):t("网关并发上限：0 表示不限，留空继承，最大 {0}。Esc 取消。", maximum);
     field.setAttribute('aria-label',`${account.label} ${label}`);
     seatEditors.add(key);
+    const pill=button.closest('.qo-seat-load');
+    const previousWidth=button.getBoundingClientRect().width;
+    const previousPillWidth=pill?.getBoundingClientRect().width;
+    if(previousWidth)field.style.inlineSize=`${previousWidth}px`;
+    if(previousPillWidth)pill.style.inlineSize=`${previousPillWidth}px`;
     button.replaceWith(field);field.focus({preventScroll:true});field.select();
     let cancelled=false,restoreFocus=false;
     field.onkeydown=event=>{
@@ -279,7 +285,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       }catch(error){notify(error.message);}
       finally{
         const keepFocus=restoreFocus && document.activeElement===document.body;
-        field.replaceWith(button);if(keepFocus)button.focus({preventScroll:true});
+        field.replaceWith(button);if(pill)pill.style.removeProperty('inline-size');if(keepFocus)button.focus({preventScroll:true});
         seatEditors.delete(key);flushRows();
       }
     };
@@ -397,7 +403,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   for(const button of root.querySelectorAll('[data-run]'))button.onclick=button.dataset.run==='quality'?startQuality:invoke(()=>run('batch','html',undefined,detectionKeys()));
   move.onclick=event=>actions.move(event,selectedKeys());
   const detailText=(row)=>{
-    if(row.hostReserve)return t("Magpie 保底连接 · 插件已停调度");
+    if(row.hostReserve)return '';
     if(row.owner==='uncertain') return t("调度待核对");
     if(row.importPending || row.observation)return '';
     if(row.outsideAccountHours)return t("非账号启用时段");
@@ -489,8 +495,13 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       row.toggleAttribute('data-routing-off',account.observedOn===false);
       const directEnable=(account.importPending || account.quality==='healthy') && account.observedOn===false && !account.observation && !account.holds.length;
       const writeRouting=async()=>{
-        const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
-        await waitAction(result.actionId);
+        if(pendingRouting.has(key))return;
+        pendingRouting.add(key);
+        toggle.disabled=true;
+        try{
+          const result=await api.write(`accounts/${key}/routing`,'POST',{enabled:!account.observedOn,expectedIntentRev:account.intentRev});
+          await waitAction(result.actionId);
+        }finally{pendingRouting.delete(key);}
       };
       row.oncontextmenu=event=>{
         const keys=selected.has(key)?selectedKeys():[key];
@@ -599,16 +610,24 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       quotaControls.append(query,values,resetRefresh,resetRow);
       quota.replaceChildren(quotaControls,quotaStatus);
       syncQuota(quota,account);
-      const quality=create('td','qo-cell-quality'),qualityControl=create('div','qo-quality-control');
+      const quality=row.querySelector('.qo-cell-quality')??create('td','qo-cell-quality');
+      const qualityControl=quality.firstElementChild??create('div','qo-quality-control');
       const badge=qualityBadge(account.quality,account.beforeQuality);
       if(account.kind==='oauth'){
-        const monitor=create('button','qo-monitor-link');monitor.type='button';monitor.dataset.monitor=key;
-        monitor.title=t('探针观察');monitor.setAttribute('aria-label',account.label+' · '+badge.alt+' · '+monitor.title);
-        monitor.append(badge,create('span','',account.monitorScore==null?t('趋势'):t('{0} 分',account.monitorScore)));
-        monitor.onclick=()=>openMonitor(account,refresh);qualityControl.append(monitor);
-      }else qualityControl.append(badge);
-      quality.append(qualityControl);
-      const route=create('td','qo-cell-route'),control=create('div','qo-route-control'),toggle=create('button','qo-route-toggle cursor-interaction');
+        const monitor=qualityControl.querySelector('[data-monitor]')??create('button','qo-monitor-link');
+        monitor.type='button';monitor.dataset.monitor=key;
+        monitor.title=t('探针观察')+' · '+(account.monitorScore==null?t('暂无评分'):t('{0} 分',account.monitorScore));
+        monitor.setAttribute('aria-label',account.label+' · '+badge.alt+' · '+monitor.title);
+        if(monitor.firstElementChild)monitor.firstElementChild.replaceWith(badge);else monitor.append(badge);
+        scoreBadge(monitor,account.monitorScore);
+        monitor.onclick=()=>openMonitor(account,refresh);
+        if(!monitor.parentNode)qualityControl.replaceChildren(monitor);
+      }else qualityControl.replaceChildren(badge);
+      if(!qualityControl.parentNode)quality.append(qualityControl);
+      const route=row.querySelector('.qo-cell-route')??create('td','qo-cell-route');
+      const control=route.firstElementChild??create('div','qo-route-control');
+      const action=control.firstElementChild??create('span','qo-route-action');
+      const toggle=action.firstElementChild??create('button','qo-route-toggle cursor-interaction');
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',t("{0} 调度", account.label));
       const needsCheck=account.observedOn===false && (account.observation || account.importPending &&
         (account.holds.length>0 || account.qualityPhase!=='pending' || account.importReadyAt!==null));
@@ -616,9 +635,10 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       const hasMethods=scope.probe || scope.candy || scope.fingerprint;
       const toggleLabel=needsCheck?t('检测后启用'):account.observedOn?t('启用'):t('禁用');
       toggle.toggleAttribute('data-check-required',needsCheck);
-      toggle.append(create('span','qo-route-track'),create('span','',toggleLabel));
-      toggle.disabled=!view.data.online || account.observedOn===null || needsCheck && (!hasMethods || !!account.qualityRunState || account.outsideAccountHours);
-      if(needsCheck && !hasMethods)toggle.title=t("请先在设置中选择该组的质量检测项目");
+      if(!toggle.firstChild)toggle.append(create('span','qo-route-track'),create('span'));
+      toggle.lastElementChild.textContent=toggleLabel;
+      toggle.disabled=pendingRouting.has(key) || !view.data.online || account.observedOn===null || needsCheck && (!hasMethods || !!account.qualityRunState || account.outsideAccountHours);
+      toggle.title=needsCheck && !hasMethods?t("请先在设置中选择该组的质量检测项目"):'';
       toggle.onclick=invoke(async()=>{
         toggle.disabled=true;
         try{
@@ -626,9 +646,14 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
           await writeRouting();
         }finally{toggle.disabled=false;await refresh();}
       });
-      const single=account.singleState==='current'?t("使用中"):Number.isInteger(account.singlePosition)?t("排队 {0} · {1}",account.singlePosition,singleStateLabels[account.singleState]??singleStateLabels.pending):'';
-      const routeText=[single,detailText(account)].filter(Boolean).join(' · ');
-      control.append(create('small','qo-route-detail',routeText),toggle);route.append(control);
+      const single=account.singleState==='current'?t("使用中"):'';
+      const queueLabel=singleStateLabels[account.singleState];
+      const queue=account.singleState!=='current'&&Number.isInteger(account.singlePosition)?t("排队 {0}",account.singlePosition):'';
+      const routeText=[single,queueLabel,detailText(account)].filter(Boolean).join(' · ');
+      if(!route.firstChild){action.append(toggle);control.append(action,create('small','qo-route-detail'));route.append(control);}
+      action.querySelector('.qo-route-queue')?.remove();
+      if(queue)action.append(create('small','qo-route-queue',queue));
+      control.lastElementChild.textContent=routeText;
       const pictureStamp=JSON.stringify([account.latestPictureId,account.latestPictureAt,account.latestPictureNative,account.latestPictureAnimated,account.label,settings.timeZone,settings.language,gallery.thumbnailRevision]);
       let pic=row.querySelector('.qo-cell-html');
       if(pic?.dataset.pictureStamp!==pictureStamp){

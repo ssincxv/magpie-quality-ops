@@ -1,11 +1,44 @@
 import {expect,test} from 'bun:test';
 import {openStore} from '../src/db/open.mjs';
 import {appState,getSettings,saveSettings,syncAccounts} from '../src/db/catalog.mjs';
-import {readCap,setCap} from '../src/db/stability.mjs';
+import {readCap,setCap,withinCap,capReached} from '../src/db/stability.mjs';
+import {quotaIsCurrent} from '../src/host/eligibility.mjs';
 import {FakeHost} from './support/fakes.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+
+test('所有整数上限与整数用量在有效五小时窗口内严格互补，缺读数时不作互补推断',()=>{
+  const db=openStore(':memory:');
+  try{
+    syncAccounts(db,new FakeHost().rows,'lab');
+    for(let cap=1;cap<=100;cap++){
+      setCap(db,'A',cap,10);
+      for(let used=0;used<100;used++){
+        const quota={five:{state:'ok',used}};
+        expect([withinCap(db,'A',quota),capReached(db,'A',quota)]).toEqual([used<cap,used>=cap]);
+      }
+      const unknown={five:{state:'unknown',used:null}};
+      expect([withinCap(db,'A',unknown),capReached(db,'A',unknown)]).toEqual([false,false]);
+      expect(withinCap(db,'A',{five:{state:'not_applicable'}})).toBe(true);
+    }
+  }finally{db.close()}
+});
+
+test('新鲜度同时受读取时间、最新已知时间和必需窗口重置边界限制',()=>{
+  const now=Date.UTC(2026,11,3);
+  for(const kind of ['both','week','month'])for(const age of [-1,0,1,59999,60000,60001]){
+    for(const gap of [-1,0,1])for(const offset of [-1,0,1])for(const changed of ['five','week','month']){
+      const readAt=now-age;
+      const end=window=>now+(window===changed?offset:1);
+      const quota={report:{readAt},five:{state:kind==='both'?'ok':'not_applicable',resetAt:end('five')},week:{state:'ok',resetAt:end('week')}};
+      if(kind==='month')quota.month={state:'ok',resetAt:end('month')};
+      const required=kind==='both'?changed!=='month':kind===changed;
+      const fresh=age>=0 && age<=60000 && gap<=0 && (!required || offset>0);
+      expect(quotaIsCurrent(quota,{quotaReadAt:readAt+gap},now)).toBe(fresh);
+    }
+  }
+});
 
 test('新库只存各账号的固定上限，拒绝无效值及已移除的设置',()=>{
   const db=openStore(':memory:');

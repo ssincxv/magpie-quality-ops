@@ -8,6 +8,44 @@ import { openStore } from '../src/db/open.mjs';
 import { syncAccounts,saveSettings,syncProviderRules } from '../src/db/catalog.mjs';
 import { FakeHost,FakeClock } from './support/fakes.mjs';
 
+test('总览的保护、证据和截图各自按账号取值，删除与同刻排序互不干扰',async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),now=new FakeClock().now;
+  try{
+    const catalog=host.rows;
+    syncAccounts(db,catalog,'lab');
+    const route=apiHandler({db,host,now,sessions:{has:()=>true},engine:{catalog,reload:async()=>{},statusByKey:new Map()}},3468);
+    const url=new URL('http://localhost:3468/api/overview');
+    const reasons=['quota','quality','limit','baseline'];
+    db.exec("INSERT INTO deletions VALUES('hidden','history',0,1,5000)");
+    const ids=['z','a','b','c'];
+    for(const id of ids){
+      const time=id==='z'?1:2;
+      db.query(`INSERT INTO history(run_id,account_key,label,started_at,finished_at,source,mode,model,effort,category,before_quality,after_quality,action_status,evidence_json)
+        VALUES(?,'A','fixture',1,?,'manual',?,'test','high','pass','pending','healthy','none',?)`).run(id,time,id==='c'?'html':'probe',JSON.stringify([id]));
+      db.query(`INSERT INTO pictures(picture_id,account_key,captured_at,source,model,effort,width,height,webp,animation,preview_html)
+        VALUES(?,'A',?,'manual','test','high',1,1,x'00',?,?)`).run(id,time,id==='b'?new Uint8Array(12):null,id==='c'?'test':null);
+    }
+    const latest=(hidden,html)=>['c','b','a','z'].find(id=>(html || id!=='c') && !(hidden & (1<<ids.indexOf(id))));
+    for(let mask=0;mask<16;mask++){
+      const selected=reasons.filter((_,index)=>mask & (1<<index));
+      db.exec('DELETE FROM holds');
+      for(const reason of selected)db.query("INSERT INTO holds(account_key,reason,since_at) VALUES('A',?,1)").run(reason);
+      for(const [index,id] of ids.entries()){
+        db.query('UPDATE history SET deleted_by=? WHERE run_id=?').run(mask & (1<<index)?'hidden':null,id);
+        db.query('UPDATE pictures SET deleted_by=? WHERE picture_id=?').run(mask & (1<<index)?null:'hidden',id);
+      }
+      const evidence=latest(mask,false),pic=latest(15-mask,true);
+      const response=await route(new Request(url),url);
+      expect(response.status).toBe(200);
+      expect((await response.json()).accounts).toMatchObject([
+        {accountKey:'A',holds:selected.sort(),latestEvidence:evidence?[evidence]:[],beforeQuality:evidence?'pending':null,
+          latestPictureId:pic??null,latestPictureAt:pic?(pic==='z'?1:2):null,latestPictureNative:pic==='c',latestPictureAnimated:pic==='b'},
+        {accountKey:'B',holds:[],latestEvidence:[],latestPictureId:null,latestPictureNative:false,latestPictureAnimated:false},
+      ]);
+    }
+  }finally{db.close()}
+});
+
 test('总览用当前修订中最新的启用动作，同毫秒按插入顺序，缺失观察和上限时保留默认值',async()=>{
   const db=openStore(':memory:'),host=new FakeHost(),now=new FakeClock().now;
   try{

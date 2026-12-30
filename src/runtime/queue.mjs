@@ -26,12 +26,12 @@ export function once(db, requestId, payload, now, operation) {
   return onceWithState(db,requestId,payload,now,operation).reply;
 }
 
-export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, now) {
+export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, now, plan) {
   const state=appState(db);
   const account=getAccount(db,key);
   const rule=getRule(db,key);
   if (!account?.present || (source !== 'manual' && !rule?.selected)) throw Error('invalid_selection');
-  const settings=accountPlan(db,key,getSettings(db));
+  const settings=plan??accountPlan(db,key,getSettings(db));
   if((source==='scheduled' || source==='event') && !settings.autoEnabled)throw Error('group_paused');
   const requested=mode === 'quality' ? ['probe','candy','fingerprint'].filter(item => settings[item]) : [mode];
   if (!requested.length || requested.some(item => !['probe','candy','fingerprint','html'].includes(item))) throw Error('invalid_mode');
@@ -67,12 +67,11 @@ export function finishQualityBatches(db,jobId,scope,time){
   return true;
 }
 
-export function mergeManualJob(db,key,item,requestId,now,source='manual') {
-  const plan=accountPlan(db,key,getSettings(db));
+export function mergeManualJob(db,key,item,requestId,now,source='manual',plan=accountPlan(db,key,getSettings(db))) {
   const wanted=item==='quality'?['probe','candy','fingerprint'].filter(method=>plan[method]):[item];
   const job=db.query(`SELECT j.job_id,j.source,j.state,j.request_id,j.options_json FROM jobs j
     JOIN accounts a USING(account_key) LEFT JOIN rules r USING(account_key) JOIN app_state s ON s.singleton=1
-    WHERE j.account_key=? AND j.mode=? AND j.state IN ('queued','running') AND a.present=1
+    WHERE j.account_key=? AND j.mode=? AND (j.state='queued' OR j.state='running') AND a.present=1
       AND (j.source='manual' OR r.selected=1)
       AND j.policy_rev=s.policy_rev AND j.intent_rev=a.intent_rev AND j.rule_rev IS r.rule_rev
       AND (j.state='queued' OR j.worker_epoch=s.worker_epoch)
@@ -97,6 +96,12 @@ const jobScope=`coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m W
 const jobWindow=`EXISTS(SELECT 1 FROM accounts a WHERE a.account_key=j.account_key AND (? OR a.schedule_override=1)
   AND (a.import_pending=0 OR a.observed_on=0)
   AND (j.source IN ('manual','batch') OR a.import_ready_at IS NULL OR a.import_ready_at<=?))`;
+
+export function pendingQualityJob(db,settings,now){
+  return db.query(`SELECT 1 FROM jobs j JOIN accounts a ON a.account_key=j.account_key AND a.present=1
+    WHERE j.mode='quality' AND (j.state='running' OR j.state='queued' AND j.due_at<=?) AND ${jobWindow} LIMIT 1`)
+    .get(now,+inAccountHours(settings,now),now);
+}
 
 export function pendingScopeJob(db,scope,settings,now){
   return db.query(`SELECT j.mode FROM jobs j JOIN accounts a ON a.account_key=j.account_key AND a.present=1
@@ -137,8 +142,11 @@ export function isCurrent(db, job, now=Date.now()) {
   const account=getAccount(db,job.account_key);
   const rule=getRule(db,job.account_key);
   const manual=job.source==='manual' || job.source==='batch';
+  const settings=getSettings(db);
+  const reserveCheck=settings.singleAccount && account?.host_reserve && account.manual==='auto' && account.quality==='healthy' &&
+    !account.import_pending && job.source==='scheduled' && job.dedupe_key.startsWith('single:quota:');
   return (!state.paused || job.mode==='html' || manual) && state.worker_epoch===job.worker_epoch && state.policy_rev===job.policy_rev && !!account?.present
-    && detectionAllowed(account,getSettings(db),now,manual)
+    && detectionAllowed(account,settings,now,manual || reserveCheck)
     && account.intent_rev===job.intent_rev && (rule?.rule_rev ?? null)===job.rule_rev && (job.source==='manual' || !!rule?.selected)
     && db.query('SELECT state FROM jobs WHERE job_id=?').get(job.job_id)?.state==='running';
 }

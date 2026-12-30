@@ -5,6 +5,29 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openStore, withWrite } from '../src/db/open.mjs';
 import { migrate } from '../src/db/migrate.mjs';
+import { prunePictures } from '../src/db/records.mjs';
+
+test('其他连接写入、重开和时钟推进后图片保留不依赖旧检查标记',()=>{
+  const file=join(mkdtempSync(join(tmpdir(),'quality-retention-')),'test.sqlite');
+  let db=openStore(file);
+  const writer=openStore(file);
+  try{
+    db.exec(`INSERT INTO accounts(account_key,host_instance,provider,host_id,kind,label) VALUES('A','lab','codex','A','oauth','A')`);
+    const add=writer.query(`INSERT INTO pictures(picture_id,account_key,captured_at,source,model,effort,width,height,webp)
+      VALUES(?,'A',?,'manual','test','high',1,1,X'ff')`);
+    const check=(time,expected)=>{
+      prunePictures(db,time);
+      expect(db.query('SELECT captured_at FROM pictures ORDER BY captured_at').all().map(row=>row.captured_at)).toEqual(expected);
+    };
+    check(0,[]);
+    for(let index=0;index<32;index++){
+      add.run(String(index),index);
+      if(index%5===0){db.close();db=openStore(file)}
+      check(index,Array.from({length:Math.min(index+1,10)},(_,offset)=>index-offset).reverse());
+    }
+    for(let cutoff=22;cutoff<=32;cutoff++)check(7*86400000+cutoff,Array.from({length:32-cutoff},(_,offset)=>cutoff+offset));
+  }finally{writer.close();db.close()}
+});
 
 function removeScheduleColumns(db){
   db.exec(`ALTER TABLE app_state DROP COLUMN catalog_seen;

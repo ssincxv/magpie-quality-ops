@@ -3,8 +3,8 @@ import {isDeepStrictEqual} from 'node:util';
 export function matchReply(kind,reply){
   const text=reply?.outcome==='completed' && typeof reply.text==='string'?reply.text.trim():'';
   if(!text)return null;
-  if(kind==='dog')return /大狗(?:大狗)*叫|大狗大狗|大狗狗+叫/.test(text.replace(/[^\p{L}\p{N}]/gu,''));
-  return /^ciallo[!！~～ \t]*[(（](?:∠・ω[<＜][ \t]*[)）]⌒[☆★]|(?:≧▽≦|\^_\^)[)）])/i.test(text);
+  if(kind==='dog')return /^(?:(?:大狗)+叫|大狗大狗|大狗狗+叫)$/.test(text.replace(/[\s，,。.!！~～、]/gu,''));
+  return /^ciallo[!！~～ \t]*[(（](?:∠・ω[<＜][ \t]*[)）]⌒[☆★]|(?:≧▽≦|\^_\^)[)）])(?:[ \t]+hello)?[!！~～。.…]*$/i.test(text);
 }
 
 export const grade=score=>score===null?null:score>=85?'A':score>=70?'B':score>=50?'C':'D';
@@ -27,9 +27,11 @@ export function summarize(samples){
   return {hits,valid,total,replies,latency,ciallo,score,grade:grade(score)};
 }
 
-export function correct(text,answer){
-  try{return isDeepStrictEqual(JSON.parse(text),answer);}catch{return false;}
+export function checkAnswer(text,answer){
+  try{return isDeepStrictEqual(JSON.parse(text),answer);}catch{return null;}
 }
+
+export const correct=(text,answer)=>checkAnswer(text,answer)===true;
 
 export function questions(){
   const deck=[];

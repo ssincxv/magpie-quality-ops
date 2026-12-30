@@ -8,6 +8,22 @@ import {detectionHeaders} from '../src/host/detection-session.mjs';
 import {quotaEstimates} from '../src/host/quota-estimates.mjs';
 import {readHtmlStream} from '../src/host/html-stream.mjs';
 
+test('非法流载荷既不能隐式转文本也不能被已有 delta 掩盖',async()=>{
+  const part=text=>({type:'output_text',text});
+  const message=content=>({type:'message',role:'assistant',content});
+  const frame=event=>'data: '+JSON.stringify(event)+'\n\n';
+  const delta=value=>frame({type:'response.output_text.delta',delta:value});
+  for(const invalid of [null,{},true,3,[],['ok']]){
+    const outputs=[[message([part('ok'),part(invalid)])],[message([invalid])],[invalid]];
+    if(!Array.isArray(invalid))outputs.push(invalid,[message(invalid)]);
+    for(const type of ['response.completed','response.done']){
+      const end=output=>frame({type,response:{status:'completed',output}});
+      const cases=[delta(invalid)+end([message([part('ok')])]),...outputs.map(output=>delta('partial')+end(output))];
+      for(const stream of cases)expect(await readHtmlStream(new Response(stream).body)).toEqual({outcome:'unknown',code:'incomplete_response'});
+    }
+  }
+});
+
 test('quota snapshot isolates malformed windows from healthy accounts',async()=>{
   const accounts=['one','two'].map(user=>({accountKey:user,provider:'codex',kind:'oauth',user}));
   const now=Date.now();
@@ -239,6 +255,25 @@ test('按实际路由显示账号的运行中模型和最近完成请求的 TPS'
   expect((await host.accountActivity([account,{...account,accountKey:'duplicate'}])).size).toBe(0);
 });
 
+test('会话匹配只接受唯一用户名，忽略大小写、账号顺序和无效席位',async()=>{
+  const host=new MagpieHost({now:()=>now});
+  const routes=['alpha','BETA',null,42,''].map((user,index)=>({session:'test-'+index,time:new Date(now).toISOString(),
+    tries:[{id:index}],order:[{id:index,provider:'codex',kind:'account',who:user}]}));
+  host.json=async()=>({routes});
+  const catalog=['ALPHA','Alpha','alpha','beta','',null].map((user,index)=>({accountKey:String(index),user}));
+  for(let mask=0;mask<64;mask++){
+    const selected=catalog.filter((row,index)=>mask & (1<<index));
+    const expected=['alpha','beta'].flatMap(name=>{
+      const matches=selected.filter(row=>row.user?.toLowerCase()===name);
+      return matches.length===1?[matches[0].accountKey]:[];
+    });
+    for(const rows of [selected,selected.toReversed()]){
+      const seen=await host.recentConversationAccounts(rows,now);
+      expect([...seen.values()].map(item=>item.key)).toEqual(expected);
+    }
+  }
+});
+
 test('动态窗口忽略插件检测会话，只保留真实用户会话', async()=>{
   const headers=detectionHeaders();
   const host=new MagpieHost({now:()=>now,key:async()=>'fixture',fetcher:async(url)=>{
@@ -332,6 +367,53 @@ test('刷新额度后以指定账号的登录状态区分重新登录和缺少�
   refreshFailed=false;lapsed=false;
   expect(await host.refreshQuotaForDisplay(account)).toMatchObject({login:'ok'});
   expect(states).toEqual([false,true,false]);
+});
+
+test('批量快照与单账号逐条解析等价，重名、异源、无效卡互不干扰',async()=>{
+  const accounts=['alpha','Beta','missing','',null].map((user,index)=>({...account,user,accountKey:String(index)}));
+  const card={provider:'codex',user:'ALPHA',readAt:new Date(now).toISOString(),windows:[{name:'week',used:17}]};
+  const variants=[null,card,{...card,user:'beta'},{...card,from:'remote'},{...card,provider:'other'},
+    {...card,user:'alpha',windows:[null]},{...card,user:5},{...card,user:'BETA',readError:true}];
+  for(let mask=0;mask<256;mask++){
+    const data=variants.filter((_,index)=>mask & (1<<index));
+    const snapshot=await MagpieHost.prototype.quotaSnapshot.call({now:()=>now,json:async()=>({data})},accounts);
+    expect([...snapshot]).toEqual(accounts.map(row=>[row.accountKey,{quota:readQuota({data},row,now)}]));
+  }
+});
+
+test('Free 月窗在附属额度的任意子集和前后顺序下保持独立',()=>{
+  const extras=[{lane:'image'},{pool:'remote'},{aside:true},{lane:'aux'}].map((extra,index)=>({name:['5h','week','30 days','7 days'][index],used:100,...extra}));
+  for(const used of [0,1,99,100,101])for(let mask=0;mask<16;mask++)for(const reverse of [false,true]){
+    const windows=[{name:'30 days',used},...extras.filter((_,index)=>mask & (1<<index))];
+    if(reverse)windows.reverse();
+    const card={provider:'codex',user:account.user,readAt:new Date(now).toISOString(),plan:'Free',windows};
+    expect(requiredWindows(readQuota({data:[card]},account,now))).toEqual([{state:used<100?'ok':'full',used,resetAt:null}]);
+  }
+});
+
+test('账本跨页增加和到期记录等量，无唯一锚点时不拼接',async()=>{
+  const windows=[{label:'周额度',resetAt:now+3600000,used:50}];
+  const status=new Map([[account.accountKey,{quota:{report:{readAt:now,windows}}}]]);
+  for(const shift of [0,1,2,7,17,31])for(const boundary of ['unique','missing','ambiguous']){
+    const ledger=Array.from({length:600},(_,index)=>({t:new Date(now-index*1000).toISOString(),provider:'codex',providerAccount:account.user,status:200,priced:true,cost:1,in:8,out:2}));
+    const done=Promise.withResolvers();
+    const estimates=quotaEstimates(async path=>{
+      const offset=Number(new URL(path,'http://localhost').searchParams.get('offset'));
+      if(offset){
+        ledger.splice(ledger.length-shift,shift);
+        ledger.unshift(...Array(shift).fill({...ledger[0],t:new Date(now+1).toISOString()}));
+        if(boundary==='missing')ledger[499+shift]={...ledger[499+shift],cost:2};
+        if(boundary==='ambiguous')ledger[500+shift]=ledger[499+shift];
+      }
+      return {offset,total:ledger.length,rows:ledger.slice(offset,offset+500)};
+    },()=>now,done.resolve);
+    estimates([account],status);
+    const [sample]=await done.promise;
+    expect(sample.complete).toBe(boundary==='unique');
+    const displayed=estimates([account],status).get(account.accountKey)?.[0];
+    if(boundary==='unique')expect(displayed).toMatchObject({usd:(600-shift)*2,tokens:(600-shift)*20});
+    else expect(displayed).toBeUndefined();
+  }
 });
 
 test('Free 主月窗不受图像和远程附属窗口影响',()=>{
@@ -502,7 +584,7 @@ test('HTML 流开始后取消会终止读取，不返回已收到的片段',asyn
 });
 test('HTML 流在任意单一字节切分处等价，未收到完整终止帧不提交',async()=>{
   const text='<html>鹈鹕🪶</html>';
-  for(const line of ['\n','\r\n']){
+  for(const line of ['\n','\r\n','\r']){
     const event=value=>`data: ${JSON.stringify(value)}${line}${line}`;
     const bytes=new TextEncoder().encode(event({type:'response.output_text.delta',delta:text})+
       event({type:'response.completed',response:{status:'completed'}}));
@@ -513,10 +595,53 @@ test('HTML 流在任意单一字节切分处等价，未收到完整终止帧不
     for(let offset=0;offset<bytes.length;offset++){
       const prefix=bytes.subarray(0,offset);
       expect(await readHtmlStream(stream(prefix,bytes.subarray(offset)))).toEqual({outcome:'completed',text});
-      expect(await readHtmlStream(stream(prefix))).toEqual({outcome:'unknown',code:'incomplete_response'});
+      const endedOnCR=line==='\r\n' && offset===bytes.length-1;
+      expect(await readHtmlStream(stream(prefix))).toEqual(endedOnCR?{outcome:'completed',text}:{outcome:'unknown',code:'incomplete_response'});
     }
   }
 });
+test('SSE 任意 CR、LF、CRLF 组合及逐字节分片保持同一事件边界',async()=>{
+  const lines=[String.fromCharCode(10),String.fromCharCode(13),String.fromCharCode(13,10)];
+  for(const first of lines)for(const second of lines)for(const field of lines){
+    const end=first+second;
+    const text='data: {"type":"response.output_text.delta",'+field+'data: "delta":"🪶"}'+end+'data: {"type":"response.completed"}'+end;
+    const bytes=new TextEncoder().encode(text);
+    for(const width of [1,2,7,bytes.length]){
+      const result=await readHtmlStream(new ReadableStream({start(controller){
+        for(let pos=0;pos<bytes.length;pos+=width)controller.enqueue(bytes.subarray(pos,pos+width));
+        controller.close();
+      }}));
+      expect(result).toEqual(end===lines[2]?{outcome:'unknown',code:'incomplete_response'}:{outcome:'completed',text:'🪶'});
+    }
+  }
+});
+
+test('SSE 帧长边界不受空行分块位置影响',async()=>{
+  const end=String.fromCharCode(13,10,13,10);
+  const delta='data: {"type":"response.output_text.delta","delta":"ok"}';
+  for(const extra of [-1,0,1]){
+    const length=4194304+extra;
+    const bytes=new TextEncoder().encode(delta.padEnd(length)+end+'data: {"type":"response.completed"}'+end);
+    for(let split=length;split<=length+4;split++){
+      const result=await readHtmlStream(new ReadableStream({start(controller){
+        controller.enqueue(bytes.subarray(0,split));controller.enqueue(bytes.subarray(split));controller.close();
+      }}));
+      expect(result).toEqual(extra>0?{outcome:'unknown',code:'incomplete_response'}:{outcome:'completed',text:'ok'});
+    }
+  }
+});
+
+test('糖果题可包装完整答案，不能拼接数字或生成错误证据',()=>{
+  const wrappers=[['',''],['"','"'],["'","'"],['“','”'],['*','*'],['__','__'],['**','**'],['`','`']];
+  for(const [left,right] of wrappers)for(const number of ['21','２１','二十一']){
+    expect(scoreCandy('答案：'+left+number+right+'。').outcome).toBe('pass');
+    for(const separator of [' ','_','**','" "','” “','`','“','”',String.fromCharCode(10)]){
+      const split=left+number.slice(0,1)+separator+number.slice(1)+right;
+      expect(scoreCandy(split)).toMatchObject({outcome:'fail',answer:null});
+    }
+  }
+});
+
 test('糖果题只认完整最终答案', () => {
   for (const answer of ['21','最终答案：二十一颗糖果。','The answer is ２１ candies.']) expect(scoreCandy(answer).outcome).toBe('pass');
   for (const answer of ['18','121','21.0','2 1','21 或 18']) expect(scoreCandy(answer).outcome).toBe('fail');

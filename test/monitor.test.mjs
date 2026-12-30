@@ -2,15 +2,18 @@ import {test,expect} from 'bun:test';
 import {openStore} from '../src/db/open.mjs';
 import {appState,getSettings,saveSettings,syncProviderRules} from '../src/db/catalog.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {apiHandler} from '../src/http/routes.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
 import {setCap} from '../src/db/stability.mjs';
 import {enqueue} from '../src/runtime/queue.mjs';
+import {readQuotaCard} from '../src/host/eligibility.mjs';
 
-test('stale quota cannot authorize scheduled, short or deep checks',()=>fixture(async({db,host,clock,engine,monitor,save})=>{
-  setCap(db,'A',40,clock.now());
+for(const [cap,age] of [[40,1000],[1,1],[50,59999],[99,60000],[80,60001]])test('stale quota cannot authorize scheduled, short or deep checks '+cap+' / '+age,()=>fixture(async({db,host,clock,engine,monitor,save})=>{
+  setCap(db,'A',cap,clock.now());
   const quota=(used,readAt)=>({five:{state:'ok',used},week:{state:'ok'},report:{readAt,windows:[]}});
-  engine.updateAccountStatus('A',{quota:quota(45,clock.now())});
-  host.status.quota=quota(30,clock.now()-1000);
+  const low=Math.max(0,cap-10);
+  engine.updateAccountStatus('A',{quota:quota(Math.min(99,cap+5),clock.now())});
+  host.status.quota=quota(low,clock.now()-age);
   save({monitorEnabled:true});
   const sent=[];
   host.runPinned=async account=>{sent.push(account.accountKey);return host.textReply;};
@@ -25,26 +28,37 @@ test('stale quota cannot authorize scheduled, short or deep checks',()=>fixture(
   delete host.status.quota.report;
   monitor.start('A','dog');await monitor.drain();
   expect(sent.filter(key=>key==='A')).toHaveLength(0);
-  clock.advance(1000);host.status.quota=quota(30,clock.now());
+  clock.advance(1000);host.status.quota=quota(low,clock.now());
   monitor.start('A','dog');await monitor.drain();
   expect(sent.filter(key=>key==='A')).toHaveLength(1);
 }));
 
-test('blocked first check retries without consuming either clock',()=>fixture(async({host,monitor,save,clock})=>{
-  save({monitorEnabled:true});host.status.quota.week.state='unknown';
+for(const block of ['quota','cooldown','login','provider'])test('blocked first check retries without consuming either clock '+block,()=>fixture(async({host,monitor,save,clock})=>{
+  save({monitorEnabled:true});
+  const original=structuredClone(host.status);
+  if(block==='quota')host.status.quota.week.state='unknown';
+  if(block==='cooldown')host.status.cooldown='active';
+  if(block==='login')host.status.login='required';
+  if(block==='provider')host.status.providerOn=false;
   monitor.tick();await monitor.drain();
   expect(monitor.detail('A')).toMatchObject({dogAt:null,cialloAt:null,status:'blocked'});
-  host.status.quota.week.state='ok';clock.advance(60000);monitor.tick();await monitor.drain();
+  host.status=original;clock.advance(59999);monitor.tick();await monitor.drain();
+  expect(host.calls).toEqual([]);
+  clock.advance(1);monitor.tick();await monitor.drain();
   expect(monitor.detail('A').samples[0].kind).toBe('dog');
 }));
 
-test('new model starts with dog and equal intervals keep both sample kinds',()=>fixture(async({engine,monitor,save,clock})=>{
+for(const seconds of [60,61,3599,3600,86400])test('new model starts with dog and equal intervals keep both sample kinds '+seconds,()=>fixture(async({engine,monitor,save,clock})=>{
   for(const account of engine.catalog)account.models.push({id:'gpt-other',levels:['medium']});
-  save({monitorEnabled:true,monitorSeconds:3600,cialloSeconds:3600});
+  save({monitorEnabled:true,monitorSeconds:seconds,cialloSeconds:seconds});
   monitor.tick();await monitor.drain();save({model:'gpt-other'});
   monitor.tick();await monitor.drain();
   expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['dog']);
-  for(let round=0;round<3;round++){clock.advance(3600000);monitor.tick();await monitor.drain();}
+  for(let round=0;round<3;round++){
+    clock.advance(seconds*1000-1);monitor.tick();await monitor.drain();
+    expect(monitor.detail('A').samples).toHaveLength(round+1);
+    clock.advance(1);monitor.tick();await monitor.drain();
+  }
   expect(monitor.detail('A').samples.map(item=>item.kind)).toEqual(['ciallo','dog','ciallo','dog']);
 }));
 
@@ -90,6 +104,24 @@ test('short mode replaces scheduled healthy checks and leaves manual checks avai
   expect(db.query("SELECT phase FROM quality_cycles WHERE account_key='A'").get().phase).toBe('healthy');
   save({monitorEnabled:false});schedule();expect(queued()).toBe(1);
 }));
+test('探针筛选与逐账号资格判定等价，跳过不合格账号后填满四个空位',()=>fixture(async({db,host,engine,monitor,save})=>{
+  host.rows=Array.from({length:10},(_,index)=>({...host.rows[0],hostId:String(index),accountKey:String(index)}));
+  await engine.reload();save({monitorEnabled:true});
+  db.exec("INSERT INTO monitor_groups(id,name,probe,candy,enabled) VALUES('off','Disabled',1,0,0),('on','Enabled',1,0,1)");
+  for(const enabled of [true,false])for(let shift=0;shift<10;shift++){
+    save({ungroupedEnabled:enabled});db.exec('DELETE FROM probe_monitor; DELETE FROM group_members');
+    for(const {accountKey:key} of engine.catalog){
+      const state=(Number(key)+shift)%10;
+      db.query('UPDATE rules SET selected=? WHERE account_key=?').run(+(state!==0),key);
+      db.query('UPDATE accounts SET manual=?,import_pending=?,observed_on=?,import_ready_at=NULL WHERE account_key=?').run(state===1?'manual_off':'auto',+(state===2),+(state!==3),key);
+      if(state>=4 && state<=6)db.query('INSERT INTO group_members VALUES(?,?)').run(key,state===4?'off':'on');
+    }
+    const expected=engine.catalog.map(row=>row.accountKey).sort().filter(key=>monitor.plan(key,true,false)).slice(0,4);
+    expect(expected).toHaveLength(enabled?4:2);
+    monitor.tick();expect([...monitor.active.keys()]).toEqual(expected);await monitor.drain();
+  }
+}));
+
 test('automatic checks default off, follow groups and never change quality',()=>fixture(async({db,host,clock,engine,save,monitor})=>{
   expect(getSettings(db).monitorEnabled).toBe(false);
   await engine.tick();expect(host.calls).toHaveLength(0);
@@ -154,6 +186,134 @@ test('manual cancel stops a deep check before the next question and does not cou
   expect(sent).toBe(2);expect(monitor.detail('A')).toMatchObject({status:'interrupted',deep:{valid:1,grade:null},running:null});
   expect(db.query('SELECT count(*) AS total FROM history').get().total).toBe(0);
 }));
+test('带真实时间戳的额度回拨后恢复自动探针，同一时间线仍拒绝迟到的旧报告',async()=>{
+  for(const offset of [1,60001,3600000,86400000])for(const reload of [false,true])await fixture(async({host,engine,monitor,save,clock})=>{
+    save({monitorEnabled:true,monitorSeconds:60,cialloSeconds:3600});
+    let age=0,used=100;
+    const status=account=>({...host.status,quota:readQuotaCard({plan:'plus',readAt:new Date(clock.now()-age).toISOString(),
+      windows:[{name:'7 days',used}]},account,clock.now())});
+    host.quotaSnapshot=async rows=>new Map(rows.map(row=>[row.accountKey,status(row)]));
+    host.eligibility=async row=>status(row);
+    await engine.reload();
+    const calls=()=>host.calls.filter(([key])=>key==='A').length;
+    const run=async()=>{monitor.tick();await monitor.drain();};
+    clock.advance(-offset);used=20;
+    for(let step=1;step<=3;step++){
+      if(reload)await engine.reload();
+      await run();expect(calls()).toBe(step);
+      expect(engine.statusByKey.get('A').quotaReadAt).toBe(clock.now());
+      clock.advance(60000);
+    }
+    used=100;engine.updateAccountStatus('A',status(host.rows[0]));
+    used=0;age=1;await run();expect(calls()).toBe(3);
+    expect(engine.statusByKey.get('A').quota.week.state).toBe('full');
+  });
+});
+
+test('短探针只接受完整应答，不接受引用、否定或纠错后缀',async()=>{
+  const {matchReply}=await import('../src/domain/monitor.mjs');
+  for(const [kind,forms] of [['dog',['大狗叫','大狗，大狗！','大狗狗叫']],['ciallo',['Ciallo(^_^)','Ciallo～(∠・ω< )⌒☆ hello','ciallo(≧▽≦)！']]]){
+    for(const form of forms){
+      const hit=text=>matchReply(kind,{outcome:'completed',text});
+      expect(hit(form)).toBe(true);
+      for(const text of ['不是'+form+'，是小猫叫。',form+' 这个回答是错误的',form+' is wrong','不对：'+form,'他说 '+form])expect(hit(text)).toBe(false);
+    }
+  }
+});
+
+test('时钟回拨后总览、样本、趋势和再次计分都不引用未来回复',async()=>{
+  for(const offset of [1,59999,3540000,3600000,168*3600000])await fixture(async({db,engine,host,monitor,clock})=>{
+    const route=apiHandler({db,host,engine,now:clock.now,sessions:{has:()=>true}},3468);
+    const overview=async()=>{
+      const url=new URL('http://127.0.0.1:3468/api/overview');
+      const response=await route(new Request(url),url);
+      return (await response.json()).accounts.find(row=>row.accountKey==='A').monitorScore;
+    };
+    const probe=async(kind,text)=>{host.textReply={outcome:'completed',text};monitor.start('A',kind);await monitor.drain();};
+    await probe('dog','wrong');
+    const original=monitor.detail('A');
+    clock.advance(offset);await probe('dog','大狗叫');await probe('ciallo','Ciallo(^_^)');await probe('deep','{}');
+    clock.advance(-offset);
+    expect(await overview()).toBe(original.summary.score);
+    const data=monitor.detail('A');
+    expect(data.deep).toBeUndefined();expect(data.samples).toEqual(original.samples);
+    expect(data.summary).toEqual(original.summary);
+    expect(data.trend.every(point=>point.at<=clock.now() && point.score===original.summary.score)).toBe(true);
+    await probe('dog','wrong');
+    expect(monitor.detail('A').summary).toMatchObject({hits:0,valid:2,score:original.summary.score,ciallo:null});
+    expect(await overview()).toBe(original.summary.score);
+    clock.advance(offset);
+    const restored=monitor.detail('A');
+    expect(restored.samples.map(row=>row.hit)).toEqual([1,1,0,0]);
+    expect(restored.deep).toMatchObject({valid:20,grade:'D'});
+    expect(restored.trend.at(-1).score).toBe(restored.summary.score);
+    expect(restored.trend).toHaveLength(offset>=3600000 && offset<168*3600000?2:1);
+    expect(await overview()).toBe(restored.summary.score);
+  });
+});
+
+test('时钟回拨发生在请求期间也不会将未来样本固化到趋势',()=>fixture(async({monitor,host,clock})=>{
+  host.textReply={outcome:'completed',text:'大狗叫'};monitor.start('A','dog');await monitor.drain();
+  host.runPinned=async()=>{clock.advance(-1);return {outcome:'completed',text:'wrong'};};
+  monitor.start('A','dog');await monitor.drain();
+  const data=monitor.detail('A');
+  expect(data.summary).toMatchObject({hits:0,valid:1,score:25});
+  expect(data.trend.map(point=>point.score)).toEqual([25]);
+}));
+
+test('时钟回拨重建自动探针双计时器，阻塞退避不被未来时间锁死',async()=>{
+  for(const offset of [1,3540000,86400000])for(const blocked of [false,true])await fixture(async({host,monitor,save,clock})=>{
+    save({monitorEnabled:true,monitorSeconds:60,cialloSeconds:120});
+    const run=async()=>{monitor.tick();await monitor.drain();return monitor.detail('A');};
+    host.status.providerOn=!blocked;await run();host.status.providerOn=true;
+    clock.advance(-offset);const data=await run();
+    expect(data).toMatchObject({dogAt:clock.now(),cialloAt:clock.now(),status:'done'});
+    expect(data.samples.map(row=>row.kind)).toEqual(['dog']);
+    const recovered=!blocked && offset===1?1:0;
+    clock.advance(59999);expect((await run()).samples).toHaveLength(1+recovered);
+    clock.advance(1);expect((await run()).samples).toHaveLength(2+recovered);
+    clock.advance(60000);expect((await run()).samples.map(row=>row.kind)).toEqual(['ciallo','dog','dog',...Array(recovered).fill('dog')]);
+  });
+});
+
+test('深测失败或部分执行只更新尝试，保留最近完整成绩和失败原因',async()=>{
+  for(const sent of [0,1,9,19])await fixture(async({host,monitor,clock})=>{
+    const run=async()=>{monitor.start('A','deep');await monitor.drain();return monitor.detail('A');};
+    host.textReply={outcome:'completed',text:'null'};
+    const original=(await run()).deep;
+    expect(original).toMatchObject({grade:'D',valid:20});
+    clock.advance(1000);host.calls=[];
+    host.eligibility=async()=>({...host.status,providerOn:host.calls.length<sent});
+    const result=await run();
+    expect(host.calls).toHaveLength(sent);
+    expect(result.deep).toEqual(original);
+    expect(result.deepAttempt).toMatchObject({at:clock.now(),status:'blocked',reason:'provider',sent,valid:sent,grade:null});
+    clock.advance(-2000);expect(monitor.detail('A').deepAttempt).toBeUndefined();
+    clock.advance(2000);expect(monitor.detail('A').deep).toEqual(original);
+  });
+});
+
+test('深测区分收到文本、合法 JSON 和正确答案，格式不全不给等级',()=>fixture(async({host,monitor})=>{
+  for(const valid of [0,1,10,19,20])for(const replies of new Set([valid,20])){
+    let index=0;
+    host.runPinned=async()=>({outcome:'completed',text:++index<=valid?'null':index<=replies?'not json':'   '});
+    monitor.start('A','deep');await monitor.drain();
+    expect(monitor.detail('A').deep).toMatchObject({replies,valid,hits:0,score:valid?0:null,grade:valid===20?'D':null});
+  }
+}));
+
+test('时钟回拨后趋势只显示当前小时及之前的 167 小时',()=>fixture(async({monitor,clock})=>{
+  const hour=3600000,initial=clock.now();
+  for(const offset of [0,167,168,169,0,-1,3,2]){
+    clock.advance(initial+offset*hour-clock.now());
+    monitor.start('A','dog');await monitor.drain();
+    const times=monitor.detail('A').trend.map(point=>point.at);
+    expect(times.at(-1)).toBe(clock.now());
+    expect(times.every(at=>at<=clock.now() && at>clock.now()-168*hour)).toBe(true);
+    expect(new Set(times).size).toBe(times.length);
+  }
+}));
+
 test('manual short probes and caps are isolated per account and hour',()=>fixture(async({monitor,host,clock,save,db})=>{
   const {setCap}=await import('../src/db/stability.mjs');
   expect(()=>save({monitorSeconds:59})).toThrow();expect(()=>save({monitorSeconds:86401})).toThrow();

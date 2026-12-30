@@ -22,6 +22,18 @@ async function waitForHost(result,stage){
   finally{clearTimeout(timer);}
 }
 
+async function configureGatewayWait(bridge,options,status){
+  if(typeof bridge.set!=='function' || (options.gatewayTimeoutMs!=null && options.gatewayTimeoutMs!==30000))return;
+  status.textContent='正在设置 1 分钟换号等待…';
+  try{
+    const saved=await waitForHost(bridge.set({...options,gatewayTimeoutMs:60000}),'保存插件设置');
+    if(saved?.gatewayTimeoutMs!==60000)throw Error('not_saved');
+  }catch{
+    status.textContent='未能确认保存，暂用原等待时间。';
+    await new Promise(resolve=>setTimeout(resolve,1200));
+  }
+}
+
 async function openQualityOps() {
   const retry = document.querySelector('button');
   const manual = document.querySelector('[data-manual]');
@@ -37,6 +49,7 @@ async function openQualityOps() {
     const options = await waitForHost(window.magpie.options.get(),stage);
     const port = Number(options.port ?? 3468);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口无效');
+    await configureGatewayWait(window.magpie.options,options,status);
     stage='连接质量运维后台';
     status.textContent='正在等待质量运维后台启动…';
     const entry=new URL(document.baseURI);

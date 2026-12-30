@@ -18,15 +18,40 @@ export function openStore(path) {
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000');
     migrate(db,path);
+    withWrite(db,()=>{
+      if(!db.query('PRAGMA table_info(app_state)').all().some(column=>column.name==='routing_rev')){
+        db.exec(`ALTER TABLE app_state ADD COLUMN routing_rev INTEGER NOT NULL DEFAULT 1;
+          UPDATE app_state SET routing_rev=config_rev;
+          ALTER TABLE route_actions ADD COLUMN routing_rev INTEGER;
+          ALTER TABLE route_actions ADD COLUMN dispatch_reason TEXT;`);
+      }
+    });
     db.exec(`CREATE TABLE IF NOT EXISTS probe_monitor(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       model TEXT NOT NULL, last_at INTEGER, score INTEGER, data TEXT NOT NULL CHECK(json_valid(data))
     ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS single_scope_state(scope TEXT PRIMARY KEY,current_key TEXT,initial INTEGER NOT NULL DEFAULT 1) STRICT;
+      CREATE TABLE IF NOT EXISTS single_failovers(
+        scope TEXT PRIMARY KEY REFERENCES single_scope_state(scope) ON DELETE CASCADE,
+        source_key TEXT NOT NULL, started INTEGER NOT NULL, verified_key TEXT, config_rev INTEGER, intent_rev INTEGER
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS single_exhausted(singleton INTEGER PRIMARY KEY CHECK(singleton=1),checked_at INTEGER NOT NULL,revision INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS quota_trials(
+        subject TEXT NOT NULL,kind TEXT NOT NULL,reset_at INTEGER NOT NULL,observed INTEGER NOT NULL,
+        state TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(subject,kind,reset_at)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS quota_trial_observed ON quota_trials(observed);
+      CREATE INDEX IF NOT EXISTS quota_trial_open ON quota_trials(reset_at) WHERE state='open';
+      CREATE INDEX IF NOT EXISTS quota_trial_latest ON quota_trials(subject,kind,observed DESC);
       CREATE TABLE IF NOT EXISTS single_scope_parked(scope TEXT NOT NULL,account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,
         PRIMARY KEY(scope,account_key)) STRICT;`);
     withWrite(db,()=>{
-      if(!db.query('PRAGMA table_info(probe_monitor)').all().some(column=>column.name==='dog_at')){
+      const columns=new Set(db.query('PRAGMA table_info(probe_monitor)').all().map(column=>column.name));
+      if(!columns.has('sample_at')){
+        db.exec(`ALTER TABLE probe_monitor ADD COLUMN sample_at INTEGER;
+          UPDATE probe_monitor SET sample_at=(SELECT max(json_extract(value,'$.at')) FROM json_each(probe_monitor.data,'$.samples'))`);
+      }
+      if(!columns.has('dog_at')){
         db.exec(`ALTER TABLE probe_monitor ADD COLUMN dog_at INTEGER;
           ALTER TABLE probe_monitor ADD COLUMN ciallo_at INTEGER;
           UPDATE probe_monitor SET dog_at=last_at,
@@ -66,6 +91,7 @@ export function openStore(path) {
       INSERT OR IGNORE INTO recovery_checks(account_key,failed_at)
       SELECT account_key,since_at FROM holds WHERE reason='baseline';`);
     db.exec('CREATE INDEX IF NOT EXISTS jobs_by_request ON jobs(request_id)');
+    db.exec("CREATE INDEX IF NOT EXISTS jobs_active_account ON jobs(account_key,mode,state) WHERE state='queued' OR state='running'");
     db.exec(`CREATE TABLE IF NOT EXISTS quality_observations(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       started_at INTEGER NOT NULL, bucket_ms INTEGER NOT NULL CHECK(bucket_ms>0),
@@ -98,6 +124,21 @@ export function openStore(path) {
     db.exec("DROP INDEX IF EXISTS quality_jobs_completed; CREATE INDEX IF NOT EXISTS jobs_completed ON jobs(account_key,finished_at DESC) WHERE state='done'");
     db.exec("CREATE INDEX IF NOT EXISTS recovery_jobs_pending ON jobs(dedupe_key) WHERE state IN ('queued','running') AND dedupe_key GLOB 'recovery:*'");
     db.exec(`CREATE INDEX IF NOT EXISTS action_latest_enable ON route_actions(account_key,intent_rev,created_at) WHERE desired_on=1;
+      CREATE INDEX IF NOT EXISTS action_pending ON route_actions(account_key) WHERE status IN ('queued','prepared','sent','uncertain');
+      CREATE INDEX IF NOT EXISTS action_retry ON route_actions(account_key,created_at) WHERE status IN ('refused','conflict');
+      CREATE INDEX IF NOT EXISTS action_inflight ON route_actions(status) WHERE status='prepared' OR status='sent' OR status='uncertain';
+      CREATE INDEX IF NOT EXISTS history_hidden ON history(deleted_by) WHERE deleted_by IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS picture_hidden ON pictures(deleted_by) WHERE deleted_by IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS picture_age ON pictures(captured_at);
+      CREATE TEMP TABLE picture_checked(cap INTEGER,version INTEGER);
+      CREATE TEMP TABLE picture_dirty(account_key TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TEMP TRIGGER picture_added AFTER INSERT ON main.pictures WHEN NEW.deleted_by IS NULL BEGIN
+        INSERT OR IGNORE INTO picture_dirty VALUES(NEW.account_key);
+      END;
+      CREATE TEMP TRIGGER picture_restored AFTER UPDATE OF deleted_by,account_key ON main.pictures WHEN NEW.deleted_by IS NULL BEGIN
+        INSERT OR IGNORE INTO picture_dirty VALUES(NEW.account_key);
+      END;
+      CREATE INDEX IF NOT EXISTS picture_run ON pictures(run_id) WHERE run_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS history_latest_scheduled ON history(finished_at DESC) WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL;`);
     db.exec('CREATE TABLE IF NOT EXISTS retired_provider_rules(account_key TEXT PRIMARY KEY REFERENCES accounts(account_key)) STRICT');
     db.exec('CREATE TABLE IF NOT EXISTS fingerprint_exclusions(model TEXT PRIMARY KEY) STRICT');

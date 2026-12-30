@@ -3,10 +3,48 @@ import {accountPlan,accountScope} from '../db/groups.mjs';
 import {withinCap} from '../db/stability.mjs';
 import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {modelIssue} from '../domain/settings.mjs';
-import {correct,grade,matchReply,questions,summarize} from '../domain/monitor.mjs';
+import {checkAnswer,grade,matchReply,questions,summarize} from '../domain/monitor.mjs';
 import {preflight,quotaIsCurrent} from '../host/eligibility.mjs';
 
 const hour=3600000;
+
+function historyOf(data){
+  return Array.isArray(data.deepHistory)?data.deepHistory:data.deep?[data.deep]:[];
+}
+
+function isCompleteDeep(result){
+  return result?.complete===true || result?.replies===20;
+}
+
+function asOf(data,now){
+  const current=Math.floor(now/hour)*hour;
+  const futureSamples=data.samples.filter(sample=>sample.at>now);
+  const futureBuckets=new Set(futureSamples.map(sample=>Math.floor(sample.at/hour)*hour));
+  data.samples=data.samples.filter(sample=>sample.at<=now);
+  data.trend=data.trend.filter(point=>point.at>current-168*hour && point.at<=current && !futureBuckets.has(point.at));
+  if(futureSamples.length && data.samples.length){
+    data.trend=data.trend.filter(point=>point.at!==current);
+    data.trend.push({at:current,score:summarize(data.samples).score});
+  }
+  const visibleHistory=historyOf(data).filter(result=>result.at<=now).sort((left,right)=>right.at-left.at);
+  const selected=visibleHistory.find(isCompleteDeep)??visibleHistory[0];
+  if(selected){
+    data.deep=selected.replies===undefined?{...selected,replies:selected.valid,valid:null,score:null,grade:null}:selected;
+    const latest=visibleHistory[0];
+    if(latest!==selected || latest.status)data.deepAttempt=latest;
+    else delete data.deepAttempt;
+  }else{
+    delete data.deep;
+    delete data.deepAttempt;
+  }
+  data.trend.sort((left,right)=>left.at-right.at);
+  if(data.trend.length)data.trend[data.trend.length-1].score=summarize(data.samples).score;
+  if(data.lastAt>now)data.lastAt=null;
+  if(data.dogAt>now){data.dogAt=null;data.dogSkipped=false;}
+  if(data.cialloAt>now)data.cialloAt=null;
+  return data;
+}
+
 export class ProbeMonitor {
   constructor(engine){
     this.engine=engine;
@@ -22,14 +60,16 @@ export class ProbeMonitor {
     }
   }
 
-  read(key,model){
+  load(key,model){
     const row=this.db.query('SELECT data,dog_at,ciallo_at FROM probe_monitor WHERE account_key=? AND model=?').get(key,model);
     const data=row?JSON.parse(row.data):{samples:[],trend:[]};
     data.dogAt=row?.dog_at??null;
     data.cialloAt=row?.ciallo_at??null;
-    const cutoff=Math.floor(this.engine.now()/hour)*hour-167*hour;
-    data.trend=data.trend.filter(point=>point.at>=cutoff);
     return data;
+  }
+
+  read(key,model){
+    return asOf(structuredClone(this.load(key,model)),this.engine.now());
   }
 
   detail(key){
@@ -62,16 +102,18 @@ export class ProbeMonitor {
     if(!settings.monitorEnabled || !settings.enabled || this.active.size>=4)return;
     const now=this.engine.now(),dogDue=now-settings.monitorSeconds*1000,cialloDue=now-settings.cialloSeconds*1000;
     for(const row of this.db.query(`SELECT a.account_key,p.dog_at,p.ciallo_at,p.last_at
-      FROM accounts a LEFT JOIN group_members m USING(account_key) LEFT JOIN monitor_groups g ON g.id=m.group_id
+      FROM rules r JOIN accounts a USING(account_key) LEFT JOIN group_members m USING(account_key) LEFT JOIN monitor_groups g ON g.id=m.group_id
       LEFT JOIN probe_monitor p ON p.account_key=a.account_key AND p.model=coalesce(g.model,?)
-      WHERE a.present=1 AND a.observed_on=1 AND (p.dog_at IS NULL OR p.dog_at<=? OR p.ciallo_at<=?)
-      ORDER BY p.last_at,a.account_key`).all(settings.model,dogDue,cialloDue)){
+      WHERE r.selected=1 AND a.present=1 AND a.observed_on=1 AND coalesce(g.enabled,?)
+        AND a.kind='oauth' AND a.provider='codex' AND a.manual<>'manual_off' AND a.import_pending=0
+        AND (p.dog_at IS NULL OR p.dog_at<=? OR p.dog_at>? OR p.ciallo_at<=? OR p.ciallo_at>?)
+      ORDER BY p.last_at,a.account_key`).iterate(settings.model,+settings.ungroupedEnabled,dogDue,now,cialloDue,now)){
       if(this.active.size>=4)break;
       const key=row.account_key;
       if(this.active.has(key))continue;
-      const dog=row.dog_at==null || row.dog_at<=dogDue;
-      const ciallo=row.dog_at!=null && row.ciallo_at!=null && row.ciallo_at<=cialloDue;
-      if(row.last_at!=null && row.last_at>Math.max(row.dog_at??-1,row.ciallo_at??-1) && now-row.last_at<60000)continue;
+      const dog=row.dog_at==null || row.dog_at>now || row.dog_at<=dogDue;
+      const ciallo=row.dog_at!=null && row.dog_at<=now && row.ciallo_at!=null && (row.ciallo_at>now || row.ciallo_at<=cialloDue);
+      if(row.last_at!=null && row.last_at<=now && row.last_at>Math.max(row.dog_at??-1,row.ciallo_at??-1) && now-row.last_at<60000)continue;
       this.start(key,ciallo?'ciallo':'dog',true,dog);
     }
   }
@@ -101,20 +143,23 @@ export class ProbeMonitor {
   async run(task){
     const {key,plan,account,signal,auto}=task,{engine,db}=this;
     const collision=auto && task.dogDue && task.kind==='ciallo';
-    const data=this.read(key,plan.model);
+    const started=engine.now();
+    const raw=this.load(key,plan.model);
+    const data=asOf(structuredClone(raw),started);
     if(collision && data.dogSkipped)task.kind='dog';
     const {kind}=task;
     const deep=kind==='deep';
     const deck=deep?questions():[{kind,prompt:kind==='dog'?'叮咚鸡':'ciallo'}];
-    const started=engine.now();
     if(auto)data.lastAt=started;
-    let hits=0,valid=0,blocked=false;
+    let hits=0,valid=0,replies=0,blocked=false;
     try{
       for(const item of deck){
         if(!this.current(task))break;
         const snapshot=await engine.host.eligibility(account,plan.model,{refresh:true});
         if(!this.current(task))break;
-        if(preflight(snapshot) || snapshot.providerOn===false || !quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now()) || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
+        const status=engine.statusForQuota?.(key,snapshot.quota)??engine.statusByKey.get(key);
+        if(Number.isFinite(snapshot.quota?.report?.readAt))engine.updateAccountStatus(key,snapshot);
+        if(preflight(snapshot) || snapshot.providerOn===false || !quotaIsCurrent(snapshot.quota,status,engine.now()) || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
         if(auto){
           if(task.dogDue || kind==='dog')data.dogAt=started;
           if(data.cialloAt==null || kind==='ciallo' || collision)data.cialloAt=started;
@@ -128,15 +173,18 @@ export class ProbeMonitor {
         const at=engine.now();
         task.progress++;
         if(deep){
-          if(reply?.outcome==='completed' && reply.text?.trim()){
-            valid++;if(correct(reply.text,item.answer))hits++;
+          if(reply?.outcome==='completed' && typeof reply.text==='string' && reply.text.trim()){
+            replies++;
+            const hit=checkAnswer(reply.text,item.answer);
+            if(hit!==null)valid++;
+            if(hit)hits++;
           }
         }else{
           const hit=matchReply(item.kind,reply);
           data.samples.unshift({kind:item.kind,at,ms:Math.max(0,at-sent),hit:hit===null?null:Number(hit)});
           data.samples.length=Math.min(200,data.samples.length);
           const bucket=Math.floor(at/hour)*hour;
-          data.trend=data.trend.filter(point=>point.at!==bucket && point.at>bucket-168*hour);
+          data.trend=data.trend.filter(point=>point.at<bucket && point.at>bucket-168*hour);
           data.trend.push({at:bucket,score:summarize(data.samples).score});
         }
         if(['limit','model_unavailable'].includes(reply?.outcome) || ['unattributed_429','gateway_http_401','gateway_http_403'].includes(reply?.code)){
@@ -146,14 +194,26 @@ export class ProbeMonitor {
     }catch{blocked=true;}
     if(appState(db).worker_epoch!==engine.epoch || !getAccount(db,key)?.present)return;
     data.status=blocked?'blocked':task.progress<deck.length?'interrupted':'done';
+    data.statusAt=engine.now();
     if(deep){
       const score=valid?Math.round(100*hits/valid):null;
-      data.deep={at:engine.now(),hits,valid,score,grade:valid===20?grade(score):null};
+      const history=historyOf(raw);
+      history.unshift({at:data.statusAt,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
+        sent:replies,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:task.progress===deck.length});
+      data.deepHistory=history.slice(0,20);
     }
+    const savedAt=engine.now();
+    const futureSamples=raw.samples.filter(sample=>sample.at>savedAt);
+    data.samples=[...data.samples.filter(sample=>sample.at<=savedAt),...futureSamples].sort((left,right)=>right.at-left.at);
+    const futureBuckets=new Set(futureSamples.map(sample=>Math.floor(sample.at/hour)*hour));
+    const futureTrend=raw.trend.filter(point=>point.at>savedAt || futureBuckets.has(point.at));
+    data.trend=[...data.trend.filter(point=>!futureTrend.some(item=>item.at===point.at)),...futureTrend].sort((left,right)=>left.at-right.at);
+    delete data.deep;
+    delete data.deepAttempt;
     const {dogAt,cialloAt,...record}=data;
-    db.query(`INSERT INTO probe_monitor(account_key,model,last_at,score,data,dog_at,ciallo_at) VALUES(?,?,?,?,?,?,?)
+    db.query(`INSERT INTO probe_monitor(account_key,model,last_at,score,data,dog_at,ciallo_at,sample_at) VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(account_key) DO UPDATE SET model=excluded.model,last_at=excluded.last_at,score=excluded.score,data=excluded.data,
-        dog_at=excluded.dog_at,ciallo_at=excluded.ciallo_at`)
-      .run(key,plan.model,data.lastAt??null,summarize(data.samples).score,JSON.stringify(record),dogAt,cialloAt);
+        dog_at=excluded.dog_at,ciallo_at=excluded.ciallo_at,sample_at=excluded.sample_at`)
+      .run(key,plan.model,data.lastAt??null,summarize(data.samples).score,JSON.stringify(record),dogAt,cialloAt,data.samples[0]?.at??null);
   }
 }

@@ -1,12 +1,13 @@
 import { listChatGptAccounts } from './accounts.mjs';
-import { readQuota, readHostStatus, requiredWindows } from './eligibility.mjs';
+import { readQuota, readQuotaCard, readHostStatus, requiredWindows } from './eligibility.mjs';
 import { createHash } from 'node:crypto';
 import { probeTickets } from './ticket-probe.mjs';
 import {isDetectionRoute,detectionHeaders} from './detection-session.mjs';
 import { setTicketHeader, headerState, providerFile } from './ticket-setup.mjs';
 import { readHtmlStream,responseText } from './html-stream.mjs';
 import { quotaEstimates } from './quota-estimates.mjs';
-import { accountActivity } from './account-activity.mjs';
+import {recordTrials} from '../db/quota-trials.mjs';
+import { accountActivity,uniqueUsers } from './account-activity.mjs';
 
 export const maxAccountConcurrency=1000;
 const concurrencyRef=account=>account.kind==='oauth'?account.user:account.kind==='key'?account.hostId:null;
@@ -36,7 +37,12 @@ export class MagpieHost {
     this.fetcher = fetcher;
     this.key = key;
     this.now = now;
-    this.quotaEstimates=quotaEstimates((path,options)=>this.json(path,options),now);
+    const collect=detectionStore?(samples,time)=>{
+      try{recordTrials(detectionStore,samples,time);this.trialError=false;}
+      catch{this.trialError=true;}
+    }:null;
+    this.quotaEstimates=quotaEstimates((path,options)=>this.json(path,options),now,collect);
+    if(collect)this.sampleQuota=this.quotaEstimates;
     this.configFile=configFile;
     this.pendingQuota = new Map();
     this.capabilities = Object.freeze({probe:{maxGatewayRequests:2,accountBoundVerdict:true},event5xx:false,credentialEvidence:false});
@@ -168,18 +174,17 @@ export class MagpieHost {
 
   async recentConversationAccounts(accounts,since,signal,legacyAttempt=()=>false) {
     const trace=await this.json('/v1/magpie/trace',{admin:true,signal,timeout:3500});
-    const seen=new Map();
+    const seen=new Map(),identities=uniqueUsers(accounts);
     for(const route of trace.routes??[]) {
       if(typeof route.session!=='string' || !route.session || route.canceled || isDetectionRoute(route))continue;
       const attempt=route.tries?.at(-1);
       const seat=attempt && route.order?.find(item=>item.id===attempt.id && item.provider==='codex' && item.kind==='account');
       if(!seat || (attempt.done && !(attempt.status>=200 && attempt.status<300)))continue;
-      const who=(seat.user || seat.who || '').toLowerCase();
-      const matched=accounts.filter(account=>who && account.user?.toLowerCase()===who);
-      if(matched.length!==1)continue;
+      const who=seat.user || seat.who;
+      const key=typeof who==='string' && identities.get(who.toLowerCase());
+      if(!key)continue;
       const start=Date.parse(route.time);
       if(!Number.isFinite(start) || start>this.now()+1000)continue;
-      const key=matched[0].accountKey;
       const inflight=Number(!route.done && !attempt.done);
       const last=inflight?this.now():Math.max(start+(Number(route.ms)||0),Number(route.contentAt)||0);
       if(!Number.isFinite(last) || last<since || last>this.now()+1000)continue;
@@ -220,8 +225,18 @@ export class MagpieHost {
 
   async quotaSnapshot(accounts) {
     const payload=await this.json('/v1/magpie/quotas?kept=1');
-    const now=this.now();
-    return new Map(accounts.map(account=>[account.accountKey,{quota:readQuota(payload,account,now)}]));
+    const now=this.now(),providers=new Map(),snapshot=new Map();
+    for(const card of Array.isArray(payload?.data)?payload.data:[]){
+      if(card?.from || typeof card?.user!=='string' || !card.user)continue;
+      if(!providers.has(card.provider))providers.set(card.provider,new Map());
+      const cards=providers.get(card.provider),user=card.user.toLowerCase();
+      cards.set(user,cards.has(user)?null:card);
+    }
+    for(const account of accounts){
+      const card=typeof account.user==='string'?providers.get(account.provider)?.get(account.user.toLowerCase()):null;
+      snapshot.set(account.accountKey,{quota:readQuotaCard(card,account,now)});
+    }
+    return snapshot;
   }
 
   async refreshAccountQuota(account,quotaSince=null) {
@@ -283,6 +298,7 @@ export class MagpieHost {
       if(!response.ok)return {outcome:'unknown',code:`gateway_http_${response.status}`};
       if(payload?.status!=='completed' || payload.error || !Array.isArray(payload.output))return {outcome:'unknown',code:'incomplete_response'};
       const text=responseText(payload.output);
+      if(text===null)return {outcome:'unknown',code:'incomplete_response'};
       return text.trim()?{outcome:'completed',text}:{outcome:'unknown',code:'no_final'};
     }catch(error){
       signal?.throwIfAborted();

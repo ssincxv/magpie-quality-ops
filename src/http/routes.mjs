@@ -1,7 +1,8 @@
+import {resetTrials,trialReport} from '../db/quota-trials.mjs';
 import { appState,getSettings,saveSettings } from '../db/catalog.mjs';
 import { clearKind,hideBatch,listHistory,listPictures,prunePictures,storeAccountSpeeds,undoBatch } from '../db/records.mjs';
 import { once,onceWithState } from '../runtime/queue.mjs';
-import { holdsFor,userAction } from '../runtime/actions.mjs';
+import { userAction } from '../runtime/actions.mjs';
 import { checkUpdate,openGitHubLink,repositoryLink } from '../host/releases.mjs';
 import { changeGroup,listGroups,qualityAccountKeys } from '../db/groups.mjs';
 import {readProgress} from '../db/progress.mjs';
@@ -12,6 +13,7 @@ import {fingerprintCatalog,syncFingerprintCatalog,removeFingerprint,updateFinger
 
 const routes = [
   ['run-progress','GET'],['gateway-load','GET'],
+  ['quota-comparison','GET'],
   ['monitor','GET'],['monitor/run','POST'],
   ['groups','POST'],
   ['fingerprint/models','GET'],['fingerprint/selection','PATCH'],['fingerprint/update','POST'],
@@ -118,6 +120,7 @@ export function apiHandler(app,port,pageAccess) {
         return json(await pendingLoad);
       }
       if(path==='/api/updates') return json(await checkUpdate(getSettings(db).repository));
+      if(path==='/api/quota-comparison')return json({...trialReport(db,now()),storageError:!!app.host.trialError});
       if(path==='/api/monitor')return json(engine.monitor.detail(params.get('accountKey')));
       if(path==='/api/monitor/run')return json(command(()=>engine.monitor.start(body.accountKey,body.kind)),202);
       if(path==='/api/fingerprint/models')return json(params.has('sync')?await syncFingerprintCatalog(db):fingerprintCatalog(db));
@@ -176,46 +179,49 @@ export function apiHandler(app,port,pageAccess) {
         const observedAt=now(),hoursOpen=inAccountHours(settings,observedAt);
         const catalogByKey=new Map();
         for(const entry of engine.catalog)if(!catalogByKey.has(entry.accountKey))catalogByKey.set(entry.accountKey,entry);
-        const latestEnable=db.query(`SELECT status,reason_code AS reason FROM route_actions WHERE account_key=? AND desired_on=1
-          AND intent_rev=? ORDER BY created_at DESC,rowid DESC LIMIT 1`);
-        const evidence=db.query("SELECT before_quality,evidence_json FROM history WHERE account_key=? AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1");
-        const picture=db.query(`SELECT picture_id,captured_at,preview_html IS NOT NULL AS native,animation IS NOT NULL AS animated
-          FROM pictures WHERE account_key=? AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1`);
         const accounts=[];
         const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
         const single=settings.singleAccount?engine.single.overview(settings,observedAt):null;
         let nextQualityAt=null;
         for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
-          (SELECT p.score FROM probe_monitor p WHERE p.account_key=a.account_key AND p.model=coalesce((SELECT model FROM monitor_groups WHERE id=m.group_id),?)) AS monitor_score,
+          (SELECT json_group_array(reason ORDER BY reason) FROM holds WHERE account_key=a.account_key) AS held,
+          action.status AS route_status,action.reason_code,h.before_quality,h.evidence_json,
+          pic.picture_id,pic.captured_at,pic.preview_html IS NOT NULL AS native,pic.animation IS NOT NULL AS animated,
+          monitor.score AS monitor_score,monitor.sample_at AS monitor_at,
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
             AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
+          LEFT JOIN probe_monitor monitor ON monitor.account_key=a.account_key AND monitor.model=coalesce((SELECT model FROM monitor_groups WHERE id=m.group_id),?)
           LEFT JOIN rules r ON r.account_key=a.account_key AND r.selected=1
           LEFT JOIN quality_cycles cycle ON cycle.account_key=a.account_key
           LEFT JOIN account_speeds s ON s.account_key=a.account_key
           LEFT JOIN recovery_checks c USING(account_key)
           LEFT JOIN quality_observations o USING(account_key)
-          LEFT JOIN stability_caps cap USING(account_key) WHERE present=1 ORDER BY label,account_key`).iterate(settings.model)){
+          LEFT JOIN stability_caps cap USING(account_key)
+          LEFT JOIN route_actions action ON action.rowid=CASE WHEN a.observed_on=0 THEN
+            (SELECT rowid FROM route_actions WHERE account_key=a.account_key AND desired_on=1 AND intent_rev=a.intent_rev ORDER BY created_at DESC,rowid DESC LIMIT 1) END
+          LEFT JOIN history h ON h.rowid=(SELECT rowid FROM history WHERE account_key=a.account_key AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1)
+          LEFT JOIN pictures pic ON pic.rowid=(SELECT rowid FROM pictures WHERE account_key=a.account_key AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1)
+          WHERE a.present=1 ORDER BY a.label,a.account_key`).iterate(settings.model)){
           const key=account.account_key;
           const raw=catalogByKey.get(key);
           const status=engine.statusByKey.get(key);
           const observation=account.observation_failures===null?null:{failures:account.observation_failures,next_at:account.observation_next};
           const followUp=observation || account.import_pending || ['retry','degraded'].includes(account.phase);
-          const holds=holdsFor(db,key);
+          const holds=JSON.parse(account.held);
           const blocker=account.blocker || (!followUp && holds.includes('limit')?'limit':null);
           const singleRow=single?.accounts.get(key);
           const shortOnly=settings.monitorEnabled && account.observed_on && account.phase==='healthy' && !followUp;
           const due=shortOnly?null:single?(scheduled.has(key)&&(!account.host_reserve || account.import_pending)?singleRow?.nextAt??null:null):
             scheduled.has(key) && !account.host_reserve && (!blocker || observation)?observation?.next_at??account.next_quality:null;
           if((!single || singleRow?.state==='current') && due!==null && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
-          const routing=account.observed_on===0?latestEnable.get(key,account.intent_rev):null;
-          const last=evidence.get(key),latestPicture=picture.get(key);
+          const routing=account.route_status===null?null:{status:account.route_status,reason:account.reason_code};
           accounts.push({accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
-            hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing:routing??null,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
+            hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
             paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
-            monitorScore:account.monitor_score,
+            monitorScore:account.monitor_at>observedAt?engine.monitor.detail(key).summary.score:account.monitor_score,
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
             nextQualityAt:due,qualityFailures:account.failures??0,qualityPhase:account.phase,
             observation,usageCap:{percent:account.cap??100,source:account.cap_source??'default',reason:account.cap_reason},
@@ -227,10 +233,10 @@ export function apiHandler(app,port,pageAccess) {
             htmlAutoState:settings.htmlAuto?activeHtml.get(key)??null:null,activeManualModes:activeManualModes.get(key)??[],
             concurrency:concurrency?.get(key)??null,activity:activity?.get(key)?.display??null,
             lastSpeed:account.speed_at===null?null:{model:account.speed_model,at:account.speed_at,tps:account.tps},
-            latestEvidence:last ? JSON.parse(last.evidence_json):[],beforeQuality:last?.before_quality ?? null,
+            latestEvidence:account.evidence_json===null?[]:JSON.parse(account.evidence_json),beforeQuality:account.before_quality,
             quota:status?.quota ?? null,resetCredits:status?.resetCredits??null,login:status?.login ?? 'unknown',
-            latestPictureId:latestPicture?.picture_id ?? null,latestPictureAt:latestPicture?.captured_at ?? null,
-            latestPictureNative:!!latestPicture?.native,latestPictureAnimated:!!latestPicture?.animated});
+            latestPictureId:account.picture_id,latestPictureAt:account.captured_at,
+            latestPictureNative:!!account.native,latestPictureAnimated:!!account.animated});
         }
         const lastScheduled=db.query("SELECT category,finished_at FROM history WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC LIMIT 1").get();
         return json({accounts,online,nextQualityAt,lastScheduled,settings,singleCurrentKey:single?.currentKey??null,singleQueue:single?.queue??[],singleCurrents:single?.currents??{},singleQueues:single?.queues??{},configRev:appState(db).config_rev,capabilities:{...app.host.capabilities,html:!!engine.render,accountConcurrencyMax:app.host.setAccountConcurrency?maxAccountConcurrency:null},
@@ -276,26 +282,28 @@ export function apiHandler(app,port,pageAccess) {
         if(resetting.has(key))return fail('quota_reset_conflict',409);
         let reservation;
         try {reservation=onceWithState(db,body.requestId,{path,body},now(),()=>({code:'quota_reset_pending'}));}
-        catch(error) {
-          const code=error.message==='request_conflict'?'request_conflict':error.message;
-          return fail(code,errorStatus(code));
-        }
+        catch(error) {return fail(error.message,errorStatus(error.message));}
         const prior=reservation.reply;
         if(!reservation.created){
-          if(prior.code==='reset')return json(prior);
-          return fail(prior.code==='quota_reset_pending'?'quota_reset_conflict':prior.code??'quota_reset_uncertain',409);
+          if(prior.code==='reset')return json({code:'reset',refreshed:prior.refreshed===true});
+          const code=prior.code==='quota_reset_pending'?'quota_reset_conflict':prior.code??'quota_reset_uncertain';
+          return fail(code,errorStatus(code));
         }
-        if(prior.code!=='quota_reset_pending')return prior.code==='reset'?json(prior):fail(prior.code,errorStatus(prior.code));
         resetting.add(key);
         const save=result=>db.query('UPDATE commands SET reply_json=? WHERE request_id=?').run(JSON.stringify(result),body.requestId);
         try {
           const account=await app.host.readRouting(key);
           if(engine.controller.signal.aborted)throw Error('plugin_paused');
           await app.host.useReset(account);
-          save({code:'reset'});
-          const snapshot=await app.host.refreshQuotaForDisplay(account).catch(()=>null);
-          if(snapshot)engine.updateAccountStatus(key,snapshot);
-          return json({code:'reset',refreshed:!!snapshot?.quota?.report});
+          try{resetTrials(db,key,now());}catch{app.host.trialError=true;}
+          const result={code:'reset',refreshed:false};
+          save(result);
+          try{
+            const snapshot=await app.host.refreshQuotaForDisplay(account);
+            if(snapshot)engine.updateAccountStatus(key,snapshot);
+            if(snapshot?.quota?.report){result.refreshed=true;save(result);}
+          }catch{}
+          return json(result);
         } catch(error) {
           const code=['no_credit','nothing_to_reset','quota_reset_unauthorized','quota_reference_unavailable','account_unavailable','plugin_paused'].includes(error.message)
             ? error.message:'quota_reset_uncertain';
