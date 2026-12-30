@@ -2,6 +2,7 @@ import {api} from './api.js';
 import {create} from './appearance.js';
 import {t} from './i18n.js';
 import {localStamp} from './view.js';
+import {evidenceText} from './view.js';
 
 function stamp(at){
   const {date,time}=localStamp(at);
@@ -119,7 +120,9 @@ export function openMonitor(account,refresh,initialKind){
     dial.style.setProperty('--score',(summary.score??0)+'%');
     dial.append(create('strong','',summary.score??'—'),create('span','',t('滚动评分')+(summary.grade?' · '+summary.grade:'')));
     stats.replaceChildren(dial);
-    for(const [label,value] of [[labels.dog,summary.hits+' / '+summary.valid],['Ciallo',verdict(summary.ciallo)],
+    const mixed=['logic','math','instruction','json','dog'].reduce((total,kind)=>total+(summary.counts?.[kind]?.hits??0),0);
+    const mixedValid=['logic','math','instruction','json','dog'].reduce((total,kind)=>total+(summary.counts?.[kind]?.valid??0),0);
+    for(const [label,value] of [[t('混合探针'),mixed+' / '+mixedValid],['Ciallo',verdict(summary.ciallo)],
       [t('响应成功率'),summary.total?Math.round(summary.replies/summary.total*100)+'%':'—'],
       [t('平均耗时'),summary.latency===null?'—':summary.latency+' ms']]){
       const cell=create('div');cell.append(create('span','qo-muted',label),create('strong','',value));stats.append(cell);
@@ -127,9 +130,15 @@ export function openMonitor(account,refresh,initialKind){
     const signature=JSON.stringify([Math.floor(Date.now()/hour),data.trend]);
     if(signature!==chartKey){drawTrend(trend,readout,data.trend);chartKey=signature;}
     detail.replaceChildren();
+    if(account.latestEvidence?.length){
+      const fingerprint=account.latestEvidence.find(sample=>sample.item==='fingerprint' && sample.outcome!=='not_sent');
+      if(fingerprint){
+        const evidence=create('p','qo-muted');evidence.textContent=evidenceText([fingerprint]);detail.append(evidence);
+      }
+    }
     if(summary.counts){
       const confidence=summary.depth<2?t('样本不足，四类能力题各需 2 次回复'):summary.depth<5?t('初步评分'):t('样本较充足');
-      detail.append(create('p','qo-muted',confidence+' · '+['logic','math','instruction','json'].map(kind=>{
+      detail.append(create('p','qo-muted',confidence+' · '+['logic','math','instruction','json','dog'].map(kind=>{
         const {hits,valid}=summary.counts[kind];return labels[kind]+' '+hits+'/'+valid;
       }).join(' · ')));
     }

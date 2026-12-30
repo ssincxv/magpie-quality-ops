@@ -28,11 +28,14 @@ test('探针评分图标复用、变分动效、缺测断线及键盘读数',asy
     const hour=3600000,end=Math.floor(Date.now()/hour)*hour;
     const trend=Array.from({length:168},(_,index)=>({at:end-(167-index)*hour,score:index===90?null:Math.round(78+10*Math.sin(index/8)+6*Math.cos(index/2))}));
     trend[0].score=0;trend[167].score=100;
-    const data={model:'gpt-test',summary:{score:87,grade:'A',hits:18,valid:20,total:22,replies:21,latency:842,ciallo:1},
+    const counts={logic:{hits:4,valid:5},math:{hits:5,valid:5},instruction:{hits:5,valid:5},json:{hits:4,valid:5},dog:{hits:0,valid:20},ciallo:{hits:1,valid:1}};
+    const data={model:'gpt-test',summary:{score:87,grade:'A',hits:0,valid:20,counts,depth:5,total:42,replies:41,latency:842,ciallo:1},
       trend,samples:Array.from({length:6},(_,index)=>({at:end-index*hour,kind:index%2?'ciallo':'dog',hit:index===2?0:1,ms:780+index*23}))};
     await page.route('**/api/overview',async route=>{
       const response=await route.fetch(),payload=await response.json();
-      Object.assign(payload.accounts[0],{quality:'healthy',monitorScore:value});
+      Object.assign(payload.accounts[0],{quality:'healthy',monitorScore:value,latestEvidence:[
+        {item:'fingerprint',outcome:'pass',code:'fingerprint_match',expected:'gpt-test',prediction:'gpt-test',probability:0.991,valid:3}
+      ]});
       await route.fulfill({response,json:payload});
     });
     await page.route('**/api/monitor?*',route=>route.fulfill({json:data}));
@@ -44,6 +47,9 @@ test('探针评分图标复用、变分动效、缺测断线及键盘读数',asy
     expect(await number.evaluate(node=>getComputedStyle(node,'::before').maskImage)).toContain('probe-score.png');
     const handle=await number.elementHandle();
     await badge.focus();
+    await page.keyboard.press('Shift');
+    expect(await badge.evaluate(node=>getComputedStyle(node).outlineStyle)).toBe('none');
+    expect(await badge.evaluate(node=>getComputedStyle(node).boxShadow)).not.toBe('none');
     const change=async next=>{
       value=next;
       await page.locator('[data-page=accounts]').evaluate(node=>node.click());
@@ -60,6 +66,10 @@ test('探针评分图标复用、变分动效、缺测断线及键盘读数',asy
     await badge.click();
     const dialog=page.locator('dialog.qo-monitor'),chart=dialog.getByRole('slider');
     await chart.waitFor();
+    expect(await dialog.locator('.qo-monitor-stats').textContent()).toContain('混合探针18 / 40');
+    expect(await dialog.textContent()).toContain('叮咚鸡 0/20');
+    expect(await dialog.locator('.qo-monitor-chart + div').textContent()).toContain('指纹 匹配 · 目标 gpt-test · 最接近 gpt-test · 99.1% · 3/3');
+    expect(await page.locator('[data-account="A"]').textContent()).not.toContain('指纹 匹配');
     expect(await dialog.textContent()).not.toContain('仅供观察');
     expect(await chart.getAttribute('aria-valuemax')).toBe('167');
     for(const path of await chart.locator('path').all())expect((await path.getAttribute('d')).split('M')).toHaveLength(3);
@@ -1134,10 +1144,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.28'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.29'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.28 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.29 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

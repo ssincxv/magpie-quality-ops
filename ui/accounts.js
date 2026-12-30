@@ -540,8 +540,6 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         limitButton.onclick=()=>editAccountLimit(limitButton,account,concurrencyMax);usage.append(limitButton);
       }else usage.append(String(maximum));
       metrics.append(usage);
-      const fingerprint=account.latestEvidence?.find(sample=>sample.item==='fingerprint' && sample.outcome!=='not_sent');
-      if(fingerprint)metrics.append(create('span','qo-model-activity',evidenceText([fingerprint])));
       if(account.usageCap && account.quota?.five?.state!=='not_applicable'){
         const cap=account.usageCap;
         const usedPercent=account.quota?.five?.used;

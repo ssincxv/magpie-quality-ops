@@ -17,6 +17,11 @@ function checkAccounts(){
   const issues=[];
   const table=document.querySelector('.qo-accounts-table');
   const desktop=getComputedStyle(table).display==='table';
+  for(const selector of ['progress','.qo-quota-countdown','.qo-quota-estimate']){
+    const boxes=[...table.querySelectorAll('.qo-cell-quota '+selector)].map(node=>node.getBoundingClientRect()).filter(box=>box.width);
+    if(boxes.some(box=>Math.abs(box.left-boxes[0].left)>1 || (selector==='progress' && Math.abs(box.width-boxes[0].width)>1)))
+      issues.push(selector+' alignment '+boxes.map(box=>[box.left,box.width].join('/')).join(', '));
+  }
   if(innerWidth>=1280 && (!desktop || table.tHead.rows[0].offsetWidth<10))issues.push('hidden desktop headings');
   if(document.documentElement.scrollWidth>innerWidth+1)issues.push('horizontal scroll');
   const frame=document.querySelector('#quality-ops-plugin').getBoundingClientRect();
@@ -102,7 +107,7 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
   const windows=[{label:'5 小时',used:64,resetAt:now+15600000},{label:'周额度',used:100,resetAt:now+552120000}];
   const quota={...host.status.quota,report:{readAt:now,windows,plan:'Plus',paidUntil:now+19*86400000,resets:{count:3,until:now+93600000,each:[]}}};
   host.quotaSnapshot=async()=>new Map(host.rows.map(row=>[row.accountKey,{quota:{...quota,five:{state:'ok',used:row.accountKey==='B'?100:64}}}]));
-  host.quotaEstimates=()=>new Map([['A',windows.map(window=>({...window,readAt:now,usd:123.45,tokens:1234567890}))]]);
+  host.quotaEstimates=()=>new Map([['A',windows.map(window=>({...window,readAt:now,usd:window.used===64?18.26:123.45,tokens:1234567890}))]]);
   try{
     saveSettings(db,1,{language,model:'gpt-test',effort:'medium',htmlAuto:false,enabled:false,importCooldownMinutes:60},now);
     syncAccounts(db,host.rows,'lab');
@@ -159,6 +164,12 @@ for(const language of ['zh','en','ja'])test('账号列、触控操作与历史�
         expect(await page.evaluate(checkAccounts),mode+' accounts '+width).toEqual([]);
       }
       await page.locator('[data-page=settings]').click();
+      await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
+      const imbalance=await page.locator('#qo-accountMode').evaluate(select=>{
+        const row=select.closest('label'),box=select.getBoundingClientRect();
+        return Math.abs((box.top-row.previousElementSibling.getBoundingClientRect().bottom)-(row.nextElementSibling.getBoundingClientRect().top-box.bottom));
+      });
+      expect(imbalance).toBeLessThan(2);
       await page.locator('[data-setting-panel=qo-display-panel]').click();
       const tokenUnit=page.locator('#qo-tokenUnit');
       const nextUnit=hasTouch?'compact':'yi';

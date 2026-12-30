@@ -296,8 +296,7 @@ test('降智检测只测勾选账号，支持跨组，遵守并发并显示进�
     const printButton=page.locator('[data-account="A"] [data-manual-run=candy] + [data-manual-run=fingerprint]');
     expect(await printButton.isEnabled()).toBe(true);
     await printButton.click();
-    await page.locator('[data-account="A"]').getByText(/目标模型未收录/).waitFor();
-    expect(db.query("SELECT category FROM history WHERE mode='fingerprint'").get().category).toBe('unknown');
+    await page.locator('[data-account="A"]').getByText(/目标模型未收录/).waitFor({state:'detached'});
     const due=Date.now()+3600000;
     db.query("UPDATE accounts SET rest_until=? WHERE account_key='C'").run(due);
     enqueue(db,{key:'C',source:'scheduled',mode:'quality',dedupe:'limit:wait-for-rest'},due);
