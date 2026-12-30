@@ -550,6 +550,56 @@ test('满血额度与宿主限流同时恢复，确认解除后直接接替',()=
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
 }));
 
+for(const period of ['five','week','month'])test('临近额度上限预检一次，耗尽后直接启用 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
+  await tick();await submit('B');
+  host.calls.length=0;host.writes.length=0;
+  let used=94;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,
+    [period]:{state:used===100?'full':'ok',used}}}:host.status;
+  clock.advance(2*minute);await tick();
+  expect(host.calls).toEqual([]);
+  used=95;clock.advance(minute);await tick(8);
+  expect(host.calls).toEqual([['B','probe']]);
+  expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
+  used=100;clock.advance(minute);await tick(6);
+  expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
+  expect(host.writes).toEqual([['A',false],['B',true]]);
+}));
+
+for(const scenario of ['fail','unknown','blocked'])test('预检失败或候补失效时跳过该账号 '+scenario,()=>fixture(async({tick,submit,host,clock,active,engine,db,save})=>{
+  await tick();await submit('B');
+  host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',label:'C',observedOn:false});
+  const rows=await engine.reload();
+  selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
+  await submit('C');save({singleOrder:'manual',singleQueue:['A','B','C']});
+  const checks=[];
+  let exhausted=false;
+  host.eligibility=async row=>{
+    if(row.accountKey==='A')return {...host.status,quota:{five:{state:exhausted?'full':'ok',used:exhausted?100:96},week:{state:'ok'}}};
+    if(exhausted && row.accountKey==='B' && scenario==='blocked')return {...host.status,login:'required'};
+    return host.status;
+  };
+  host.probeOnce=async row=>{
+    checks.push(row.accountKey);
+    return {outcome:row.accountKey==='B' && scenario!=='blocked'?scenario:'pass'};
+  };
+  clock.advance(2*minute);await tick(8);
+  expect(active()).toEqual(['A']);expect(checks).toEqual(scenario==='blocked'?['B']:['B','C']);
+  exhausted=true;clock.advance(minute);await tick(8);
+  expect(active()).toEqual(['C']);expect(checks).toEqual(['B','C']);
+}));
+
+for(const delay of [1,16])test('固定上限预检待测账号并限制结果有效期 '+delay,()=>fixture(async({tick,host,clock,active,db})=>{
+  await tick();host.calls.length=0;
+  setCap(db,'A',85,clock.now());
+  let used=80;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'ok',used},week:{state:'ok'}}}:host.status;
+  await tick(6);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
+  used=85;clock.advance(delay*minute);await tick(8);
+  expect(active()).toEqual(['B']);expect(host.calls.length).toBe(delay===1?1:2);
+}));
+
 test('连续两个满血候补不可用时先检查第三个，再决定是否检测降智账号',()=>fixture(async({host,clock,tick,submit,active,engine,db,save})=>{
   await tick();await submit('B');
   for(const key of ['C','D','E'])host.rows.push({...host.rows[0],accountKey:key,hostId:key,label:key,observedOn:false});
