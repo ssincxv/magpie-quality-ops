@@ -84,7 +84,7 @@ export function needsFailoverCheck(db,scope,key,time){
     .get(key,scope,time-verificationLifetime,time);
 }
 
-function startServing(db,key,time){
+export function startServing(db,key,time){
   const settings=getSettings(db);
   if(!settings.singleAccount || !db.query('SELECT 1 FROM single_scope_state WHERE current_key=? AND scope=?').get(key,accountScope(db,key)))return;
   if(!db.query("UPDATE quality_cycles SET activated_at=?,blocker=NULL WHERE account_key=? AND phase='healthy'").run(time,key).changes)return;
@@ -189,7 +189,8 @@ function routingContext(engine,action,signal){
   const singleAction=action.reason_code==='single' || switching || restoring;
   const target=switching?switchTarget(db,action,scope):null;
   const manualEnable=action.origin==='user' && action.desired_on && getSettings(db).singleAccount;
-  const successor=retiring && replacement(db,key);
+  const handoff=action.reason_code==='single' && !action.desired_on && db.query('SELECT 1 FROM single_failovers WHERE scope=? AND source_key=? AND started=1').get(scope,key);
+  const successor=handoff?engine.single.current(scope):retiring && replacement(db,key);
   const current=(checkHours=true) => {
     const state=appState(db);
     const account=getAccount(db,key);
@@ -201,11 +202,17 @@ function routingContext(engine,action,signal){
     if(observing && action.desired_on)return false;
     const settings=getSettings(db);
     const single=settings.singleAccount;
+    if(handoff && (!successor || successor===key || state.routing_rev!==revision || engine.single.current(scope)!==successor ||
+      accountScope(db,successor)!==scope || engine.single.blocked(successor) || holdsFor(db,successor).length ||
+      !db.query("SELECT 1 FROM accounts JOIN rules USING(account_key) WHERE account_key=? AND selected=1 AND present=1 AND observed_on=1 AND quality='healthy' AND owner<>'uncertain' AND manual<>'manual_off'").get(successor)))return false;
     const chosen=single && Boolean(db.query('SELECT 1 FROM single_scope_state WHERE scope=? AND current_key=?').get(scope,key));
+    const source=chosen && action.reason_code==='single' && action.origin==='auto'
+      ? db.query('SELECT source_key FROM single_failovers WHERE scope=? AND started=1').get(scope)?.source_key:null;
     if(single && action.desired_on && (!chosen || db.query(`SELECT 1 FROM accounts JOIN rules USING(account_key)
       WHERE accounts.account_key<>? AND selected=1 AND present=1 AND kind='oauth' AND provider='codex' AND host_reserve=0
         AND (observed_on=1 OR owner='uncertain')
-        AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=accounts.account_key),'')=?`).get(key,scope)))return false;
+        AND coalesce((SELECT CAST(m.group_id AS TEXT) FROM group_members m WHERE m.account_key=accounts.account_key),'')=?
+        AND (accounts.account_key IS NOT ? OR owner='uncertain')`).get(key,scope,source??null)))return false;
     if(singleAction){
       if(!single || action.desired_on && !chosen)return false;
       if(switching && (!target || switchTarget(db,action,scope)?.action_id!==target.action_id))return false;
@@ -340,7 +347,7 @@ export async function dispatchAction(engine,action,signal){
   let wasSent=false;
   try {
     const actual=await host.readRouting(key);
-    if(retiring && !(await host.readRouting(successor)).observedOn){
+    if(successor && !(await host.readRouting(successor)).observedOn){
       settle(db,action,'conflict',null,'replacement_unavailable');return;
     }
     if(!current()){settle(db,action,'cancelled',null);return;}
@@ -373,14 +380,6 @@ export async function dispatchAction(engine,action,signal){
       result=await host.setRouting(key,!!action.desired_on,canWrite,successor||null);
       if(typeof result?.observedOn!=='boolean')throw Error('unknown_routing');
     }catch(error){
-      const exhaustedSource=()=>current() && accountScope(db,key)===scope && engine.single.exhausted(key) &&
-        db.query('SELECT 1 FROM single_failovers WHERE scope=? AND source_key=? AND started=1').get(scope,key);
-      if(error.message==='management_http_409' && action.reason_code==='single' && !action.desired_on &&
-        action.origin==='auto' && exhaustedSource()){
-        const enabled=(await host.listAccounts()).filter(row=>row.provider===actual.provider && row.observedOn);
-        if(enabled.length!==1 || enabled[0].accountKey!==key || !exhaustedSource())throw error;
-        return await finalizeRouting(route,enabled[0],true);
-      }
       if(!getSettings(db).singleAccount || error.message==='stale_intent' || refusedWrite(error))throw error;
       result=await host.readRouting(key).catch(()=>null);
       if(result?.observedOn!==!!action.desired_on)throw error;

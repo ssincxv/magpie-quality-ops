@@ -4,7 +4,7 @@ import {capReached,withinCap} from '../db/stability.mjs';
 import {reconcileDue} from './reconcile.mjs';
 import {detectionAllowed,inAccountHours} from '../domain/account-schedule.mjs';
 import {preflight,requiredWindows,quotaIsCurrent} from '../host/eligibility.mjs';
-import {holdsFor,needsFailoverCheck,queueAction,verificationLifetime} from './actions.mjs';
+import {holdsFor,needsFailoverCheck,queueAction,startServing,verificationLifetime} from './actions.mjs';
 import {enqueue,finishQualityBatches,pendingScopeJob} from './queue.mjs';
 
 const minute=60000;
@@ -202,7 +202,11 @@ export class SingleAccount {
     }
     if(this.current(scope)===key){
       const row=this.rows(getSettings(this.db)).find(item=>item.key===key);
-      if(row?.observed_on && (held.includes('quota') || this.exhausted(key)))this.beginFailover(scope,key);
+      if(row?.observed_on && (held.includes('quota') || this.exhausted(key))){
+        this.beginFailover(scope,key);
+        this.choose(scope,null);
+        return;
+      }
       if(row && ['unknown','skip'].includes(result.category) && this.serviceReady(row,held))return;
       this.choose(scope,null);
       if(row&&row.observed_on===1)this.route(row,false,time);
@@ -276,9 +280,10 @@ export class SingleAccount {
             return true;
           }
         }
-        if(this.route(row,true,engine.now())){
+        if(row.observed_on===1 || this.route(row,true,engine.now())){
           this.scans.delete(scope);
           this.choose(scope,key);
+          if(row.observed_on===1)startServing(db,key,engine.now());
           return true;
         }
       }else{
@@ -370,12 +375,15 @@ export class SingleAccount {
       }
       if(current && current.observed_on===1 && (current.next_at!=null || current.owner==='uncertain' ||
         current.manual==='manual_off' || held(current.key).length || this.blocked(current.key) || !allowed(current,true))){
-        if(held(current.key).includes('quota') || this.exhausted(current.key))this.beginFailover(scope,current.key);
-        this.route(current,false,time);
+        const quotaExhausted=held(current.key).includes('quota') || this.exhausted(current.key);
+        if(quotaExhausted && !pending(db,current.key))this.beginFailover(scope,current.key);
+        if(!quotaExhausted)this.route(current,false,time);
         if(this.blocked(current.key))this.retry.set(current.key,{revision:appState(db).routing_rev,until:current.quota_check_at??time+minute});
         this.choose(scope,null);current=null;key=null;
       }
-      const observedOthers=scopeRows.filter(row=>row.observed_on===1 && row.key!==key);
+      const failoverSource=db.query('SELECT source_key FROM single_failovers WHERE scope=? AND started=1').get(scope)?.source_key;
+      const confirmed=current?.observed_on===1 && this.serviceReady(current,held(key)) && !pending(db,key);
+      const observedOthers=scopeRows.filter(row=>row.observed_on===1 && row.key!==key && (confirmed || row.key!==failoverSource));
       if(observedOthers.length){
         for(const row of observedOthers)this.route(row,false,time);
         continue;

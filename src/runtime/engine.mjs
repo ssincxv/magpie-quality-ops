@@ -299,7 +299,7 @@ export class Engine {
       let actionStatus='none';
       const manualRecovery=passed && manualQuality;
       const manualFailure=manualQuality && result.category==='fail';
-      if((settingsNow.enabled || manualRecovery || manualFailure || cycle?.observing && wantsOff) && change && !pending) {
+      if((settingsNow.enabled || manualRecovery || manualFailure || cycle?.observing && wantsOff) && !(settingsNow.singleAccount && wantsOff && holds.includes('quota')) && change && !pending) {
         const actionId=queueAction(db,{key:job.account_key,jobId:job.job_id,ruleId:job.rule_id,enabled:!wantsOff,origin:'auto',revision:row.intent_rev,epoch:this.epoch},finished);
         if(settingsNow.singleAccount)db.query("UPDATE route_actions SET reason_code='single' WHERE action_id=?").run(actionId);
         actionStatus='queued';

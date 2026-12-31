@@ -467,7 +467,7 @@ for(const mode of ['restart','toggle'])test('空组先核对排在第三位以�
   host.probeReply={outcome:'fail'};
   for(const key of ['A','B','C'])await submit(key);
   full=true;clock.advance(2*minute);await tick();
-  expect(active()).toEqual([]);
+  expect(active()).toEqual(['D']);
   expect(db.query("SELECT reason FROM holds WHERE account_key='D'").get()?.reason).toBe('quota');
   if(mode==='toggle')save({enabled:false});
   clock.advance(300*minute);full=false;host.probeReply={outcome:'pass'};
@@ -478,7 +478,7 @@ for(const mode of ['restart','toggle'])test('空组先核对排在第三位以�
   expect(reads[0]).toBe('D');
   expect(host.calls).toEqual([]);
   expect(active()).toEqual(['D']);
-  expect(host.writes).toEqual([['D',true]]);
+  expect(host.writes).toEqual([]);
   const due=clock.now()+30*minute;
   expect(overview().accounts.get('D').nextAt).toBe(due);
   expect(db.query("SELECT finished_at FROM quality_cycles WHERE account_key='D'").get().finished_at).toBeLessThan(clock.now());
@@ -544,10 +544,10 @@ for(const failure of ['拒绝启用','未知','读取异常','周耗尽','固定
 test('满血额度与宿主限流同时恢复，确认解除后直接接替',()=>fixture(async({tick,clock,host,active,restart,submit,db})=>{
   await tick();host.probeReply={outcome:'fail'};await submit('B');
   host.status.cooldown='active';host.status.quota.five.state='full';
-  clock.advance(2*minute);await tick();expect(active()).toEqual([]);
+  clock.advance(2*minute);await tick();expect(active()).toEqual(['A']);
   expect(db.query("SELECT reason FROM holds WHERE account_key='A' ORDER BY reason").all().map(row=>row.reason)).toEqual(['limit','quota']);
   host.calls.length=0;host.status.quota.five.state='ok';clock.advance(2*minute);await restart();
-  expect(active()).toEqual([]);expect(host.calls).toEqual([]);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
   host.status.cooldown='clear';clock.advance(2*minute);await tick();
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
 }));
@@ -572,13 +572,13 @@ for(const mode of ['control','gap','gapFull','delayed','restart','retry','reset'
   }
   if(mode.startsWith('gap')){clock.advance(51000);await tick(1);clock.advance(9000);}else clock.advance(minute);
   if(mode==='gap'||mode==='reset'){if(mode==='reset')used=1;await tick(5);clock.advance(minute);}
-  used=100;await tick(1);
-  expect(active()).toEqual([]);
   if(mode==='delayed'||mode==='restart')clock.advance(16*minute);
   if(mode==='exact'||mode==='before')clock.advance(14*minute-Number(mode==='before'));
+  used=100;await tick(1);
+  expect(active()).toEqual(['reset','delayed','restart','exact'].includes(mode)?['A']:['A','B']);
   if(mode==='restart')await restart();else await tick(6);
   expect(active()).toEqual(['B']);
-  expect(host.calls.length).toBe(['delayed','restart','reset','exact'].includes(mode)?2:1);
+  expect(host.calls.length).toBe(['reset','delayed','restart','exact'].includes(mode)?2:1);
 }));
 
 for(const result of ['pass','unknown'])test('唯一候补预检不确定，耗尽只紧急复核一次 '+result,()=>fixture(async({tick,submit,host,clock,active})=>{
@@ -589,7 +589,7 @@ for(const result of ['pass','unknown'])test('唯一候补预检不确定，耗�
   expect(host.calls).toEqual([['B','probe']]);
   host.probeReply={outcome:result};used=100;clock.advance(minute);await tick(12);
   expect(host.calls).toEqual([['B','probe'],['B','probe']]);
-  expect(active()).toEqual(result==='pass'?['B']:[]);
+  expect(active()).toEqual(result==='pass'?['B']:['A']);
 }));
 
 test('宿主并发未知时有限账号等待，明确无限制仍可放行',()=>fixture(async({engine,host,tick})=>{
@@ -652,7 +652,7 @@ test('换号时连续读取候补失败仍等待，下次读数恢复后接管',
     return host.status;
   };
   clock.advance(minute);await tick(5);
-  expect(active()).toEqual([]);
+  expect(active()).toEqual(['A']);
   expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
   unknown=false;clock.advance(5100);await tick(6);
   expect(active()).toEqual(['B']);
@@ -671,7 +671,7 @@ for(const period of ['five','week','month'])test('临近额度上限预检一次
   expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
   used=100;clock.advance(minute);await tick(6);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
-  expect(host.writes).toEqual([['A',false],['B',true]]);
+  expect(host.writes).toEqual([['B',true],['A',false]]);
 }));
 
 for(const scenario of ['fail','unknown','blocked'])test('预检失败或候补失效时跳过该账号 '+scenario,()=>fixture(async({tick,submit,host,clock,active,engine,db,save})=>{
@@ -742,7 +742,7 @@ for(const order of [['D','C','B'],['B','D','C'],['C','B','D']])for(const result 
   const winner=result==='pass'?first:second;
   expect(checks).toEqual(result==='pass'?[first]:[first,second]);
   expect(active()).toEqual([winner]);
-  expect(host.writes).toEqual([['A',false],[winner,true]]);
+  expect(host.writes).toEqual([[winner,true],['A',false]]);
 }));
 
 for(const outcome of ['pass','fail','unknown'])test('额度换号重启不跳过检测、不重用旧满血 '+outcome,async()=>{
@@ -753,8 +753,8 @@ for(const outcome of ['pass','fail','unknown'])test('额度换号重启不跳过
     host.probeOnce=async row=>{trace.push([row.accountKey,outcome]);return {outcome};};
     host.setRouting=async(key,on,...args)=>{trace.push([key,on]);return write(key,on,...args);};
     clock.advance(2*minute);await tick(cut);await restart();await tick(6);
-    expect(trace).toEqual([['A',false],['B',outcome],...(outcome==='pass'?[['B',true]]:[])]);
-    expect(active()).toEqual(outcome==='pass'?['B']:[]);
+    expect(trace).toEqual([['B',outcome],...(outcome==='pass'?[['B',true],['A',false]]:[])]);
+    expect(active()).toEqual(outcome==='pass'?['B']:['A']);
   });
 });
 
@@ -778,8 +778,8 @@ for(const grouped of [false,true])test('最终启用核对按分组模型识别�
     host.eligibility=async(row,...args)=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:read(row,...args);
     clock.advance(2*minute);await tick(8);
     expect(checked).toEqual([[model,true]]);
-    expect(host.writes).toEqual(blocked?[['A',false]]:[['A',false],['B',true]]);
-    expect(active()).toEqual(blocked?[]:['B']);
+    expect(host.writes).toEqual(blocked?[]:[['B',true],['A',false]]);
+    expect(active()).toEqual(blocked?['A']:['B']);
   });
 });
 
@@ -796,8 +796,31 @@ for(const delay of [1000,120000])for(const scenario of ['external','lastConflict
   };
   clock.advance(delay);
   for(let step=0;step<12;step++){await engine.reload();await tick(1);clock.advance(1000);}
-  expect(host.calls).toEqual(scenario==='denied'?[]:[['B','probe']]);
-  expect(active()).toEqual([scenario==='denied'?'A':'B']);
+  expect(host.calls).toEqual([['B','probe']]);
+  expect(active()).toEqual(['B']);
+}));
+
+for(const failure of ['refused','offline','lost'])test('候选未确认在线时保留额度耗尽账号 '+failure,()=>fixture(async({host,tick,submit,clock,active})=>{
+  await tick();await submit('B');host.writes=[];
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:host.status;
+  const write=host.setRouting.bind(host),read=host.readRouting.bind(host);
+  let attempted=false;
+  host.setRouting=async(key,on,...args)=>{
+    if(key==='B' && on){
+      attempted=true;
+      if(failure==='refused')throw Error('management_http_400');
+      if(failure==='offline')return read(key);
+    }
+    return write(key,on,...args);
+  };
+  host.readRouting=async key=>{
+    if(attempted && failure==='lost' && key==='B')throw Error('read_failed');
+    return read(key);
+  };
+  clock.advance(2*minute);await tick(8);
+  expect(attempted).toBe(true);
+  expect(active()).toContain('A');
+  expect(host.writes).not.toContainEqual(['A',false]);
 }));
 
 test('固定上限达到时切换账号，额度重置后保留手动值',()=>fixture(async({engine,clock,tick,active,submit,db,host})=>{
@@ -831,7 +854,7 @@ for(const mode of ['quota','manual-off','manual-on'])for(const lost of [true,fal
   }
   await tick(6);
   expect(active()).toEqual(['B']);
-  expect(host.writes).toEqual([['A',false],['B',true]]);
+  expect(host.writes).toEqual(mode==='quota'?[['B',true],['A',false]]:[['A',false],['B',true]]);
   expect(db.query("SELECT count(*) AS total FROM route_actions WHERE status='uncertain'").get().total).toBe(0);
   if(mode==='manual-off')expect(db.query("SELECT manual FROM accounts WHERE account_key='A'").get().manual).toBe('manual_off');
 }));
@@ -974,7 +997,7 @@ for(const reserve of [false,true])test('换号时手动停用检测中的候补�
   const write=host.setRouting.bind(host);
   host.setRouting=async(key,on)=>{
     const result=await write(key,on);
-    if(reserve && key==='A' && !on)host.rows[1].observedOn=true;
+    if(reserve && key==='A' && !on && !active().length)host.rows[1].observedOn=true;
     return result;
   };
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'full'},week:{state:'ok'}}}:host.status;
@@ -987,6 +1010,7 @@ for(const reserve of [false,true])test('换号时手动停用检测中的候补�
     return probe(row);
   };
   clock.advance(minute);await tick(10);
+  if(reserve)expect(host.writes).toEqual([['C',true],['A',false]]);
   expect(host.calls).toEqual([['B','probe'],['C','probe']]);
   expect(active()).toEqual(['C']);
   expect(host.writes.filter(([,on])=>on)).toEqual([['C',true]]);
