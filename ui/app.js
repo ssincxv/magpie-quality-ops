@@ -57,6 +57,9 @@ async function refresh() {
   const data=await api.get('overview');
   if(sequence<=applied)return;
   applied=sequence;
+  const family=data.settings.fontFamily;
+  if(family)root.style.setProperty('--qo-user-font','"'+CSS.escape(family)+'",');
+  else root.style.removeProperty('--qo-user-font');
   const languageChanged=setLanguage(data.settings.language);
   if(languageChanged)try{localStorage.setItem('quality-ops-language',data.settings.language)}catch{}
   const zoneChanged=data.settings.timeZone!==displayTimeZone;

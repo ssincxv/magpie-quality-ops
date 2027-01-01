@@ -38,7 +38,7 @@ export async function warmNext(engine,signal){
   const due=periods.filter(([kind,flag,duration])=>{
     const window=quota[kind];
     return settings[flag] && window?.state==='ok' && window.used===0 &&
-      (!window.resetAt || Math.abs(window.resetAt-quota.report.readAt-duration)<=30000) &&
+      Number.isFinite(window.resetAt) && Math.abs(window.resetAt-quota.report.readAt-duration)<=30000 &&
       !(task[kind+'_at']>now()-duration);
   });
   if(!due.length)return;
@@ -47,7 +47,8 @@ export async function warmNext(engine,signal){
   const claimed=db.query(`UPDATE warmups SET five_at=?,week_at=?,sent_at=?,result='pending'
     WHERE account_key=? AND enabled=1 AND checked_at=? AND sent_at IS ?`).run(sentAt('five'),sentAt('week'),stamp,key,time,task.sent_at);
   if(!claimed.changes)return;
-  const ok=await host.warmup(target,settings.model,signal,allowed).catch(error=>error.message==='stale_intent'?null:false);
+  let dispatched=false;
+  const ok=await host.warmup(target,settings.model,signal,allowed,()=>{dispatched=true;}).catch(()=>dispatched?false:null);
   if(ok===null){
     db.query('UPDATE warmups SET five_at=?,week_at=?,sent_at=?,result=NULL WHERE account_key=? AND sent_at=?')
       .run(task.five_at,task.week_at,task.sent_at,key,stamp);

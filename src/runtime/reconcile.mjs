@@ -39,11 +39,13 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     const serving=single && row.observed_on===1 && !row.import_pending;
     const refresh=!!candidate || serving || prior.includes('quota') || prior.includes('limit') ||
       !!(single && engine.statusByKey.get(key)?.quota?.lastKnownFull);
-    const snapshot=await host.eligibility(account,settings.model,{refresh,quotaSince:quotaHeldSince(db,key)}).catch(()=>null);
+    const fastPoll=serving && engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},time,10);
+    const snapshot=await host.eligibility(account,settings.model,{refresh,quotaSince:quotaHeldSince(db,key),
+      maxQuotaAge:fastPoll?5000:60000}).catch(()=>null);
     if(signal.aborted)return;
     if(!snapshot){
       db.query(`UPDATE accounts SET quota_check_at=?,limit_check_at=CASE WHEN limit_check_at<=? THEN ? ELSE limit_check_at END
-        WHERE account_key=? AND intent_rev=? AND risk_rev=?`).run(time+60000,time,time+60000,key,row.intent_rev,row.risk_rev);
+        WHERE account_key=? AND intent_rev=? AND risk_rev=?`).run(time+(fastPoll?5000:60000),time,time+60000,key,row.intent_rev,row.risk_rev);
       continue;
     }
     const outcome=withWrite(db,()=>{

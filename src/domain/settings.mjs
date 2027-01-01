@@ -3,7 +3,7 @@ export const intervals = [1,2,5,10,20,30,60,120,180,360,720,1440];
 export const maxDetectionConcurrency = 32;
 export const defaultRepository = 'ssincxv/magpie-quality-ops';
 export const defaults = Object.freeze({
-  language:'zh', tokenUnit:'compact',
+  language:'zh', fontFamily:'', tokenUnit:'compact',
   warmFive:true, warmWeek:true,
   monitorEnabled:false, monitorSeconds:60, cialloSeconds:3600,
   enabled:true, ungroupedEnabled:true, singleAccount:false, singleOrder:'name', singleQueue:[], minimumRestMinutes:15,
@@ -35,6 +35,7 @@ export function validateSettings(patch) {
     else if (field === 'htmlPrompt') valid = typeof value === 'string' && !!value.trim() && value.length <= 3000;
     else if (field === 'timeZone') valid = validTimeZone(value);
     else if (field === 'language') valid = ['zh','en','ja'].includes(value);
+    else if (field === 'fontFamily') valid = typeof value==='string' && value.length<=100 && value===value.trim() && !/[\p{Cc}{};]/u.test(value);
     else if (field === 'tokenUnit') valid = ['compact','yi'].includes(value);
     else if (field === 'monitorSeconds' || field === 'cialloSeconds') valid = Number.isInteger(value) && value>=60 && value<=86400;
     else if (field === 'accountHoursStart' || field === 'accountHoursEnd') valid = typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);

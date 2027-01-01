@@ -60,7 +60,7 @@ async function readLedger(read,targets){
 function publish(targets,after){
   for(const entries of targets.values())for(const entry of entries){
     const {slot,start,readAt,used,cost,complete}=entry;
-    if(!complete || start<=after || !cost)continue;
+    if(!used || !complete || start<=after || !cost)continue;
     const usd=cost*100/used;
     if(!Number.isFinite(usd) || usd<=0)continue;
     const estimate={label:slot.label,resetAt:slot.resetAt,used,readAt,usd};
@@ -72,13 +72,13 @@ function publish(targets,after){
 
 export function quotaEstimates(read,now,observe){
   const latest=new Map();
-  let pending,nextRead=-Infinity,nextEmpty=-Infinity,lastTime=-Infinity;
+  let pending,nextRead=-Infinity,lastTime=-Infinity;
   return function estimates(accounts,statusByKey){
     const result=new Map(),time=now(),counts=new Map(),targets=new Map();
     const samples=[];
     if(time<lastTime){
       latest.clear();
-      nextRead=nextEmpty=-Infinity;
+      nextRead=-Infinity;
       pending=null;
     }
     lastTime=time;
@@ -114,10 +114,11 @@ export function quotaEstimates(read,now,observe){
         let sample;
         if(collecting && Number.isFinite(used) && used>=0 && used<=100 && resetAt>time && start<=report.readAt){
           sample={key,kind:duration===5*hour?'five':'week',plan,resetAt,readAt:report.readAt,used,
-            input:0,output:0,cacheRead:0,cacheWrite:0,usd:0,tokens:0,complete:used===0};
+            input:0,output:0,cacheRead:0,cacheWrite:0,usd:0,tokens:0,complete:false};
           samples.push(sample);
         }
         if(!Number.isFinite(used) || used<=0 || used>100 || resetAt<=time || start>report.readAt){
+          if(sample && used===0)entries.push({sample,start,used,readAt:report.readAt,cost:0,tokens:0,complete:true});
           cache.slots.delete(label);
           continue;
         }
@@ -146,9 +147,6 @@ export function quotaEstimates(read,now,observe){
         if(collecting && pending===request)observe(samples,time);
       }).catch(()=>{}).finally(()=>{if(pending===request)pending=null;});
       pending=request;
-    }else if(collecting && samples.length && time>=nextEmpty){
-      nextEmpty=time+lifetime;
-      observe(samples,time);
     }
     return result;
   };

@@ -62,6 +62,7 @@ function observe(db,sample){
   const prior=record.last;
   let state='open';
   if(!complete || !Number.isSafeInteger(sample.tokens) || !Number.isFinite(sample.usd))state='missing';
+  else if(used===0 && (sample.tokens!==0 || sample.usd!==0))state='unmatched';
   else if(record.plan!==planId)state='plan_changed';
   else if(prior && used<prior.used)state='reset';
   else if(prior && (sample.tokens<prior.tokens || sample.usd<prior.usd))state='missing';

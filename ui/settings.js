@@ -157,6 +157,25 @@ export function settingsPanel(view,refresh) {
     showSetup(setupStateKey);
     showUpdateStatus('');
   });
+  const font=fields.fontFamily;
+  font.onkeydown=event=>{
+    if(event.isComposing)return;
+    if(event.key==='Escape')font.value=view.data.settings.fontFamily??'';
+    if(event.key==='Enter'){
+      event.preventDefault();
+      font.blur();
+    }
+  };
+  font.onchange=invoke(async()=>{
+    const fontFamily=font.value.trim();
+    font.disabled=true;
+    try{
+      if(fontFamily!==view.data.settings.fontFamily)await persist({fontFamily});
+    }finally{
+      font.disabled=false;
+      font.value=view.data.settings.fontFamily??'';
+    }
+  });
   fields.language.onchange=invoke(async()=>{
     fields.language.disabled=true;
     try{await persist({language:fields.language.value})}
@@ -175,6 +194,7 @@ export function settingsPanel(view,refresh) {
     if(renderedRevision===view.data.configRev) return;
     renderedRevision=view.data.configRev;
     const settings=view.data.settings;
+    if(document.activeElement!==font)font.value=settings.fontFamily??'';
     fields.language.value=settings.language??'zh';
     fields.tokenUnit.value=settings.tokenUnit??'compact';
     fields.detectionMode.value=settings.monitorEnabled?'short':'regular';

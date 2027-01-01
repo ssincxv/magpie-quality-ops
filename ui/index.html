@@ -380,6 +380,20 @@
             <option value="ja">Japanese</option>
           </select>
         </label>
+        <label class="qo-setting-line" for="qo-fontFamily">
+          <span><b>界面字体</b><small>选择或输入本机字体名，清空恢复默认。</small></span>
+          <input id="qo-fontFamily" name="fontFamily" class="qo-input" type="text" list="qo-fonts" maxlength="100" placeholder="默认字体" autocomplete="off" spellcheck="false">
+        </label>
+        <datalist id="qo-fonts">
+          <option value="Microsoft YaHei UI">微软雅黑</option>
+          <option value="SimSun">宋体</option>
+          <option value="KaiTi">楷体</option>
+          <option value="PingFang SC">苹方</option>
+          <option value="Noto Sans CJK SC">思源黑体</option>
+          <option value="Yu Gothic UI"></option>
+          <option value="Segoe UI"></option>
+          <option value="Arial"></option>
+        </datalist>
         <label class="qo-setting-line" for="qo-tokenUnit"><b>Token 显示单位</b>
           <select id="qo-tokenUnit" name="tokenUnit" class="qo-input qo-picker cursor-interaction">
             <option value="compact">B / M</option>
@@ -396,7 +410,7 @@
           </span>
           <div class="qo-about-info">
             <strong>当前版本</strong>
-            <span class="qo-version">v0.1.34</span>
+            <span class="qo-version">v0.1.35</span>
             <p class="qo-field-hint" data-update-status role="status" hidden></p>
           </div>
           <button type="button" class="qo-button cursor-interaction" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span>检查更新</button>

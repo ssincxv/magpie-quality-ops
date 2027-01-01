@@ -14,7 +14,7 @@ function historyOf(data){
 }
 
 function isCompleteDeep(result){
-  return result?.status!=='blocked' && result?.status!=='interrupted' && (result?.complete===true || result?.replies===20);
+  return result?.status!=='blocked' && result?.status!=='interrupted' && result?.valid===20;
 }
 
 function asOf(data,now){
@@ -204,8 +204,10 @@ export class ProbeMonitor {
       const score=valid?Math.round(100*hits/valid):null;
       const history=historyOf(raw);
       history.unshift({at:data.statusAt,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
-        sent:attempts,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:data.status==='done'});
+        sent:attempts,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:data.status==='done' && valid===deck.length});
+      const lastGood=history.find(isCompleteDeep);
       data.deepHistory=history.slice(0,20);
+      if(lastGood && !data.deepHistory.includes(lastGood))data.deepHistory[19]=lastGood;
     }else data.deepHistory=historyOf(raw);
     const savedAt=engine.now();
     const currentSamples=data.samples.filter(sample=>sample.at<=savedAt);

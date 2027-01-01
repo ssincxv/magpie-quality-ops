@@ -218,7 +218,7 @@ test('compare historical predictions on matched cycles without future leakage',f
   expect(rows.find(row=>row.method==='previous').absolutePercentageError.count).toBe(3);
 }));
 
-test('background reload samples both windows without an overview or extra ledger requests',fixture(async db=>{
+test('background reload samples both windows with one shared ledger read per sample including zero',fixture(async db=>{
   let time=start,used=0,reads=0;
   const host=new FakeHost();host.rows=host.rows.slice(0,1);
   const gateway=new MagpieHost({detectionStore:db,now:()=>time});
@@ -236,7 +236,7 @@ test('background reload samples both windows without an overview or extra ledger
       const display=gateway.quotaEstimates(engine.catalog,engine.statusByKey);
       if(used)expect(display.get('A').map(item=>[item.usd,item.tokens])).toEqual([[100,10000],[100,10000]]);
     }
-    expect(reads).toBe(5);
+    expect(reads).toBe(6);
     const url=new URL('http://127.0.0.1:3468/api/quota-comparison');
     const route=apiHandler({db,host:gateway,now:()=>time,sessions:{has:value=>value==='allowed'}},3468);
     expect((await route(new Request(url),url)).status).toBe(401);

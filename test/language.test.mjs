@@ -14,6 +14,15 @@ test('语言偏好只改变显示，不影响检测策略和提示词',()=>{
   const db=openStore(':memory:');
   try{
     const before=getSettings(db),revision=appState(db).policy_rev;
+    const routing=appState(db).routing_rev;
+    for(const fontFamily of ['宋体','Noto Sans CJK SC','Segoe UI','']){
+      saveSettings(db,appState(db).config_rev,{fontFamily});
+      expect(getSettings(db).fontFamily).toBe(fontFamily);
+      expect(appState(db).policy_rev).toBe(revision);
+      expect(appState(db).routing_rev).toBe(routing);
+    }
+    for(const fontFamily of [null,123,'A; color:red','A'.repeat(101)])
+      expect(()=>saveSettings(db,appState(db).config_rev,{fontFamily})).toThrow('invalid_setting:fontFamily');
     expect(before.language).toBe('zh');
     expect(before.tokenUnit).toBe('compact');
     for(const tokenUnit of ['yi','compact']){
@@ -134,6 +143,23 @@ test('Language 即时切换中文、英文和日文，重新加载后保留',asy
     expect(typography).toMatchObject({loaded:true,heading:['24px','600'],label:['13px','500'],lead:['14px','400'],numeric:['12px','400']});
     expect(typography.family).toContain('Geist');
     expect(await picker.locator('option').allTextContents()).toEqual(['Chinese','English','Japanese']);
+    await page.locator('[data-setting-panel=qo-display-panel]').click();
+    const font=page.locator('#qo-fontFamily');
+    for(const family of ['Segoe UI','']){
+      await font.fill(family);
+      await font.press('Enter');
+      await page.waitForFunction(value=>['#quality-ops-plugin','#qo-settings'].every(selector=>
+        getComputedStyle(document.querySelector(selector)).fontFamily.startsWith(value?'"Segoe UI"':'Geist')),family,{timeout:4000});
+      if(family){
+        await page.reload();
+        await page.locator('[data-pair-key]').fill(crypto.randomUUID());
+        await page.locator('[data-pair-submit]').click();
+        await settings.click();
+        await page.locator('[data-setting-panel=qo-display-panel]').click();
+        expect(await font.inputValue()).toBe(family);
+        expect(await font.evaluate(node=>getComputedStyle(node).fontFamily)).toContain(family);
+      }
+    }
     expect(await picker.inputValue()).toBe('zh');
     for(const [language,tab,group,history,origin] of [
       ['en','Settings','Ungrouped','Test history','Manual test'],

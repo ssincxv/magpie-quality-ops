@@ -23,6 +23,14 @@ function checkAccounts(){
   for(const estimate of estimates)estimate.hidden=true;
   const emptyWidth=track.getBoundingClientRect().width;
   for(const estimate of estimates)estimate.hidden=false;
+  for(const estimate of estimates){
+    const countdown=estimate.closest('.qo-quota-line').querySelector('.qo-quota-countdown').getBoundingClientRect();
+    const amount=document.createRange();
+    amount.selectNodeContents(estimate.firstChild);
+    const usd=amount.getBoundingClientRect();
+    if(usd.left<countdown.right || usd.top>=countdown.bottom || usd.bottom<=countdown.top)
+      issues.push('USD must follow its reset countdown on the same line');
+  }
   if(Math.abs(width-emptyWidth)>1)issues.push('quota width with/without estimates '+width+'/'+emptyWidth);
   for(const selector of ['progress','.qo-quota-countdown','.qo-quota-estimate']){
     const boxes=[...table.querySelectorAll('.qo-cell-quota '+selector)].map(node=>node.getBoundingClientRect()).filter(box=>box.width);

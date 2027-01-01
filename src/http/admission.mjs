@@ -35,13 +35,14 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
       if(lease.target.accountKey===failedKey)throw Error('single_not_ready');
       signal=AbortSignal.any([client,lease.signal]);
       reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,path);
-      if(reply.status!==429 || failedKey || reply.headers.get('content-type')?.includes('text/event-stream'))break;
+      if(reply.status!==429 || reply.headers.get('content-type')?.includes('text/event-stream'))break;
       const error=(await reply.clone().json().catch(()=>null))?.error;
       if(![error?.type,error?.code].includes('usage_limit_reached') &&
         !/^(?:ChatGPT: )?The usage limit has been reached\b/i.test(error?.message??''))break;
       signal.throwIfAborted();
+      engine.single.rejectQuota(lease.target.accountKey);
+      if(failedKey)break;
       failedKey=lease.target.accountKey;
-      engine.single.rejectQuota(failedKey);
       lease.release();
       void reply.body?.cancel().catch(()=>{});
       signal=AbortSignal.any([client,AbortSignal.timeout(app.retryWaitMs??120000)]);

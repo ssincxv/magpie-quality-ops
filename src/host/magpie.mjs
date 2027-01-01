@@ -212,14 +212,15 @@ export class MagpieHost {
     return this.pendingQuota.get(path);
   }
 
-  async eligibility(account, model, {refresh=false, quotaSince=null}={}) {
+  async eligibility(account, model, {refresh=false, quotaSince=null, maxQuotaAge=60000}={}) {
     const [quotaData, providers] = await Promise.all([
       this.quotaReport('/v1/magpie/quotas?kept=1').catch(()=>null),
       this.json('/v1/magpie/admin/providers',{admin:true}).catch(() => null),
     ]);
     let quota = readQuota(quotaData,account,this.now(),quotaSince);
     const windows = requiredWindows(quota);
-    if (refresh && windows.some(window => window.state === 'unknown') && !windows.some(window => window.state === 'full')) {
+    const stale=maxQuotaAge<60000 && this.now()-quota.report?.readAt>=maxQuotaAge;
+    if (refresh && (stale || windows.some(window => window.state === 'unknown')) && !windows.some(window => window.state === 'full')) {
       quota = await this.refreshAccountQuota(account,quotaSince).catch(()=>quota);
     }
     return {...readHostStatus(providers,account,model,this.now()),quota};
@@ -286,9 +287,9 @@ export class MagpieHost {
     return {outcome:'unknown',code:'unattributed_429'};
   }
 
-  async warmup(account,model,signal,guard){
+  async warmup(account,model,signal,guard,onSend){
     const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers:detectionHeaders(),
-      body:{model:`codex/${model}`,input:'hi',max_output_tokens:16,store:false,stream:false},signal,guard,timeout:30000});
+      body:{model:`codex/${model}`,input:'hi',max_output_tokens:16,store:false,stream:false},signal,guard,onSend,timeout:30000});
     const payload=await response.json().catch(()=>null);
     return response.ok && !payload?.error && ['completed','incomplete'].includes(payload?.status);
   }
