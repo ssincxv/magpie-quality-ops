@@ -18,9 +18,9 @@ test('自动配置换号等待，保留自定义值和端口，失败不阻止�
       location:{replace:href=>navigations.push(href)}};
     runInNewContext(boot,sandbox);await Bun.sleep(10);
     await sandbox.openQualityOps();
-    const upgrade=timeout==null || timeout===30000;
+    const upgrade=timeout==null || timeout===30000 || timeout===60000;
     expect(writes.length).toBe(upgrade?1:0);
-    expect(options).toEqual({port:4567,extra:true,gatewayTimeoutMs:upgrade?60000:timeout});
+    expect(options).toEqual({port:4567,extra:true,gatewayTimeoutMs:upgrade?120000:timeout});
     expect(navigations).toHaveLength(2);
     if(timeout==null){
       options.gatewayTimeoutMs=30000;bridge.set=async()=>{throw Error('busy');};

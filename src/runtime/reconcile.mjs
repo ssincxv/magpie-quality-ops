@@ -4,11 +4,11 @@ import { holdsFor,queueAction,quotaHeldSince } from './actions.mjs';
 import { enqueue } from './queue.mjs';
 import { accountPlan } from '../db/groups.mjs';
 import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
-import { capReached,withinCap } from '../db/stability.mjs';
+import { capReached,withinCap,readCap } from '../db/stability.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 import {readCycle} from '../db/quality-cycle.mjs';
 
-export async function reconcileDue(engine,time,{candidate=null,waitingScope=null}={}) {
+export async function reconcileDue(engine,time,{candidate=null,waitingScope=null,preparing=false}={}) {
   const {db,host,epoch}=engine;
   const signal=engine.work.signal;
   const state=appState(db);
@@ -71,7 +71,8 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
       if((candidate || serving && actual.manual==='manual_on') && ready && actual.quality==='healthy' && prior.includes('limit')){
         changed=!!db.query("DELETE FROM holds WHERE account_key=? AND reason='limit'").run(key).changes || changed;
       }
-      const nextQuota=Math.min(time+60000,...windows.filter(win=>full && win.resetAt>time).map(win=>win.resetAt));
+      const fast=serving && !full && engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},engine.now(),10);
+      const nextQuota=Math.min(time+(fast?5000:60000),...windows.filter(win=>full && win.resetAt>time).map(win=>win.resetAt));
       const holds=holdsFor(db,key);
       const plan=accountPlan(db,key,getSettings(db));
       const cycle=readCycle(db,key);
@@ -90,7 +91,7 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
       const overdueHealthy=cycle?.phase==='healthy' && rule.next_quality!==null && rule.next_quality<=time;
       const lateLimit=limitCleared || row.limit_check_at==null || row.limit_check_at<=time || overdueHealthy;
       if(candidate){
-        if(ready && !holds.length)return 'ready';
+        if(ready && (!holds.length || preparing && actual.quality==='degraded' && holds.every(reason=>reason==='quality')))return 'ready';
         if(full || snapshot.cooldown==='active' || snapshot.login==='required' || snapshot.providerOn===false)return 'blocked';
         return 'unknown';
       }

@@ -23,11 +23,11 @@ async function waitForHost(result,stage){
 }
 
 async function configureGatewayWait(bridge,options,status){
-  if(typeof bridge.set!=='function' || (options.gatewayTimeoutMs!=null && options.gatewayTimeoutMs!==30000))return;
-  status.textContent='正在设置 1 分钟换号等待…';
+  if(typeof bridge.set!=='function' || (options.gatewayTimeoutMs!=null && ![30000,60000].includes(options.gatewayTimeoutMs)))return;
+  status.textContent='正在设置 2 分钟换号等待…';
   try{
-    const saved=await waitForHost(bridge.set({...options,gatewayTimeoutMs:60000}),'保存插件设置');
-    if(saved?.gatewayTimeoutMs!==60000)throw Error('not_saved');
+    const saved=await waitForHost(bridge.set({...options,gatewayTimeoutMs:120000}),'保存插件设置');
+    if(saved?.gatewayTimeoutMs!==120000)throw Error('not_saved');
   }catch{
     status.textContent='未能确认保存，暂用原等待时间。';
     await new Promise(resolve=>setTimeout(resolve,1200));

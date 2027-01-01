@@ -14,7 +14,7 @@ import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
 import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
 import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
-import { capReached,withinCap } from '../db/stability.mjs';
+import { capReached,withinCap,readCap } from '../db/stability.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 import { applyAccountHours } from './account-hours.mjs';
 import {observeCycle,recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
@@ -282,7 +282,8 @@ export class Engine {
       const newRisk=changed || directVerdict;
       const manual=original.manual==='manual_on' && newRisk ? 'auto':original.manual;
       const rest=cycle?cycle.rest:original.rest_until;
-      const nextQuota=Math.min(finished+60_000,...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
+      const fast=settingsNow.singleAccount && original.observed_on && this.single.nearLimit({key:job.account_key,usage_cap:readCap(db,job.account_key)?.cap??100},finished,10);
+      const nextQuota=Math.min(finished+(fast?5000:60_000),...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
       const nextLimit=holds.includes('limit') ? snapshot?.until ?? finished+60_000 : null;
       const passed=!!cycle?.passed;
       const manualQuality=!!cycle && ['manual','batch'].includes(job.source);

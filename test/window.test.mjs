@@ -554,7 +554,7 @@ test('满血额度与宿主限流同时恢复，确认解除后直接接替',()=
 
 for(const mode of ['control','gap','gapFull','delayed','restart','retry','reset','exact','before'])test('预检时间边界 '+mode,()=>fixture(async({tick,submit,host,clock,active,db,restart})=>{
   await tick();await submit('B');host.calls.length=0;host.writes.length=0;
-  let used=95;
+  let used=85;
   host.eligibility=async row=>{
     if(row.accountKey!=='A')return host.status;
     const card={readAt:new Date(clock.now()-10000).toISOString(),windows:[{name:'5h',used},{name:'7d',used:10}]};
@@ -658,18 +658,21 @@ test('换号时连续读取候补失败仍等待，下次读数恢复后接管',
   expect(active()).toEqual(['B']);
 }));
 
-for(const period of ['five','week','month'])test('临近额度上限预检一次，耗尽后直接启用 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
+for(const period of ['five','week','month'])test('80% 预检，90% 加速，95% 提前交接 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
   await tick();await submit('B');
   host.calls.length=0;host.writes.length=0;
-  let used=94;
+  let used=79;
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,
     [period]:{state:used===100?'full':'ok',used}}}:host.status;
   clock.advance(2*minute);await tick();
   expect(host.calls).toEqual([]);
-  used=95;clock.advance(minute);await tick(8);
+  used=80;clock.advance(minute);await tick(8);
   expect(host.calls).toEqual([['B','probe']]);
   expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
-  used=100;clock.advance(minute);await tick(6);
+  used=90;clock.advance(minute);await tick(3);
+  expect(active()).toEqual(['A']);
+  used=95;clock.advance(4999);await tick(2);expect(active()).toEqual(['A']);
+  clock.advance(1);await tick(6);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
   expect(host.writes).toEqual([['B',true],['A',false]]);
 }));
@@ -683,7 +686,7 @@ for(const scenario of ['fail','unknown','blocked'])test('预检失败或候补�
   const checks=[];
   let exhausted=false;
   host.eligibility=async row=>{
-    if(row.accountKey==='A')return {...host.status,quota:{five:{state:exhausted?'full':'ok',used:exhausted?100:96},week:{state:'ok'}}};
+    if(row.accountKey==='A')return {...host.status,quota:{five:{state:exhausted?'full':'ok',used:exhausted?100:85},week:{state:'ok'}}};
     if(exhausted && row.accountKey==='B' && scenario==='blocked')return {...host.status,login:'required'};
     return host.status;
   };
@@ -697,10 +700,35 @@ for(const scenario of ['fail','unknown','blocked'])test('预检失败或候补�
   expect(active()).toEqual(['C']);expect(checks).toEqual(['B','C']);
 }));
 
+test('候补休息期满后可预检，必须恢复满血才提前接管',()=>fixture(async({tick,host,clock,active,submit})=>{
+  await tick();host.probeReply={outcome:'fail'};await submit('B');
+  host.calls.length=0;host.probeReply={outcome:'pass'};
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'ok',used:96},week:{state:'ok'}}}:host.status;
+  clock.advance(2*minute);await tick(4);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
+  clock.advance(14*minute);await tick(8);
+  expect(host.calls).toEqual([['B','probe']]);expect(active()).toEqual(['B']);
+}));
+
+for(const scenario of ['alsoLow','offline','refused'])test('95% 交接失败仍保留原账号 '+scenario,()=>fixture(async({tick,host,clock,active,submit})=>{
+  await tick();await submit('B');host.writes.length=0;
+  const original=host.setRouting.bind(host);
+  host.setRouting=async(key,on,...args)=>{
+    if(key==='B' && on){
+      if(scenario==='refused')throw Error('management_http_400');
+      if(scenario==='offline')return;
+    }
+    return original(key,on,...args);
+  };
+  host.eligibility=async row=>row.accountKey==='A' || scenario==='alsoLow'?{...host.status,quota:{five:{state:'ok',used:96},week:{state:'ok'}}}:host.status;
+  clock.advance(2*minute);await tick(10);
+  expect(active()).toEqual(['A']);expect(host.writes).not.toContainEqual(['A',false]);
+}));
+
 for(const delay of [1,16])test('固定上限预检待测账号并限制结果有效期 '+delay,()=>fixture(async({tick,host,clock,active,db})=>{
   await tick();host.calls.length=0;
   setCap(db,'A',85,clock.now());
-  let used=80;
+  let used=70;
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'ok',used},week:{state:'ok'}}}:host.status;
   await tick(6);
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
@@ -1177,6 +1205,28 @@ test('单纯等待并发空位仍有时间上限，不把满载当成候补耗�
   };
   await expect(engine.single.acquire('gpt-test',AbortSignal.timeout(1500))).rejects.toThrow('single_not_ready');
   expect(engine.single.waiting).toBe(0);
+}));
+
+for(const scenario of ['recover','twice','busy','cancel','stream','timeout'])test('入口额度耗尽只在输出前换号一次 '+scenario,()=>fixture(async({tick,engine,host,db,submit})=>{
+  await tick();await submit('B');
+  const token=crypto.randomUUID();
+  const controller=new AbortController();
+  const calls=[];
+  const body={model:'gpt-test',stream:true,input:'hello'};
+  host.forwardConversation=async(target,model,session,payload)=>{
+    calls.push([target.accountKey,session,payload]);
+    if(scenario==='stream' || calls.length===2 && scenario!=='twice')return new Response('data: ok');
+    if(scenario==='cancel')setTimeout(()=>controller.abort(),20);
+    if(scenario==='timeout')engine.single.waitForAccount=()=>new Promise(()=>{});
+    return Response.json({error:{type:scenario==='busy'?'rate_limit_exceeded':'usage_limit_reached'}},{status:429});
+  };
+  const response=await admitConversation({engine,host,db,credentials:{key:async()=>token},retryWaitMs:scenario==='timeout'?20:120000},new Request('http://localhost/v1/responses',{
+    method:'POST',signal:controller.signal,headers:{authorization:'Bearer '+token,'x-magpie-session':'stable'},body:JSON.stringify(body)}));
+  await response.text();
+  expect(response.status).toBe(({recover:200,twice:429,busy:429,cancel:503,stream:200,timeout:503})[scenario]);
+  expect(calls).toEqual((['recover','twice'].includes(scenario)?['A','B']:['A']).map(key=>[key,'stable',body]));
+  expect(engine.single.waiting).toBe(0);
+  expect(engine.single.leases.size).toBe(0);
 }));
 
 test('五个同时请求按账号上限二排队，流结束后补位',()=>fixture(async({tick,engine,host,db})=>{

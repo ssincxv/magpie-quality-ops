@@ -8,7 +8,7 @@ import {holdsFor,needsFailoverCheck,queueAction,startServing,verificationLifetim
 import {enqueue,finishQualityBatches,pendingScopeJob} from './queue.mjs';
 
 const minute=60000;
-const preparationMargin=5;
+const preparationMargin=20;
 const names=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
 const pending=(db,key)=>db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(key);
 
@@ -20,6 +20,7 @@ export class SingleAccount {
     this.retry=new Map();
     this.scans=new Map();
     this.standbys=new Map();
+    this.rejectedUntil=new Map();
     this.waiting=0;
   }
 
@@ -95,7 +96,19 @@ export class SingleAccount {
     return {currentKey:active[0]??null,currents,queues,queue:active.concat(waiting),accounts};
   }
 
+  rejectQuota(key){
+    this.rejectedUntil.set(key,performance.now()+2*minute);
+    this.db.query('UPDATE accounts SET quota_check_at=NULL WHERE account_key=?').run(key);
+  }
+
+  recentlyRejected(key){
+    if(this.rejectedUntil.get(key)>performance.now())return true;
+    this.rejectedUntil.delete(key);
+    return false;
+  }
+
   exhausted(key){
+    if(this.recentlyRejected(key))return true;
     const quota=this.engine.statusByKey.get(key)?.quota;
     return !!quota && (requiredWindows(quota).some(period=>period.state==='full') || capReached(this.db,key,quota));
   }
@@ -114,7 +127,7 @@ export class SingleAccount {
       row.owner!=='uncertain' && !held.length && !this.blocked(row.key);
   }
 
-  nearLimit(row,time){
+  nearLimit(row,time,margin=preparationMargin){
     const status=this.engine.statusByKey.get(row.key);
     const quota=status?.quota;
     if(!quota || !quotaIsCurrent(quota,status,time))return null;
@@ -122,7 +135,7 @@ export class SingleAccount {
     const near=windows.some(window=>{
       const cap=window===quota.five?row.usage_cap:100;
       return window.state==='ok' && Number.isFinite(window.used) && window.used<cap &&
-        window.used>=cap-Math.min(preparationMargin,cap/2);
+        window.used>=cap-margin*Math.min(1,cap/40);
     });
     if(near)return true;
     return windows.every(window=>window.state==='unlimited' || window.state==='ok' && Number.isFinite(window.used))?false:null;
@@ -236,9 +249,10 @@ export class SingleAccount {
   async recover(scope,rows,preferred,settings,signal,busy,prepareDue=null){
     const {db,engine}=this;
     const {routing_rev:revision}=appState(db);
-    const candidates=rows.filter(row=>(this.healthy(row) || prepareDue && !row.import_pending && row.phase==null && prepareDue(row)) &&
+    const candidates=rows.filter(row=>(this.healthy(row) || prepareDue && !row.import_pending && (row.phase==null || row.quality==='degraded') && prepareDue(row)) &&
       (!prepareDue || !row.observed_on && !pending(db,row.key)) && row.next_at==null && row.manual!=='manual_off' &&
-      row.owner!=='uncertain' && holdsFor(db,row.key).every(reason=>reason==='quota' || reason==='limit'));
+      row.owner!=='uncertain' && holdsFor(db,row.key).every(reason=>reason==='quota' || reason==='limit' ||
+        prepareDue && row.quality==='degraded' && reason==='quality'));
     const previous=this.scans.get(scope);
     const preparing=!!prepareDue;
     const scan=previous?.revision===revision && previous.preparing===preparing?previous:{revision,preparing,checked:new Set()};
@@ -253,14 +267,14 @@ export class SingleAccount {
     for(const row of candidates){
       const {key}=row;
       const time=engine.now();
-      if(!detectionAllowed(row,settings,time,!!row.host_reserve))continue;
+      if(this.recentlyRejected(key) || !detectionAllowed(row,settings,time,!!row.host_reserve))continue;
       const wait=this.retry.get(key);
-      if(scan.checked.has(key) || wait?.revision===revision && wait.until>time && row.quota_check_at!=null)continue;
+      if(scan.checked.has(key) || wait?.revision===revision && wait.until>time && row.quota_check_at!=null && (!wait.prepareOnly || preparing))continue;
       if(db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('refused','conflict') AND created_at>?").get(key,time-5000))continue;
       if(budget--<=0)return true;
       let outcome;
       for(let attempt=0;attempt<2;attempt++){
-        outcome=await reconcileDue(engine,engine.now(),{candidate:row});
+        outcome=await reconcileDue(engine,engine.now(),{candidate:row,preparing});
         const state=appState(db);
         if(signal.aborted || state.worker_epoch!==engine.epoch || state.routing_rev!==revision || busy() ||
           this.current(scope)!==(preferred?.key??null) || getAccount(db,key)?.intent_rev!==row.intent_rev)return true;
@@ -270,6 +284,10 @@ export class SingleAccount {
       if(outcome==='ready'){
         this.retry.delete(key);
         if(preparing){
+          if(this.nearLimit(row,engine.now(),5)){
+            this.retry.set(key,{revision,until:engine.now()+minute,prepareOnly:true});
+            continue;
+          }
           this.prepare(scope,preferred.key,row,engine.now(),revision);
           return true;
         }
@@ -397,7 +415,23 @@ export class SingleAccount {
         this.db.query('DELETE FROM single_failovers WHERE scope=?').run(scope);
         const near=this.healthy(current) && this.nearLimit(current,time);
         if(near===false)this.standbys.delete(scope);
-        const prepare=near && !this.standby(scope,key,time);
+        const standby=near && this.standby(scope,key,time);
+        if(standby && this.nearLimit(current,time,5) && !routePending(scope)){
+          const target=byKey.get(standby.key);
+          if(target && this.healthy(target) && !target.observed_on && allowed(target)){
+            const result=await reconcileDue(engine,engine.now(),{candidate:target});
+            if(stale() || jobPending(scope) || routePending(scope) || this.current(scope)!==key)continue;
+            const now=engine.now();
+            if(result==='ready' && this.standby(scope,key,now)===standby && this.nearLimit(current,now,5) &&
+              !this.nearLimit(target,now,5) && this.route(target,true,now)){
+              this.beginFailover(scope,key);
+              this.choose(scope,target.key);
+              continue;
+            }
+            if(result==='blocked' || this.nearLimit(target,now,5))this.standbys.delete(scope);
+          }else this.standbys.delete(scope);
+        }
+        const prepare=near && !standby;
         if(!prepare)this.scans.delete(scope);
         if(!(settings.monitorEnabled && this.healthy(current)) && allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
         else {
@@ -505,9 +539,22 @@ export class SingleAccount {
 
   async acquire(model,signal){
     if(this.waiting>=128)throw Error('single_queue_full');
+    signal.throwIfAborted();
     this.waiting++;
-    try{return await this.waitForAccount(model,signal);}
-    finally{this.waiting--;}
+    const pending=this.waitForAccount(model,signal);
+    const cancelled=Promise.withResolvers();
+    const abort=()=>cancelled.reject(signal.reason);
+    try{
+      signal.addEventListener('abort',abort,{once:true});
+      if(signal.aborted)abort();
+      return await Promise.race([pending,cancelled.promise]);
+    }catch(error){
+      if(signal.aborted)void pending.then(late=>late.release(),()=>{});
+      throw error;
+    }finally{
+      signal.removeEventListener('abort',abort);
+      this.waiting--;
+    }
   }
 
   async waitForAccount(model,signal){

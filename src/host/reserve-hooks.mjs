@@ -12,7 +12,10 @@ export async function onRequest(body,ctx){
   try{
     const blocked=db.query(`SELECT 1 FROM accounts WHERE present=1 AND provider='codex' AND (host_reserve=1 OR (import_pending=1 AND observed_on=1) OR
       NOT EXISTS(SELECT 1 FROM accounts a WHERE a.present=1 AND a.provider='codex' AND a.observed_on=1
-        AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key AND h.reason='quota'
+        AND NOT EXISTS(SELECT 1 FROM single_failovers f JOIN app_state s ON s.paused=0
+          WHERE f.source_key=a.account_key AND f.started=1 AND json_extract(s.settings_json,'$.singleAccount')=1
+          AND json_extract(s.settings_json,'$.enabled')=1)
+        AND NOT EXISTS(SELECT 1 FROM holds h WHERE h.account_key=a.account_key AND h.reason IN ('quota','limit')
           AND EXISTS(SELECT 1 FROM app_state WHERE paused=0 AND json_extract(settings_json,'$.singleAccount')=1 AND json_extract(settings_json,'$.enabled')=1))
         AND NOT EXISTS(SELECT 1 FROM route_actions x WHERE x.account_key=a.account_key AND x.desired_on=0 AND x.status='sent')))
       LIMIT 1`);

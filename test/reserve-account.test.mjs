@@ -39,6 +39,15 @@ test('原生网关在单账号候补检测时等待切换，保底保护仍受�
     db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='B'");
     expect(await pending).toBeUndefined();
     expect(await grouped).toBeUndefined();
+    engine.single.choose('','B');
+    db.exec("INSERT INTO single_failovers(scope,source_key,started) VALUES ('','B',1)");
+    let settled=false;
+    const switching=onRequest({model:'group/gpt-sol'},{options:{gatewayTimeoutMs:3000}}).finally(()=>{settled=true;});
+    await Bun.sleep(120);
+    expect(settled).toBe(false);
+    db.exec("UPDATE accounts SET observed_on=1 WHERE account_key='A'");
+    expect(await switching).toBeUndefined();
+    db.exec("DELETE FROM single_failovers; UPDATE accounts SET observed_on=0 WHERE account_key='A'");
     db.query("INSERT INTO holds VALUES('B','quota',NULL,?)").run(clock.now());
     const stop=new AbortController();
     const blocked=onRequest(body,{options:{gatewayTimeoutMs:60000},signal:stop.signal});

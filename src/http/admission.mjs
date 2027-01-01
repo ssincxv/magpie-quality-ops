@@ -19,18 +19,33 @@ export async function admitConversation(app,request,onAdmittedClient=()=>{}) {
   const {engine,db,host}=app;
   const settings=getSettings(db);
   if(!settings.enabled || !settings.singleAccount)return failure(503,'single_disabled');
-  let signal=AbortSignal.any([request.signal,engine.admission.signal,engine.controller.signal]);
+  const client=AbortSignal.any([request.signal,engine.admission.signal,engine.controller.signal]);
+  let signal=client;
   let lease;
   try {
+    let reply,failedKey;
+    const path=new URL(request.url).pathname;
     while(true){
-      lease=await engine.single.acquire(model,signal);
-      signal.throwIfAborted();
+      const waiting=signal;
+      waiting.throwIfAborted();
+      lease=await engine.single.acquire(model,waiting);
+      waiting.throwIfAborted();
       if(appState(db).paused)throw Error('single_disabled');
-      if(!lease.signal.aborted && lease.ready())break;
+      if(lease.signal.aborted || !lease.ready()){lease.release();continue;}
+      if(lease.target.accountKey===failedKey)throw Error('single_not_ready');
+      signal=AbortSignal.any([client,lease.signal]);
+      reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,path);
+      if(reply.status!==429 || failedKey || reply.headers.get('content-type')?.includes('text/event-stream'))break;
+      const error=(await reply.clone().json().catch(()=>null))?.error;
+      if(![error?.type,error?.code].includes('usage_limit_reached') &&
+        !/^(?:ChatGPT: )?The usage limit has been reached\b/i.test(error?.message??''))break;
+      signal.throwIfAborted();
+      failedKey=lease.target.accountKey;
+      engine.single.rejectQuota(failedKey);
       lease.release();
+      void reply.body?.cancel().catch(()=>{});
+      signal=AbortSignal.any([client,AbortSignal.timeout(app.retryWaitMs??120000)]);
     }
-    signal=AbortSignal.any([signal,lease.signal]);
-    const reply=await host.forwardConversation(lease.target,model,session,body,bearer,signal,new URL(request.url).pathname);
     const headers=new Headers({'cache-control':'no-store','content-type':reply.headers.get('content-type') || 'application/json'});
     if(!reply.body){lease.release();return new Response(null,{status:reply.status,headers});}
     lease.touch();
