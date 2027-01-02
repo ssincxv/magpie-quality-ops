@@ -41,6 +41,9 @@ test('原生网关在单账号候补检测时等待切换，保底保护仍受�
     expect(await grouped).toBeUndefined();
     engine.single.choose('','B');
     db.exec("INSERT INTO single_failovers(scope,source_key,started) VALUES ('','B',1)");
+    db.exec("UPDATE single_failovers SET started=2");
+    expect(await onRequest({model:'group/gpt-sol'},{options:{gatewayTimeoutMs:500}})).toBeUndefined();
+    db.exec("UPDATE single_failovers SET started=1");
     let settled=false;
     const switching=onRequest({model:'group/gpt-sol'},{options:{gatewayTimeoutMs:3000}}).finally(()=>{settled=true;});
     await Bun.sleep(120);

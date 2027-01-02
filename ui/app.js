@@ -53,9 +53,9 @@ pairInput.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();void 
 
 let serial=0, applied=0, lastAccountState='',displayTimeZone;
 async function refresh() {
-  const sequence=++serial;
+  const sequence=++serial,quotaRevision=view.quotaRevision;
   const data=await api.get('overview');
-  if(sequence<=applied)return;
+  if(sequence<=applied || quotaRevision!==view.quotaRevision)return;
   applied=sequence;
   const family=data.settings.fontFamily;
   if(family)root.style.setProperty('--qo-user-font','"'+CSS.escape(family)+'",');

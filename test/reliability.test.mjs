@@ -2,6 +2,7 @@ import {test,expect} from 'bun:test';
 import {openStore} from '../src/db/open.mjs';
 import {appState,saveSettings,selectAccounts} from '../src/db/catalog.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {userAction} from '../src/runtime/actions.mjs';
 import {MagpieHost} from '../src/host/magpie.mjs';
 import {readQuotaCard} from '../src/host/eligibility.mjs';
 import {admitConversation} from '../src/http/admission.mjs';
@@ -12,6 +13,137 @@ import {quotaEstimates} from '../src/host/quota-estimates.mjs';
 import {recordTrials,trialReport} from '../src/db/quota-trials.mjs';
 
 const minute=60000;
+
+for(const mode of ['manual','paused','batch','login','limit','quality'])test('宿主拒绝关闭唯一在线账号后切换 '+mode,()=>lab(async({engine,db,host,clock,tick,submit,active,save})=>{
+  await tick();await submit('B');clock.advance(2*minute);
+  const write=host.setRouting.bind(host);
+  host.writes=[];
+  host.setRouting=async(key,on,guard,successor)=>{
+    if(!guard() || successor && !active().includes(successor))throw Error('stale_intent');
+    if(!on && active().length===1)throw Error('management_http_400');
+    return write(key,on);
+  };
+  if(mode==='paused'){save({enabled:false});engine.configurationChanged();}
+  if(mode==='manual' || mode==='paused')userAction(db,'B',true,db.query("SELECT intent_rev FROM accounts WHERE account_key='B'").get().intent_rev,crypto.randomUUID(),clock.now());
+  if(mode==='batch')engine.submit({source:'batch',mode:'quality',accountKeys:['B'],requestId:crypto.randomUUID()});
+  if(mode==='quality'){
+    host.probeOnce=async row=>({outcome:row.accountKey==='A'?'fail':'pass'});
+    await submit('A');
+  }
+  host.eligibility=async row=>({...host.status,...(row.accountKey!=='A'?{}:mode==='login'?{login:'required'}:mode==='limit'?{cooldown:'active'}:{})});
+  for(let step=0;step<10;step++){await tick(1);clock.advance(1000);}
+  expect(host.writes).toEqual([['B',true],['A',false]]);
+  expect(active()).toEqual(['B']);
+}));
+
+for(const refuse of [false,true])test('暂停时撤销写后失效的手动目标 '+refuse,()=>lab(async({engine,db,host,clock,tick,submit,active,save})=>{
+  await tick();await submit('B');save({enabled:false});engine.configurationChanged();
+  const write=host.setRouting.bind(host);
+  host.setRouting=async(key,on)=>{
+    if(refuse && !on && active().length===1)throw Error('management_http_400');
+    return write(key,on);
+  };
+  host.eligibility=async row=>row.accountKey==='B' && active().includes('B')?{...host.status,login:'required'}:host.status;
+  userAction(db,'B',true,db.query("SELECT intent_rev FROM accounts WHERE account_key='B'").get().intent_rev,crypto.randomUUID(),clock.now());
+  await tick(10);
+  expect(active()).toEqual(['A']);
+  expect(appState(db).paused).toBe(1);
+}));
+
+test('组合检测中途限流保留原有静置',()=>lab(async({host,clock,submit,db})=>{
+  host.probeReply={outcome:'fail'};await submit('A');
+  const rest=()=>db.query("SELECT rest_until FROM accounts WHERE account_key='A'").get().rest_until;
+  const original=rest();expect(original).toBe(clock.now()+60*minute);
+  clock.advance(minute);
+  host.probeOnce=async()=>{host.status.cooldown='active';host.status.until=clock.now()+minute;return {outcome:'pass'};};
+  await submit('A');expect(rest()).toBe(original);
+},{singleAccount:false,candy:true,restEnabled:true}));
+
+test('入口不转发超过五秒的高用量快照',()=>lab(async({host,clock,tick,engine})=>{
+  await tick();
+  const readAt=clock.now();clock.advance(5500);
+  host.eligibility=async()=>({...host.status,quota:{five:{state:'ok',used:90},week:{state:'ok',used:2},report:{readAt}}});
+  const signal=AbortSignal.timeout(300);
+  await expect(engine.single.waitForAccount('gpt-test',signal)).rejects.toThrow();
+  expect(signal.aborted).toBe(true);
+  expect(engine.single.leases.size).toBe(0);
+}));
+
+test('入口发现 96% 时首发已预检的候补',()=>lab(async({engine,host,clock,tick,submit,send})=>{
+  await tick();await submit('B');clock.advance(2*minute);
+  let used=82;
+  host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?used:10},week:{state:'ok',used:5},report:{readAt:clock.now()}}});
+  await tick(5);
+  expect(engine.single.standby('','A',clock.now())?.key).toBe('B');
+  expect(new engine.single.constructor(engine).standby('','A',clock.now())?.key).toBe('B');
+  clock.advance(1000);used=96;
+  const calls=[];
+  host.forwardConversation=async target=>{calls.push(target.accountKey);return Response.json({});};
+  expect((await send()).status).toBe(200);expect(calls).toEqual(['B']);
+}));
+
+test('提前交接失败后优先尝试第三个账号',()=>lab(async({engine,db,host,clock,tick,submit,active})=>{
+  await tick();await submit('B');
+  host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',pin:'codex/C',user:'C@example.test',label:'ChatGPT C',observedOn:false});
+  const rows=await engine.reload();
+  selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
+  await submit('C');clock.advance(2*minute);host.calls=[];
+  const write=host.setRouting.bind(host);
+  host.setRouting=async(key,on)=>{if(key==='B' && on)throw Error('management_http_400');return write(key,on);};
+  host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?96:10},week:{state:'ok'}}});
+  for(let step=0;step<10;step++){await tick(1);clock.advance(1000);}
+  expect(active()).toEqual(['C']);expect(host.calls).toEqual([['B','probe'],['C','probe']]);
+}));
+
+test('暂停不撤销已排队的手测隔离',()=>lab(async({engine,db,host,save,tick,active})=>{
+  host.probeReply={outcome:'fail'};
+  engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:crypto.randomUUID()});
+  engine.fillSlots();await Promise.all(engine.running);
+  save({enabled:false});engine.configurationChanged();await tick();
+  expect(active()).not.toContain('A');
+  expect(db.query("SELECT action_status FROM history WHERE account_key='A'").get().action_status).toBe('confirmed');
+},{singleAccount:false}));
+
+for(const pause of [false,true])test('检测期间改设置保留手测历史 '+pause,()=>lab(async({db,engine,host,save})=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  host.probeOnce=async()=>{entered.resolve();return release.promise;};
+  engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:crypto.randomUUID()});
+  engine.fillSlots();await entered.promise;
+  const revision=appState(db).policy_rev;
+  save(pause?{enabled:false}:{htmlAuto:true,htmlPrompt:'HTML only'});
+  if(pause || revision!==appState(db).policy_rev)engine.configurationChanged();
+  release.resolve({outcome:'fail'});await Promise.all(engine.running);
+  expect(db.query("SELECT category FROM history WHERE account_key='A'").all()).toEqual([{category:pause?'skip':'fail'}]);
+},{singleAccount:false}));
+
+test('短探针自动轮换独立于最近两百条记录',()=>lab(async({engine,host,clock})=>{
+  const kinds=[];
+  host.runPinned=async()=>({outcome:'completed',text:'21'});
+  for(let step=0;step<=1616;step++){
+    engine.monitor.tick();await engine.monitor.drain();
+    const latest=engine.monitor.detail('A').samples[0];
+    if(latest?.at===clock.now() && latest.kind!=='ciallo')kinds.push(latest.kind);
+    clock.advance(minute);
+  }
+  expect(kinds.sort()).toEqual(['dog','instruction','json','logic','math']);
+},{singleAccount:false,monitorEnabled:true,monitorSeconds:12120,cialloSeconds:60}));
+
+test('提前交接写入丢失后主动回读并复用预检',()=>lab(async({engine,clock,host,submit,tick,active})=>{
+  await tick();await submit('B');host.calls.length=0;
+  const write=host.setRouting.bind(host);
+  let failed=false;
+  host.setRouting=async(key,on,...args)=>{
+    if(key==='B' && on && !failed){failed=true;throw Error('transport_lost');}
+    return write(key,on,...args);
+  };
+  host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?96:12},week:{state:'ok',used:12}}});
+  clock.advance(2*minute);
+  for(let step=0;step<12;step++){
+    await tick(1);expect(active().length).toBeGreaterThan(0);clock.advance(1000);
+  }
+  expect(failed).toBe(true);expect(active()).toEqual(['B']);
+  expect(host.calls).toEqual([['B','probe']]);
+}));
 
 async function lab(run,patch={}){
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
@@ -43,13 +175,14 @@ function quotaCard(account,time,used){
   return {provider:'codex',user:account.user,readAt:new Date(time).toISOString(),windows:[{name:'5 hours',used},{name:'7 days',used:12}]};
 }
 
-for(const mode of ['fresh','cached'])test('Q1 five-second polling detects a spent account '+mode,()=>lab(async({engine,tick,clock,host,active,submit})=>{
+for(const mode of ['fresh','cached','down'])test('Q1 five-second polling detects a spent account '+mode,()=>lab(async({engine,tick,clock,host,active,submit})=>{
   await tick();await submit('B');clock.advance(2*minute);
   const initial=clock.now(),calls=[];
   const adapter=new MagpieHost({now:clock.now,key:async()=>'lab',fetcher:async(url,options)=>{
     const path=new URL(url).pathname;
     if(path.endsWith('/providers'))return Response.json({providers:[{id:'codex',off:false,account:{agent:'codex',logins:host.rows.map(row=>({agent:'codex',user:row.user}))}}]});
     calls.push([clock.now()-initial,options.method]);
+    if(mode==='down' && clock.now()-initial===5000)return new Response(null,{status:503});
     const old=mode==='cached' && options.method==='GET';
     return Response.json({data:[quotaCard(host.rows[0],old?initial:clock.now(),old||clock.now()===initial?90:100)]});
   }});
@@ -61,8 +194,36 @@ for(const mode of ['fresh','cached'])test('Q1 five-second polling detects a spen
     samples.push([index*5,engine.statusByKey.get('A')?.quota.five.used,active().join('')]);
   }
 
-  expect(calls.filter(call=>call[1]==='POST').length).toBe(mode==='cached'?1:0);
-  expect(samples[0][2]).toBe('B');
+  expect(calls.filter(call=>call[1]==='POST').length).toBe(mode==='fresh'?0:1);
+  expect(samples[mode==='down'?1:0][2]).toBe('B');
+}));
+
+test('回拨后对照报告排除未来周期',()=>lab(async({db,clock})=>{
+  const start=clock.now();
+  for(const used of [0,50,100]){
+    recordTrials(db,[{key:'A',kind:'five',resetAt:start+300*minute,readAt:clock.now(),used,complete:true,tokens:used,input:used,output:0,cacheRead:0,cacheWrite:0,usd:used}],clock.now());
+    clock.advance(minute);
+  }
+  expect(trialReport(db,clock.now()).windows.five.cycles).toEqual({complete:1});
+  expect(trialReport(db,start-1).windows.five.cycles).toEqual({});
+}));
+
+test('时钟回拨后保留两个时间线的有效深测',()=>lab(async({engine,host,clock})=>{
+  const run=async()=>{engine.monitor.start('A','deep');await engine.monitor.drain();return engine.monitor.detail('A').deep;};
+  host.textReply={outcome:'completed',text:'null'};
+  const original=await run();clock.advance(120*minute);
+  const future=await run();clock.advance(-60*minute);
+  host.runPinned=async()=>({outcome:'limit'});
+  for(let attempt=0;attempt<20;attempt++)expect(await run()).toEqual(original);
+  clock.advance(60*minute);expect(engine.monitor.detail('A').deep).toEqual(future);
+},{singleAccount:false}));
+
+test('调度器忙碌时并发满载仍按时退出',()=>lab(async({engine,host,clock,tick})=>{
+  await tick();
+  host.accountConcurrency=async()=>{clock.advance(2*minute);return new Map([['A',{used:1,limit:1}]]);};
+  engine.ticking=true;
+  try{await expect(engine.single.acquire('gpt-test',AbortSignal.timeout(1000))).rejects.toThrow('single_not_ready');}
+  finally{engine.ticking=false;}
 }));
 test('M1 empty responses preserve score',()=>lab(async({host,engine,clock})=>{
  const monitor=new ProbeMonitor(engine);

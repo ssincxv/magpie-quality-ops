@@ -67,7 +67,7 @@ export function finishQualityBatches(db,jobId,scope,time){
   return true;
 }
 
-export function mergeManualJob(db,key,item,requestId,now,source='manual',plan=accountPlan(db,key,getSettings(db))) {
+export function mergeManualJob(db,key,item,requestId,now,source='manual',plan=accountPlan(db,key,getSettings(db)),predecessor=null) {
   const wanted=item==='quality'?['probe','candy','fingerprint'].filter(method=>plan[method]):[item];
   const job=db.query(`SELECT j.job_id,j.source,j.state,j.request_id,j.options_json FROM jobs j
     JOIN accounts a USING(account_key) LEFT JOIN rules r USING(account_key) JOIN app_state s ON s.singleton=1
@@ -79,7 +79,13 @@ export function mergeManualJob(db,key,item,requestId,now,source='manual',plan=ac
       AND NOT EXISTS(SELECT value FROM json_each(?) EXCEPT SELECT value FROM json_each(j.options_json,'$.items'))
     ORDER BY j.state='running' DESC,j.source='manual' DESC,j.due_at,j.rowid LIMIT 1`).get(key,item==='html'?'html':'quality',JSON.stringify(wanted));
   if(!job)return null;
-  if(job.state==='queued' && ['scheduled','event'].includes(job.source)){
+  if(predecessor && db.query(`SELECT 1 FROM jobs earlier JOIN jobs candidate
+    WHERE earlier.job_id=? AND candidate.job_id=? AND (candidate.state='running' OR
+      (earlier.state='queued' AND (candidate.due_at,candidate.rowid)<(earlier.due_at,earlier.rowid)))`).get(predecessor,job.job_id))return null;
+  if(job.source==='batch' && source==='manual' && job.state==='queued'){
+    setBatchIds(db,job,batchIds(job));
+    db.query("UPDATE jobs SET source='manual',request_id=? WHERE job_id=?").run(requestId,job.job_id);
+  }else if(job.state==='queued' && ['scheduled','event'].includes(job.source)){
     db.query(`UPDATE jobs SET source=?,request_id=?,due_at=?,options_json=CASE WHEN source='scheduled'
       THEN json_set(json_remove(options_json,'$.recovery'),'$.items',json(?)) ELSE options_json END WHERE job_id=?`)
       .run(source,requestId,now,JSON.stringify(wanted),job.job_id);
@@ -137,7 +143,7 @@ export function claim(db, epoch, now, settings=getSettings(db), activeAccounts=n
   });
 }
 
-export function isCurrent(db, job, now=Date.now()) {
+export function isCurrent(db, job, now=Date.now(), ignoreHours=false) {
   const state=appState(db);
   const account=getAccount(db,job.account_key);
   const rule=getRule(db,job.account_key);
@@ -146,7 +152,7 @@ export function isCurrent(db, job, now=Date.now()) {
   const reserveCheck=settings.singleAccount && account?.host_reserve && account.manual==='auto' && account.quality==='healthy' &&
     !account.import_pending && job.source==='scheduled' && job.dedupe_key.startsWith('single:quota:');
   return (!state.paused || job.mode==='html' || manual) && state.worker_epoch===job.worker_epoch && state.policy_rev===job.policy_rev && !!account?.present
-    && detectionAllowed(account,settings,now,manual || reserveCheck)
+    && detectionAllowed(account,ignoreHours?{...settings,accountHoursEnabled:false}:settings,now,manual || reserveCheck)
     && account.intent_rev===job.intent_rev && (rule?.rule_rev ?? null)===job.rule_rev && (job.source==='manual' || !!rule?.selected)
     && db.query('SELECT state FROM jobs WHERE job_id=?').get(job.job_id)?.state==='running';
 }

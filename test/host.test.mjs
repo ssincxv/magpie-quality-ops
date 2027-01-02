@@ -502,7 +502,7 @@ test('同轮两发：每轮裸发，续接固定账号，只带本轮票与路�
   }});
   const probeAccount={accountKey:'probe-account',pin:'codex/test'};
   const settings={model:'demo',effort:'medium'};
-  for(const outcome of ['pass','fail','pass'])await expect(host.probeOnce(probeAccount,settings)).resolves.toMatchObject({outcome,gatewayRequestCount:2});
+  for(const outcome of ['pass','fail','unknown'])await expect(host.probeOnce(probeAccount,settings)).resolves.toMatchObject({outcome,gatewayRequestCount:2});
   expect(calls.map(([ticket])=>ticket)).toEqual([null,'one',null,'two',null,'three']);
   expect(new Set(calls.map(call=>call[2])).size).toBe(3);
   for(let index=0;index<6;index+=2){

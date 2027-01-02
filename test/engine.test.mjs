@@ -216,7 +216,8 @@ test('HTML 请求超时与截图失败分别记入历史',async()=>{
     engine.render=async()=>{renderCalls++;throw Error('render_failed');};
     const code=job=>JSON.parse(db.query('SELECT evidence_json FROM history WHERE run_id=?').get(job.job_id).evidence_json)[0].code;
     host.runPinned=async(account,settings,input,instructions,signal,options)=>{
-      expect(options).toEqual({mode:'html'});
+      expect(options).toEqual({mode:'html',guard:expect.any(Function)});
+      expect(options.guard()).toBe(true);
       throw new DOMException('Timed out','TimeoutError');
     };
     expect(code(await run('html'))).toBe('request_timeout');expect(renderCalls).toBe(0);
@@ -295,6 +296,9 @@ test('重新同步账号时保留手动禁用状态',async()=>{
     userAction(db,'A',false,getAccount(db,'A').intent_rev,'relogin-off',clock.now());await drain();
     host.rows[0].observedOn=true;
     await engine.reload();
+    expect(getAccount(db,'A').manual).toBe('manual_off');
+    await drain();
+    expect(host.rows[0].observedOn).toBe(false);
     expect(getAccount(db,'A')).toMatchObject({observed_on:0,manual:'manual_off'});
   }finally{await engine.stop();db.close();}
 });

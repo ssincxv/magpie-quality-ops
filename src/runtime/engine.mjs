@@ -12,12 +12,14 @@ import { SingleAccount } from './single-account.mjs';
 import {warmNext} from './warmup.mjs';
 import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
-import { accountPlan,qualityAccountKeys } from '../db/groups.mjs';
+import { accountPlan,accountScope,qualityAccountKeys } from '../db/groups.mjs';
 import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
 import { capReached,withinCap,readCap } from '../db/stability.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 import { applyAccountHours } from './account-hours.mjs';
 import {observeCycle,recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
+
+const hoursClosed=new DOMException('outside_account_hours','AbortError');
 
 export class Engine {
   constructor(db,host,{now=Date.now,render=null,syncProviderPool=null}={}) {
@@ -53,6 +55,7 @@ export class Engine {
       restoreImportDue(db);
       if(!settings.singleAccount)db.query('UPDATE quality_observations SET next_at=? WHERE next_at<=?').run(started+settings.observationMinutes*60000,started);
       recalculateCycles(db,settings,started,{restart:true});
+      db.query('UPDATE accounts SET schedule_override=0,override_until=NULL WHERE schedule_override=1 AND (override_until IS NULL OR override_until<=?)').run(started);
       if(!settings.enabled)db.exec('UPDATE app_state SET paused=1');
       return appState(db).worker_epoch;
     });
@@ -86,14 +89,19 @@ export class Engine {
     const previous=this.statusForQuota(key,snapshot.quota);
     const report=snapshot.quota?.report;
     const previousRead=previous?.quotaReadAt;
-    const outdated=Number.isFinite(report?.readAt) && (report.readAt>this.now() || report.readAt<previousRead);
+    const boundary=this.db.query('SELECT used_at FROM reset_boundaries WHERE account_key=?').get(key);
+    const conflict=report && report.readAt===previousRead && previous?.quota?.report &&
+      (JSON.stringify(report.windows)!==JSON.stringify(previous.quota.report.windows) ||
+        report.resets && previous.resetCredits && report.resets.count!==previous.resetCredits.count);
+    const outdated=conflict || boundary && !(report?.readAt>boundary.used_at) || (Number.isFinite(report?.readAt) ? report.readAt>this.now() || report.readAt<previousRead
+      : Number.isFinite(previousRead) && !!report?.resets);
     let subscription=previous?.subscription;
     if(!outdated && report?.plan && Number.isFinite(report.readAt) && (!subscription || report.readAt>=subscription.readAt)){
       subscription={plan:report.plan,readAt:report.readAt,paidUntil:report.plan.trim().toLowerCase()==='free'?null:report.paidUntil??null};
     }
     const resetCredits=snapshot.login==='required'?null:report?.resets && !outdated?report.resets:previous?.resetCredits;
     this.statusByKey.set(key,{...previous,...snapshot,subscription,resetCredits,
-      quota:outdated?previous.quota:(snapshot.quota??previous?.quota),
+      quota:outdated?previous?.quota:(snapshot.quota??previous?.quota),
       quotaReadAt:outdated?previousRead:(report?.readAt??previousRead)});
     return subscription;
   }
@@ -148,7 +156,10 @@ export class Engine {
       if(!keys.length) throw Error('invalid_selection');
       const settings=getSettings(this.db);
       const now=this.now(),open=inAccountHours(settings,now);
-      if(!open && keys.some(key=>!getAccount(this.db,key)?.schedule_override))throw Error('outside_account_hours');
+      if(!open && keys.some(key=>{
+        const account=getAccount(this.db,key);
+        return !account?.schedule_override || !(account.override_until>now);
+      }))throw Error('outside_account_hours');
       if(!settings.model && this.catalog.length){
         const selected=new Set(this.db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key));
         const targets=selected.size ? this.catalog.filter(account=>selected.has(account.accountKey)) : this.catalog;
@@ -162,17 +173,20 @@ export class Engine {
         const order=new Map(this.single.rows(settings).map((row,index)=>[row.key,index]));
         keys.sort((left,right)=>(order.get(left)??Infinity)-(order.get(right)??Infinity));
       }
-      const jobIds=[];
+      const jobIds=[],batchScopes=new Map();
       for(const key of keys){
         const plan=accountPlan(this.db,key,settings);
         if(mode==='quality' && !plan.probe && !plan.candy && !plan.fingerprint)continue;
-        const shared=mergeManualJob(this.db,key,mode,requestId,now,source,plan);
+        const ordered=settings.singleAccount && source==='batch' && mode==='quality';
+        const scope=ordered?accountScope(this.db,key):null;
+        const shared=mergeManualJob(this.db,key,mode,requestId,now,source,plan,batchScopes.get(scope));
         if(mode!=='html' || shared)this.db.query(`UPDATE jobs SET state='cancelled',finished_at=? WHERE account_key=?
           AND state='queued' AND mode=? AND source='scheduled' AND job_id IS NOT ?`).run(now,key,mode==='html'?'html':'quality',shared);
         jobIds.push(shared??enqueue(this.db,{key,source,mode,requestId,dedupe:`command:${requestId}:${key}`},now,plan));
+        if(ordered)batchScopes.set(scope,jobIds.at(-1));
       }
       if(!jobIds.length)throw Error('invalid_methods');
-      return {requestId,jobIds};
+      return source==='manual' && mode!=='quality'?{requestId,jobIds,requestedItem:mode}:{requestId,jobIds};
     });
   }
 
@@ -224,7 +238,9 @@ export class Engine {
     const original=getAccount(db,job.account_key);
     const started=this.now();
     const priorObservation=db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(job.account_key);
-    const load=[...this.single.leases].filter(lease=>lease.key===job.account_key).length;
+    let hadTraffic=[...this.single.leases].some(lease=>lease.key===job.account_key);
+    const work=this.work.signal;
+    const canRecordFailure=()=>!work.aborted && (!signal.aborted || signal.reason===hoursClosed) && isCurrent(db,job,this.now(),true);
     const earlyRecovery=settings.singleAccount && job.source==='scheduled' && job.mode==='quality';
     const supportsCredentialEvidence=job.mode==='quality' && options.channel!=='bps' && account.kind==='oauth'
       && this.host.capabilities.credentialEvidence && typeof this.host.readCredentialEvidence==='function';
@@ -238,19 +254,22 @@ export class Engine {
       reserve:item=>reserveAttempt(db,job,item,this.now()),
       finishAttempt:(item,sample)=>{
         if(item==='probe' && sample.code==='budget_violation')this.probeDisabled=true;
-        const isolate=job.mode==='quality' && options.channel!=='bps' && sample.outcome==='fail' && stillCurrent();
+        const isolate=job.mode==='quality' && options.channel!=='bps' && sample.outcome==='fail' && canRecordFailure();
         withWrite(db,()=>{
           db.query('UPDATE attempts SET result=?,wire_request_count=? WHERE job_id=? AND item=?').run(sample.code==='budget_violation' ? sample.code:sample.outcome,sample.wireRequestCount ?? null,job.job_id,item);
           if(isolate)db.query("INSERT OR IGNORE INTO holds VALUES (?,'quality',?,?)").run(job.account_key,job.rule_id,this.now());
         });
         if(isolate){
-          for(const lease of this.single.leases)if(lease.key===job.account_key)lease.controller?.abort();
+          for(const lease of this.single.leases)if(lease.key===job.account_key){
+            hadTraffic=true;
+            lease.controller?.abort();
+          }
         }
       }});
     const finalCredential=initialCredential?.epoch ? await this.host.readCredentialEvidence(account).catch(()=>null):null;
     const credential=initialCredential?.epoch && finalCredential?.epoch===initialCredential.epoch ? finalCredential:null;
     return withWrite(db,()=>{
-      if(!stillCurrent()) throw Error('job_cancelled');
+      if(!(result.category==='fail' && options.channel!=='bps'?canRecordFailure():stillCurrent())) throw Error('job_cancelled');
       const finished=this.now();
       const state=appState(db);
       const settingsNow=getSettings(db);
@@ -258,7 +277,7 @@ export class Engine {
       const cycle=job.mode==='quality' && options.channel!=='bps'
          ?observeCycle(db,job.account_key,currentPlan,result,finished,original)??updateCycle(db,job,currentPlan,result,finished,original,!!priorObservation):null;
       const firstFailure=cycle && result.category==='fail' && !priorObservation && original.quality!=='degraded';
-      if(firstFailure && load>0){
+      if(firstFailure && hadTraffic){
         for(const sample of result.evidence)if(sample.outcome==='fail')sample.reviewRequired=true;
       }
       let changed=false;
@@ -342,7 +361,9 @@ export class Engine {
         const state=error.message==='job_cancelled' ? 'cancelled':'interrupted';
         const finished=this.now();
         const changed=this.db.query("UPDATE jobs SET state=?,finished_at=?,lease_until=NULL WHERE job_id=? AND state='running' AND worker_epoch=?").run(state,finished,job.job_id,this.epoch).changes;
-        if(changed && ['manual','batch'].includes(job.source) && appState(this.db).history_epoch===job.history_epoch){
+        const current=appState(this.db);
+        const cancelled=!changed && this.db.query("SELECT 1 FROM jobs WHERE job_id=? AND worker_epoch=? AND state='cancelled' AND EXISTS(SELECT 1 FROM attempts WHERE job_id=jobs.job_id) AND NOT EXISTS(SELECT 1 FROM history WHERE run_id=jobs.job_id)").get(job.job_id,this.epoch);
+        if((changed || cancelled) && ['manual','batch'].includes(job.source) && current.worker_epoch===this.epoch && current.history_epoch===job.history_epoch){
           const account=getAccount(this.db,job.account_key);
           const options=JSON.parse(job.options_json??'{}');
           const attempts=this.db.query('SELECT item,result FROM attempts WHERE job_id=? ORDER BY reserved_at').all(job.job_id);
@@ -390,6 +411,11 @@ export class Engine {
       applyAccountHours(this.db,settings,now,this.epoch);
       let available;
       if(settings.singleAccount){
+        if(this.db.query("SELECT 1 FROM route_actions WHERE status='uncertain' AND dispatch_reason='single' AND desired_on=1 LIMIT 1").get() &&
+          (this.uncertainRead==null || now<this.uncertainRead || now-this.uncertainRead>=1000)){
+          this.uncertainRead=now;
+          await this.reload();
+        }
         await reconcileDue(this,now);
         if(settings.enabled && !signal.aborted)available=await this.single.plan(now,settings,signal);
         if(signal.aborted)return;
@@ -461,6 +487,9 @@ export class Engine {
   }
 
   cancelStaleJobs(){
-    for(const [job,controller] of this.jobControllers)if(!isCurrent(this.db,job,this.now()))controller.abort();
+    const now=this.now();
+    for(const [job,controller] of this.jobControllers)if(!isCurrent(this.db,job,now)){
+      controller.abort(isCurrent(this.db,job,now,true)?hoursClosed:undefined);
+    }
   }
 }

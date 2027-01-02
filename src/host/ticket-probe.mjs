@@ -1,4 +1,4 @@
-import {detectionHeaders} from './detection-session.mjs';
+import {detectionHeaders,rememberGatewayRef} from './detection-session.mjs';
 
 function routeCookies(headers) {
   return (headers.getSetCookie?.() ?? []).map(line=>line.split(';',1)[0])
@@ -26,11 +26,13 @@ export async function probeTickets(host,account,settings,signal,stillCurrent=()=
         return unknown(`gateway_http_${response.status}`);
       }
       const payload=await response.json().catch(()=>null);
+      rememberGatewayRef(host.detectionStore,account,headers,payload);
       if(payload?.status!=='completed' || payload.error || !Array.isArray(payload.output))return unknown('incomplete_response');
       const ticket=response.headers.get('x-codex-turn-state');
       if(ticket!==null && !/^[\x21-\x7e]{1,4096}$/.test(ticket))return unknown('invalid_ticket_header');
       if(count===2){
-        const changed=ticket!==null && ticket!==baseline;
+        if(!ticket)return unknown('probe_no_second_ticket');
+        const changed=ticket!==baseline;
         return {outcome:changed?'fail':'pass',code:changed?'new_ticket':'same_ticket',gatewayRequestCount:count};
       }
       if(!ticket)return unknown('probe_no_first_ticket');

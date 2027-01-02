@@ -317,6 +317,7 @@ test('启用时段边界暂停所有检测，只恢复时段停用的账号，�
   expect(()=>engine.submit({source:'manual',mode:'html',accountKey:'A',requestId:'closed-html'})).toThrow('outside_account_hours');
   userAction(db,'A',true,getAccount(db,'A').intent_rev,'open-outside-hours',clock.now());
   await tick();expect(getAccount(db,'A')).toMatchObject({observed_on:1,schedule_override:1,schedule_suspended:0});
+  expect(getAccount(db,'A').override_until).toBe(clock.now()+23*60*60000);
   engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:'test-manual-override'});
   await tick();expect(host.calls).toEqual([['A','candy']]);
   clock.advance(23*60*60000);await tick();

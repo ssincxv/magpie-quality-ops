@@ -582,10 +582,16 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
         if(pendingQuota.has(key))return;
         playRefresh(button);
         pendingQuota.set(key,kind);syncQuota(quota,account);
+        const requested=view.data;
         try {
           const result=await api.write(`accounts/${key}/quota`,'POST',{});
           const current=view.data.accounts.find(row=>row.accountKey===key);
-          if(current){current.quota=result.quota;current.resetCredits=result.resetCredits;current.login=result.login;current.plan=result.plan;current.paidUntil=result.paidUntil;}
+          const incoming=result.quota?.report?.readAt,visible=current?.quota?.report?.readAt;
+          if(current && (requested===view.data || Number.isFinite(visible) && incoming>visible)){
+            view.quotaRevision=(view.quotaRevision??0)+1;
+            current.quota=result.quota;current.resetCredits=result.resetCredits;current.login=result.login;
+            current.plan=result.plan;current.paidUntil=result.paidUntil;
+          }
           const known=result.quota?.report?.windows.length || [result.quota?.five,result.quota?.week,result.quota?.month].some(window=>['ok','full','unlimited'].includes(window?.state));
           if(result.login==='required')quotaMessages.delete(key);
           else quotaMessages.set(key,kind==='reset' ? (result.resetRead?t("重置卡已刷新"):t("暂未读到重置卡数据")) : known ? t("查询完成") : t("Magpie 暂无有效额度读数"));

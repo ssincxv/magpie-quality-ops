@@ -153,7 +153,9 @@ export class ProbeMonitor {
     if(collision && data.dogSkipped)task.kind='dog';
     const {kind}=task;
     const deep=kind==='deep';
-    const deck=deep?questions():[shortQuestion(auto && kind==='dog'?'mix':kind,data.samples,auto)];
+    const rotation=auto?'autoRotation':'manualRotation';
+    const recent=(data[rotation]??data.samples).filter(sample=>sample.at<=started && sample.auto===auto && sample.kind!=='ciallo' && (auto || sample.kind!=='dog')).slice(0,4);
+    const deck=deep?questions():[shortQuestion(auto && kind==='dog'?'mix':kind,recent,auto)];
     if(!deep)task.kind=deck[0].kind;
     if(auto)data.lastAt=started;
     let hits=0,valid=0,replies=0,attempts=0,blocked=false;
@@ -165,16 +167,28 @@ export class ProbeMonitor {
         const status=engine.statusForQuota?.(key,snapshot.quota)??engine.statusByKey.get(key);
         if(Number.isFinite(snapshot.quota?.report?.readAt))engine.updateAccountStatus(key,snapshot);
         if(preflight(snapshot) || snapshot.providerOn===false || !quotaIsCurrent(snapshot.quota,status,engine.now()) || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
-        if(auto){
-          if(task.dogDue || kind==='dog')data.dogAt=started;
-          if(data.cialloAt==null || kind==='ciallo' || collision)data.cialloAt=started;
-          if(task.dogDue)data.dogSkipped=kind==='ciallo';
-        }
-        const sent=engine.now();
+        let sent=engine.now();
+        const onSend=()=>{sent=engine.now();};
+        const initial=engine.statusByKey.get(key);
+        const guard=()=>{
+          const latest=engine.statusByKey.get(key);
+          const reading=latest && latest!==initial?{...snapshot,...latest}:snapshot;
+          return this.current(task) && reading.quota && reading.providerOn!==false && !preflight(reading) &&
+            quotaIsCurrent(reading.quota,latest,engine.now()) && withinCap(db,key,reading.quota);
+        };
         let reply;
         attempts++;
-        try{reply=await engine.host.runPinned(account,plan,item.prompt,deep || item.answer!==undefined?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal);}
-        catch{reply={outcome:'unknown'};}
+        try{reply=await engine.host.runPinned(account,plan,item.prompt,deep || item.answer!==undefined?'只输出答案的 JSON 值，不要解释或使用 Markdown。':'',signal,{onSend,guard});}
+        catch(error){
+          if(error.message==='stale_intent'){attempts--;blocked=true;break;}
+          reply={outcome:'unknown'};
+        }
+        if(auto){
+          data.lastAt=sent;
+          if(task.dogDue || kind==='dog')data.dogAt=sent;
+          if(data.cialloAt==null || kind==='ciallo' || collision)data.cialloAt=sent;
+          if(task.dogDue)data.dogSkipped=kind==='ciallo';
+        }
         if(!this.current(task))break;
         const at=engine.now();
         task.progress++;
@@ -187,6 +201,7 @@ export class ProbeMonitor {
           }
         }else{
           data.samples.unshift({kind:item.kind,auto,at,ms:Math.max(0,at-sent),...evaluateShort(item,reply)});
+          if(item.kind!=='ciallo' && (auto || kind==='mix'))data[rotation]=[{kind:item.kind,auto,at},...recent].slice(0,4);
           data.samples.length=Math.min(sampleLimit,data.samples.length);
           const bucket=Math.floor(at/hour)*hour;
           data.trend=data.trend.filter(point=>point.at<bucket && point.at>bucket-168*hour);
@@ -205,9 +220,11 @@ export class ProbeMonitor {
       const history=historyOf(raw);
       history.unshift({at:data.statusAt,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
         sent:attempts,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:data.status==='done' && valid===deck.length});
-      const lastGood=history.find(isCompleteDeep);
+      const lastGood=history.filter(item=>item.at<=data.statusAt && isCompleteDeep(item)).sort((left,right)=>right.at-left.at)[0];
       data.deepHistory=history.slice(0,20);
       if(lastGood && !data.deepHistory.includes(lastGood))data.deepHistory[19]=lastGood;
+      const futureGood=history.find(item=>item.at>data.statusAt && isCompleteDeep(item));
+      if(futureGood && !data.deepHistory.includes(futureGood))data.deepHistory[data.deepHistory[19]===lastGood?18:19]=futureGood;
     }else data.deepHistory=historyOf(raw);
     const savedAt=engine.now();
     const currentSamples=data.samples.filter(sample=>sample.at<=savedAt);

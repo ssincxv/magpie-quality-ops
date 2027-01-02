@@ -11,8 +11,16 @@ export function inAccountHours(settings,now){
   return start<end ? clock>=start && clock<end : clock>=start || clock<end;
 }
 
+export function nextOpening(settings,now){
+  const minute=60000;
+  for(let time=now-now%minute+minute;time<=now+3*86400000;time+=minute){
+    if(inAccountHours(settings,time))return time;
+  }
+  return now;
+}
+
 export function detectionAllowed(account,settings,now,manual=false){
-  return (inAccountHours(settings,now) || !!account?.schedule_override)
+  return (inAccountHours(settings,now) || !!account?.schedule_override && (account.override_until===undefined || account.override_until>now))
     && (!account?.import_pending || account.observed_on===0)
     && (manual || (!account?.host_reserve || settings.singleAccount && account.import_pending) && !(account?.import_ready_at>now));
 }

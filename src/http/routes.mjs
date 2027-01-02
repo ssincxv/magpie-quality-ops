@@ -251,7 +251,7 @@ export function apiHandler(app,port,pageAccess) {
         const saved=command(()=>{const result=saveSettings(db,body.expectedRev,body.patch,now());if(result.settings.enabled)prunePictures(db,now());return result;});
         const current=getSettings(db);
         if(before!==appState(db).policy_rev || previous.enabled!==current.enabled)engine.configurationChanged();
-        else if(previous.ungroupedEnabled!==current.ungroupedEnabled)engine.cancelStaleJobs();
+        else if(previous.ungroupedEnabled!==current.ungroupedEnabled || previous.htmlAuto!==current.htmlAuto || previous.htmlPrompt!==current.htmlPrompt)engine.cancelStaleJobs();
         if(Object.hasOwn(body.patch,'detectionConcurrency') || Object.hasOwn(body.patch,'htmlConcurrency'))engine.fillSlots();
         return json(saved);
       }
@@ -275,7 +275,7 @@ export function apiHandler(app,port,pageAccess) {
         if(signal.aborted)return fail('plugin_paused',409);
         const subscription=engine.updateAccountStatus(account.accountKey,snapshot);
         const status=engine.statusByKey.get(account.accountKey);
-        return json({quota:status.quota??null,resetCredits:status.resetCredits??null,resetRead:!!snapshot.quota?.report?.resets,
+        return json({quota:status.quota??null,resetCredits:status.resetCredits??null,resetRead:!!status.resetCredits && status.resetCredits===snapshot.quota?.report?.resets,
           login:status.login??'unknown',plan:subscription?.plan || account.plan || null,paidUntil:subscription?.paidUntil??null});
       }
       if(segments[2]==='accounts' && segments[4]==='reset') {
@@ -298,13 +298,21 @@ export function apiHandler(app,port,pageAccess) {
           const account=await app.host.readRouting(key);
           if(engine.controller.signal.aborted)throw Error('plugin_paused');
           await app.host.useReset(account);
-          try{resetTrials(db,key,now());}catch{app.host.trialError=true;}
+          const previous=engine.statusByKey.get(key);
+          const resetAt=now();
+          db.query('INSERT INTO reset_boundaries VALUES(?,?) ON CONFLICT(account_key) DO UPDATE SET used_at=max(used_at,excluded.used_at)').run(key,resetAt);
+          engine.statusByKey.set(key,{...previous,resetCredits:null,quota:null,quotaReadAt:resetAt});
+          try{resetTrials(db,key,resetAt);}catch{app.host.trialError=true;}
           const result={code:'reset',refreshed:false};
           save(result);
           try{
             const snapshot=await app.host.refreshQuotaForDisplay(account);
             if(snapshot)engine.updateAccountStatus(key,snapshot);
-            if(snapshot?.quota?.report){result.refreshed=true;save(result);}
+            const report=snapshot?.quota?.report;
+            if(report?.readAt>resetAt && report.resets && engine.statusByKey.get(key)?.resetCredits===report.resets){
+              result.refreshed=true;
+              save(result);
+            }
           }catch{}
           return json(result);
         } catch(error) {

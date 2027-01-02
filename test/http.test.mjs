@@ -277,7 +277,7 @@ test('沙箱预检、网关密钥连接、总览和设置修订在同一条 API 
     expect(await (await call('accounts/B/quota','POST',{},headers)).json()).toMatchObject({login:'ok',resetCredits:{count:1}});
     const spent=[];
     app.host.useReset=async account=>spent.push(account.accountKey);
-    expect(await (await call('accounts/B/reset','POST',{confirmed:true,requestId:'use-while-paused'},headers)).json()).toEqual({code:'reset',refreshed:true});
+    expect(await (await call('accounts/B/reset','POST',{confirmed:true,requestId:'use-while-paused'},headers)).json()).toEqual({code:'reset',refreshed:false});
     expect(spent).toEqual(['B']);
     app.host.status.quota.week={state:'ok'};
     const eligibility=app.host.eligibility.bind(app.host);

@@ -26,7 +26,11 @@ export function openStore(path) {
           ALTER TABLE route_actions ADD COLUMN dispatch_reason TEXT;`);
       }
     });
-    db.exec(`CREATE TABLE IF NOT EXISTS warmups(
+    if(!db.query('PRAGMA table_info(accounts)').all().some(column=>column.name==='override_until'))db.exec('ALTER TABLE accounts ADD COLUMN override_until INTEGER');
+    db.exec(`CREATE TABLE IF NOT EXISTS single_standbys(scope TEXT PRIMARY KEY REFERENCES single_scope_state(scope) ON DELETE CASCADE, data TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS quota_rejections(account_key TEXT PRIMARY KEY,until_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS reset_boundaries(account_key TEXT PRIMARY KEY,used_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS warmups(
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
       enabled INTEGER NOT NULL DEFAULT 0, five_at INTEGER, week_at INTEGER, checked_at INTEGER, sent_at INTEGER, result TEXT
     ) STRICT`);
@@ -85,6 +89,9 @@ export function openStore(path) {
       scope TEXT NOT NULL
     ) STRICT`);
     db.exec('CREATE TABLE IF NOT EXISTS detection_sessions(session TEXT PRIMARY KEY,expires_at INTEGER NOT NULL) STRICT');
+    db.exec(`CREATE TABLE IF NOT EXISTS gateway_refs(
+      account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,plan TEXT,ref TEXT
+    ) STRICT`);
     withWrite(db,()=>{
       if(!db.query('PRAGMA table_info(accounts)').all().some(column=>column.name==='host_reserve')){
         db.exec('ALTER TABLE accounts ADD COLUMN host_reserve INTEGER NOT NULL DEFAULT 0 CHECK(host_reserve IN (0,1))');

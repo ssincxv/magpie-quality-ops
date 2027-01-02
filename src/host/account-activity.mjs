@@ -25,10 +25,10 @@ export function uniqueUsers(accounts,oauthOnly=false){
 export function accountActivity(routes,accounts,now){
   const identities=uniqueUsers(accounts,true),activity=new Map();
   for(const route of routes){
-    if(route.canceled)continue;
+    if(!route || route.canceled || !Array.isArray(route.tries) || !Array.isArray(route.order))continue;
     const attempt=route.tries?.at(-1);
     if(!attempt)continue;
-    const seat=route.order?.find(item=>item.id===attempt.id && item.provider==='codex' && item.kind==='account');
+    const seat=route.order.find(item=>item && item.id===attempt.id && item.provider==='codex' && item.kind==='account');
     const identity=seat?.user || seat?.who;
     const key=typeof identity==='string' && identities.get(identity.toLowerCase());
     if(!key)continue;

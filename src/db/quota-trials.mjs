@@ -15,7 +15,7 @@ const median=values=>midpoint(values.sort(ascending));
 
 function predict(point,base,history){
   const result={};
-  const similar=history.filter(item=>point.model && item.model===point.model && Math.abs(item.cache-point.cache)<=0.1);
+  const similar=history.filter(item=>point.model && item.model===point.model && Math.abs(item.cache-point.cache)<=0.1+Number.EPSILON);
   for(const metric of metrics){
     const value=point[metric];
     const forecasts={current:metric==='tokens'?Math.round(value*100/point.used):value*100/point.used};
@@ -42,11 +42,18 @@ function rollingZero(previous,record,sample,planId){
 function observe(db,sample){
   const {key,kind,resetAt,readAt,used,plan,complete}=sample;
   const id=digest(key);
-  const previous=db.query('SELECT rowid,* FROM quota_trials WHERE subject=? AND kind=? ORDER BY observed DESC LIMIT 1').get(id,kind);
+  const boundary=db.query('SELECT used_at FROM reset_boundaries WHERE account_key=?').get(key);
+  if(boundary && readAt<=boundary.used_at){
+    db.query("INSERT OR IGNORE INTO quota_trials(subject,kind,reset_at,observed,state,data) VALUES(?,?,?,?,'reset','{}')")
+      .run(id,kind,resetAt,boundary.used_at);
+    return;
+  }
+  const previous=db.query('SELECT rowid,* FROM quota_trials WHERE subject=? AND kind=? AND observed<=? ORDER BY observed DESC LIMIT 1').get(id,kind,readAt);
   if(previous && readAt<=previous.observed)return;
   let same=previous?.reset_at===resetAt;
   if(same && previous.state!=='open')return;
-  if(previous && !same && db.query('SELECT 1 FROM quota_trials WHERE subject=? AND kind=? AND reset_at=?').get(id,kind,resetAt))return;
+  if(!same && db.query(`SELECT 1 FROM quota_trials WHERE subject=? AND kind=? AND
+    (reset_at=? OR (? BETWEEN json_extract(data,'$.rollingStart') AND reset_at))`).get(id,kind,resetAt,resetAt))return;
   const planId=digest(plan??'');
   const priorRecord=previous && (same || resetAt<previous.reset_at || previous.state==='open')?JSON.parse(previous.data):null;
   if(resetAt>=priorRecord?.rollingStart && resetAt<previous.reset_at)return;
@@ -128,7 +135,7 @@ export function trialReport(db,now){
   const report={reference:'local_gateway_only',externalUsageVerified:false,unit:'percent',retentionDays:90,windows:{}};
   for(const kind of ['five','week']){
     const cycles={},groups=new Map();
-    for(const row of db.query('SELECT state,reset_at,data FROM quota_trials WHERE kind=? AND observed>=?').iterate(kind,now-90*day)){
+    for(const row of db.query('SELECT state,reset_at,data FROM quota_trials WHERE kind=? AND observed BETWEEN ? AND ?').iterate(kind,now-90*day,now)){
       const state=row.state==='open' && row.reset_at<=now?'incomplete':row.state;
       cycles[state]=(cycles[state]??0)+1;
       if(state!=='complete')continue;

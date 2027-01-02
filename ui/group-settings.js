@@ -50,10 +50,17 @@ function modelRow(root,id,view,refresh,persist,serialize){
   let signature='';
   const currentGroup=()=>view.data.groups?.find(group=>group.id===id);
   const members=()=>view.data.accounts.filter(row=>(row.groupId??'')===id);
-  function setStrengths(model,wanted){
+  function setStrengths(model,wanted,stored=false){
     const entries=members().flatMap(row=>row.models.filter(entry=>entry.id===model));
     const available=model?(entries[0]?.levels??levels).filter(level=>entries.every(entry=>entry.levels.includes(level))):[];
     strength.replaceChildren(...available.map(level=>new Option(level,level)));
+    if(stored && wanted && !available.includes(wanted)){
+      const invalid=new Option(wanted+' · '+t('强度不可用'),wanted);
+      invalid.disabled=true;
+      strength.replaceChildren(invalid,...available.map(level=>new Option(level,level)));
+      strength.value=wanted;
+      return;
+    }
     strength.value=available.includes(wanted)?wanted:available.includes('medium')?'medium':available[0]??'';
   }
   function render(force=false){
@@ -68,7 +75,7 @@ function modelRow(root,id,view,refresh,persist,serialize){
     const choices=new Set([...shared.map(entry=>entry.id),...settings.customModels,...(model?[model]:[])]);
     picker.replaceChildren(...Array.from(choices,id=>new Option(id,id)));
     picker.value=editor.value=model??'';
-    setStrengths(model,group?.effort??settings.effort);
+    setStrengths(model,group?.effort??settings.effort,true);
     probe.checked=group?.probe??settings.probe;
     candy.checked=group?.candy??settings.candy;
     fingerprint.checked=group?.fingerprint??settings.fingerprint;

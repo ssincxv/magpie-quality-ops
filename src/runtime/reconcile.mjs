@@ -28,7 +28,7 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     if(signal.aborted)return;
     const key=row.account_key;
     const prior=holdsFor(db,key);
-    if(!getSettings(db).singleAccount && row.observed_on===1 && row.manual!=='manual_on' && (prior.includes('quality') || prior.includes('baseline')) &&
+    if(!single && row.observed_on===1 && row.manual!=='manual_on' && (row.manual==='manual_off' || prior.includes('quality') || prior.includes('baseline')) &&
       !db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(key)){
       queueAction(db,{key,enabled:false,origin:'auto',ruleId:row.rule_id,revision:row.intent_rev,epoch},time);
     }
@@ -39,7 +39,7 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     const serving=single && row.observed_on===1 && !row.import_pending;
     const refresh=!!candidate || serving || prior.includes('quota') || prior.includes('limit') ||
       !!(single && engine.statusByKey.get(key)?.quota?.lastKnownFull);
-    const fastPoll=serving && engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},time,10);
+    const fastPoll=serving && (engine.single.fastPolling.has(key) || engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},time,10));
     const snapshot=await host.eligibility(account,settings.model,{refresh,quotaSince:quotaHeldSince(db,key),
       maxQuotaAge:fastPoll?5000:60000}).catch(()=>null);
     if(signal.aborted)return;
@@ -73,7 +73,10 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
       if((candidate || serving && actual.manual==='manual_on') && ready && actual.quality==='healthy' && prior.includes('limit')){
         changed=!!db.query("DELETE FROM holds WHERE account_key=? AND reason='limit'").run(key).changes || changed;
       }
-      const fast=serving && !full && engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},engine.now(),10);
+      const near= engine.single.nearLimit({key,usage_cap:readCap(db,key)?.cap??100},engine.now(),10);
+      const fast=serving && !full && (near ?? fastPoll);
+      if(fast)engine.single.fastPolling.add(key);
+      else engine.single.fastPolling.delete(key);
       const nextQuota=Math.min(time+(fast?5000:60000),...windows.filter(win=>full && win.resetAt>time).map(win=>win.resetAt));
       const holds=holdsFor(db,key);
       const plan=accountPlan(db,key,getSettings(db));

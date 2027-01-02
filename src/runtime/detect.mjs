@@ -36,16 +36,23 @@ export async function runChecks({db,host, account, settings, items, before, cont
       evidence.push({item,outcome:item==='probe'?'unknown':'unavailable',code:`${item}_unavailable`});continue;
     }
     if (!reserve(item) || signal.aborted) throw Error('job_cancelled');
+    const initial=context.latestStatus?.(snapshot.quota);
+    const guard=()=>{
+      if(!stillCurrent() || blocked())return false;
+      const latest=context.latestStatus?.(snapshot.quota);
+      if(!latest || latest===initial)return true;
+      return latest.providerOn!==false && !preflight({...snapshot,...latest,quota:latest.quota??snapshot.quota},{...context,now:now()});
+    };
     let sample;
     try {
       if(item==='fingerprint'){
-        sample=await runFingerprint({db,host,account,settings,signal,stillCurrent,recheck:async()=>{
+        sample=await runFingerprint({db,host,account,settings,signal,stillCurrent:guard,recheck:async()=>{
           snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
           return blocked();
         }});
         if(sample.outcome==='gate_closed')skipReason=sample.code;
       }else if (item==='probe') {
-        const probe=await host.probeOnce(account,settings,signal,stillCurrent);
+        const probe=await host.probeOnce(account,settings,signal,guard);
         sample={outcome:probe.outcome,code:probe.code ?? probe.outcome,wireRequestCount:probe.wireRequestCount ?? null};
         if(probe.outcome==='unknown' && probe.code==='probe_no_first_ticket') {
           if(snapshot.ticketHeaderConfigured===true)sample.code='probe_missing_after_passthrough';
@@ -57,7 +64,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
         const html=item==='html';
         const send=channel==='bps' ? host.runBpsCandy?.bind(host):host.runPinned.bind(host);
         const reply=send ? await send(account,settings,html ? settings.htmlPrompt : candyPrompt,
-          html ? '只输出可独立渲染的完整 HTML。' : '只输出最终答案数字，不要解释。',signal,html?{mode:'html'}:undefined) : {outcome:'unavailable',code:'bps_unavailable'};
+          html ? '只输出可独立渲染的完整 HTML。' : '只输出最终答案数字，不要解释。',signal,{mode:html?'html':undefined,guard}) : {outcome:'unavailable',code:'bps_unavailable'};
         if(reply.authEvidence && host.capabilities.credentialEvidence && channel==='direct' && reply.authEvidence.accountKey===account.accountKey){
           const {outcome,epoch,direct,revocationCode}=reply.authEvidence;
           authentication.push({item,outcome,epoch,direct,revocationCode});
@@ -82,7 +89,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
     finishAttempt(item,sample);
     evidence.push({item,...sample});
   }
-  const outcomes=evidence.map(sample=>sample.outcome);
+  const outcomes=evidence.map(sample=>sample.code==='known_429' && sample.outcome==='gate_closed'?'limit':sample.outcome);
   const html=items[0]==='html';
   const probeCode=evidence.find(sample=>sample.item==='probe')?.code;
   const retryProbe=context.serving && (['unknown','transport_error','request_timeout','model_unavailable','incomplete_response'].includes(probeCode) || /^gateway_http_5[0-9]{2}$/.test(probeCode));

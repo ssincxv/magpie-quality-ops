@@ -172,6 +172,13 @@ test('failed comparison storage leaves the existing estimates intact',fixture(as
   expect(gateway.trialError).toBe(true);
 }));
 
+test('回拨后独立周期可完成且不覆盖未来记录',fixture((db,add)=>{
+  add(point(0,{readAt:start+3*hour,resetAt:start+8*hour}));
+  for(const used of [0,50,100])add(point(used));
+  expect(trialReport(db,start+2*hour).windows.five.cycles).toEqual({complete:1});
+  expect(trialReport(db,start+3*hour).windows.five.cycles).toEqual({complete:1,open:1});
+}));
+
 test('freeze checkpoints, reject stale data and score against local exhaustion only',fixture((db,add)=>{
   add(point(0));add(point(10,{tokens:1200,usd:9}));add(point(13));add(point(4));
   for(const used of [25,50,75])add(point(used));

@@ -253,7 +253,7 @@ export async function runFingerprint({db,host,account,settings,signal,stillCurre
     }
     if(signal.aborted || !stillCurrent())throw Error('job_cancelled');
     if(excluded(db,expected))return {...removed,wireRequestCount};
-    const reply=await host.runPinned(account,settings,challenge.prompt,undefined,signal,{mode:'fingerprint'});
+    const reply=await host.runPinned(account,settings,challenge.prompt,undefined,signal,{mode:'fingerprint',guard:stillCurrent});
     wireRequestCount+=reply.wireRequestCount??1;
     if(reply.wireRequestCount>1)return {outcome:'unknown',code:'budget_violation',wireRequestCount};
     if(reply.outcome!=='completed')return {outcome:reply.outcome,code:reply.code,wireRequestCount};

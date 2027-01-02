@@ -2,7 +2,7 @@ import { listChatGptAccounts } from './accounts.mjs';
 import { readQuota, readQuotaCard, readHostStatus, requiredWindows } from './eligibility.mjs';
 import { createHash } from 'node:crypto';
 import { probeTickets } from './ticket-probe.mjs';
-import {isDetectionRoute,detectionHeaders} from './detection-session.mjs';
+import {isDetectionRoute,detectionHeaders,rememberGatewayRef} from './detection-session.mjs';
 import { setTicketHeader, headerState, providerFile } from './ticket-setup.mjs';
 import { readHtmlStream,responseText } from './html-stream.mjs';
 import { quotaEstimates } from './quota-estimates.mjs';
@@ -206,7 +206,9 @@ export class MagpieHost {
 
   quotaReport(path,options) {
     if (!this.pendingQuota.has(path)) {
-      const pending = this.json(path,options).finally(() => this.pendingQuota.delete(path));
+      const pending = this.json(path,options).finally(() => {
+        if(this.pendingQuota.get(path)===pending)this.pendingQuota.delete(path);
+      });
       this.pendingQuota.set(path, pending);
     }
     return this.pendingQuota.get(path);
@@ -275,6 +277,9 @@ export class MagpieHost {
     if(['no_credit','nothing_to_reset'].includes(body?.code))throw Error(body.code);
     if([401,403].includes(response.status))throw Error('quota_reset_unauthorized');
     if(!response.ok || body?.code!=='reset')throw Error('quota_reset_uncertain');
+    const refresh=new URLSearchParams({provider:account.provider,user:account.user});
+    this.pendingQuota.delete('/v1/magpie/quotas/refresh?'+refresh);
+    this.pendingQuota.delete('/v1/magpie/quotas?kept=1');
     return {code:'reset'};
   }
 
@@ -288,20 +293,25 @@ export class MagpieHost {
   }
 
   async warmup(account,model,signal,guard,onSend){
-    const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers:detectionHeaders(),
+    const headers=detectionHeaders();
+    const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers,
       body:{model:`codex/${model}`,input:'hi',max_output_tokens:16,store:false,stream:false},signal,guard,onSend,timeout:30000});
     const payload=await response.json().catch(()=>null);
+    if(response.ok)rememberGatewayRef(this.detectionStore,account,headers,payload);
     return response.ok && !payload?.error && ['completed','incomplete'].includes(payload?.status);
   }
 
-  async runPinned(account, settings, input, instructions, signal, {mode}={}) {
+  async runPinned(account, settings, input, instructions, signal, {mode,onSend,guard}={}) {
     const html=mode==='html',timeout=html?600_000:90_000;
     const deadline=html?AbortSignal.timeout(timeout):undefined;
     try{
-      const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers:{...detectionHeaders(),...(html?{Accept:'text/event-stream'}:{})},signal,timeout,deadline,
+      const headers=detectionHeaders();
+      if(html)headers.Accept='text/event-stream';
+      const response=await this.request('/v1/responses',{method:'POST',pin:account.pin,headers,signal,timeout,deadline,onSend,guard,
         body:{model:`codex/${settings.model}`,reasoning:{effort:settings.effort},input,instructions,store:false,stream:html}});
       if(html && response.ok && /(?:^|\s|;)text\/event-stream\b/i.test(response.headers.get('content-type')??''))return await readHtmlStream(response.body);
       const payload=await response.json().catch(()=>{deadline?.throwIfAborted();return null;});
+      if(response.ok && !html)rememberGatewayRef(this.detectionStore,account,headers,payload);
       const code=payload?.error?.code;
       if(response.status===429)return this.rateLimitResult(account,settings.model,payload);
       if(code==='model_not_found' || code==='model_unavailable')return {outcome:'model_unavailable',code:'model_unavailable'};

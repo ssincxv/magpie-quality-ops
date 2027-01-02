@@ -15,6 +15,12 @@ export function readProgress(db,after,requestId=null){
       if(category==='skip')result.skip+=count;
       if(category==='skip' && reason==='resting')result.resting+=count;
     }
+    if(requestId && result.finished===1 && result.total===1 && !result.stopped && !result.skip){
+      const missed=db.query(`SELECT 1 FROM commands WHERE request_id=? AND json_extract(reply_json,'$.requestedItem') IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM attempts WHERE job_id=json_extract(reply_json,'$.jobIds[0]')
+          AND item=json_extract(reply_json,'$.requestedItem'))`).get(requestId);
+      if(missed)result.skip=1;
+    }
     if(result.running===1){
       result.stage=db.query(`SELECT a.item,a.reserved_at,json_array_length(j.options_json,'$.items') AS items,
         (SELECT count(*) FROM attempts prior WHERE prior.job_id=j.job_id AND prior.result IS NOT NULL) AS completed

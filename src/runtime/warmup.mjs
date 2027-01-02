@@ -32,15 +32,17 @@ export async function warmNext(engine,signal){
   };
   if(!allowed())return;
   const snapshot=await host.eligibility(target,settings.model,{refresh:true});
+  const previous=engine.statusByKey.get(key);
   const {quota}=snapshot;
   if(!allowed() || !snapshot.providerOn || preflight(snapshot) || !Number.isFinite(quota.report?.readAt) ||
     !quotaIsCurrent(quota,engine.statusForQuota(key,quota),now()) || !withinCap(db,key,quota) || quota.report.readAt<=task.sent_at)return;
-  const due=periods.filter(([kind,flag,duration])=>{
-    const window=quota[kind];
+  const idle=(reading,[kind,flag,duration])=>{
+    const window=reading[kind];
     return settings[flag] && window?.state==='ok' && window.used===0 &&
-      Number.isFinite(window.resetAt) && Math.abs(window.resetAt-quota.report.readAt-duration)<=30000 &&
+      Number.isFinite(window.resetAt) && Math.abs(window.resetAt-reading.report.readAt-duration)<=30000 &&
       !(task[kind+'_at']>now()-duration);
-  });
+  };
+  const due=periods.filter(period=>idle(quota,period));
   if(!due.length)return;
   const stamp=now();
   const sentAt=kind=>due.some(([name])=>name===kind)?stamp:task[kind+'_at'];
@@ -48,7 +50,17 @@ export async function warmNext(engine,signal){
     WHERE account_key=? AND enabled=1 AND checked_at=? AND sent_at IS ?`).run(sentAt('five'),sentAt('week'),stamp,key,time,task.sent_at);
   if(!claimed.changes)return;
   let dispatched=false;
-  const ok=await host.warmup(target,settings.model,signal,allowed,()=>{dispatched=true;}).catch(()=>dispatched?false:null);
+  const beforeSend=()=>{
+    if(!allowed())return false;
+    if(db.query("SELECT 1 FROM holds WHERE account_key=? AND reason IN ('quota','limit') AND since_at>=?").get(key,quota.report.readAt))return false;
+    const latest=engine.statusByKey.get(key);
+    const status=latest && latest!==previous?latest:snapshot;
+    const reading=status.quota;
+    return !!status.providerOn && Number.isFinite(reading?.report?.readAt) && reading.report.readAt>=quota.report.readAt &&
+      !preflight(status) && quotaIsCurrent(reading,engine.statusForQuota(key,reading),now()) &&
+      withinCap(db,key,reading) && due.every(period=>idle(reading,period));
+  };
+  const ok=await host.warmup(target,settings.model,signal,beforeSend,()=>{dispatched=true;}).catch(()=>dispatched?false:null);
   if(ok===null){
     db.query('UPDATE warmups SET five_at=?,week_at=?,sent_at=?,result=NULL WHERE account_key=? AND sent_at=?')
       .run(task.five_at,task.week_at,task.sent_at,key,stamp);

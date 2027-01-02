@@ -32,7 +32,7 @@ export const names=localized({fingerprint:'指纹',probe:'探针',candy:'糖果'
   quota_month_full:'30 天额度用尽',
   correct:'通过',incorrect:'答错',known_baseline_missing:'缺少门票基线',probe_unavailable:'无法判定',
   ticket_header_not_exposed:'Magpie 未透传门票响应头',baseline_missing:'缺少门票基线',new_ticket:'上游返回新门票',same_ticket:'门票未变化',
-  probe_no_first_ticket:'首次请求未收到门票',invalid_ticket_header:'门票响应头无效',probe_http_429:'探针请求返回 429',
+  probe_no_second_ticket:'第二次请求未收到门票',probe_no_first_ticket:'首次请求未收到门票',invalid_ticket_header:'门票响应头无效',probe_http_429:'探针请求返回 429',
   probe_reply_header_unconfigured:'首发缺票：检测时 Codex 供应商未配置 x-codex-turn-state 透传',
   probe_missing_after_passthrough:'已配置门票响应头，首发仍未收到门票',
   probe_setup_required:'门票透传待配置，请打开插件设置',
