@@ -1029,6 +1029,12 @@ html:lang(en) #quality-ops-plugin .qo-accounts-table { --qo-estimate-column: 9.5
 #quality-ops-plugin .qo-column-sort,#quality-ops-plugin .qo-group-fold {border:0;padding:3px 0;color:inherit;background:transparent;cursor:pointer;font:inherit}
 #quality-ops-plugin .qo-group-fold {font-weight:650;margin-right:16px;overflow-wrap:anywhere}
 #quality-ops-plugin .qo-accounts-table tbody .qo-group-row {display:table-row;background:var(--qo-soft)}
+#quality-ops-plugin .qo-accounts-table[data-windowed] { overflow-anchor:none; }
+#quality-ops-plugin .qo-accounts-table tbody tr.qo-account-gap,
+#quality-ops-plugin .qo-accounts-table tbody tr.qo-account-gap > td { padding:0; border:0; background:none; pointer-events:none; }
+@container quality-ops (max-width: 1210px) {
+  #quality-ops-plugin .qo-accounts-table tbody tr.qo-account-gap { display:block; }
+}
 #quality-ops-plugin .qo-accounts-table .qo-group-row td {padding:6px 12px}
 @container quality-ops (1210px < width <= 1232px) {
   #quality-ops-plugin .qo-accounts-table .qo-account-main {

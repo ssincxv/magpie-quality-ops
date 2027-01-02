@@ -69,6 +69,48 @@ test('原生网关在单账号候补检测时等待切换，保底保护仍受�
   }
 });
 
+test('两账号复测都未判定时，原生分组请求等待耗尽接管并在确认后放行',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ops-quota-switch-'));
+  const previous=process.env.QUALITY_OPS_DATA_DIR;
+  const {db,clock,host,engine,drain}=await setup(join(directory,'quality.sqlite'));
+  const release=Promise.withResolvers(),stop=new AbortController();
+  process.env.QUALITY_OPS_DATA_DIR=directory;
+  let pending;
+  try{
+    clock.value=Date.now()-180000;
+    saveSettings(db,appState(db).config_rev,{singleAccount:true,probe:false,qualityMinutes:2,unknownRetryMinutes:1500},clock.now());
+    await drain();await drain();
+    for(const outcome of ['completed','unknown']){
+      host.textReply={outcome,text:'21'};
+      engine.submit({source:'manual',mode:'quality',accountKey:'B',requestId:crypto.randomUUID()});
+      await drain();
+    }
+    clock.advance(120000);await drain();
+    expect(db.query("SELECT account_key FROM accounts JOIN quality_cycles USING(account_key) WHERE phase='retry' AND quality='healthy' ORDER BY account_key").all().map(row=>row.account_key)).toEqual(['A','B']);
+    host.calls=[];host.writes=[];
+    host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:'full',used:100}}}:host.status;
+    host.runPinned=async row=>{host.calls.push(row.accountKey);return release.promise;};
+    clock.advance(60000);await engine.tick();
+    expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
+    let settled=false;
+    pending=onRequest({model:'group/gpt-sol'},{options:{gatewayTimeoutMs:120000},signal:stop.signal}).finally(()=>{settled=true;});
+    await Bun.sleep(120);
+    clock.value=Date.now();await engine.tick();
+    expect(host.calls).toEqual(['B']);expect(host.writes).toEqual([]);
+    expect(settled).toBe(false);
+    release.resolve({outcome:'completed',text:'21'});
+    await drain();await drain();
+    expect(host.writes).toEqual([['B',true],['A',false]]);
+    expect((await pending)?.magpie_quality_reserve).toBeUndefined();
+    expect(host.calls).toEqual(['B']);
+  }finally{
+    release.resolve({outcome:'unknown'});stop.abort();await pending;
+    if(previous===undefined)delete process.env.QUALITY_OPS_DATA_DIR;
+    else process.env.QUALITY_OPS_DATA_DIR=previous;
+    await engine.stop();db.close();rmSync(directory,{recursive:true,force:true});
+  }
+});
+
 test('原生候补等待超过 30 秒，遵守五分钟上限和客户端取消',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'ops-budget-'));
   const previous=process.env.QUALITY_OPS_DATA_DIR;

@@ -26,10 +26,10 @@ function setupStatusImages() {
   palette.hidden = true;
   root.append(palette);
   const canvas = create("canvas");
-  const context = canvas.getContext("2d");
+  const context = canvas.getContext("2d", {willReadFrequently:true});
   const glyphCanvas = create("canvas");
   glyphCanvas.width = glyphCanvas.height = glyphSize * scale;
-  const glyphContext = glyphCanvas.getContext("2d");
+  const glyphContext = glyphCanvas.getContext("2d", {willReadFrequently:true});
   const atlas = new Image();
   const cache = new Map();
   const recipes = new WeakMap();

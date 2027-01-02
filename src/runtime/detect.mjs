@@ -25,13 +25,19 @@ export async function runChecks({db,host, account, settings, items, before, cont
   let stopped=false;
   let verifyTicket=false;
   let skipReason=null;
-  for (const item of items) {
-    if (stopped) {evidence.push({item,outcome:'not_sent'});continue;}
+  const recheck=async()=>{
     if (!stillCurrent() || signal.aborted) throw Error('job_cancelled');
     snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
-    if (blocked()==='quota_unknown') snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
+    if(blocked()==='quota_unknown'){
+      if(!stillCurrent() || signal.aborted)throw Error('job_cancelled');
+      snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
+    }
     if(snapshot.quota?.report?.plan)await context.checkSubscription?.(snapshot);
-    const reason=blocked();
+    return blocked();
+  };
+  for (const item of items) {
+    if (stopped) {evidence.push({item,outcome:'not_sent'});continue;}
+    const reason=await recheck();
     if (reason) {
       skipReason=reason; stopped=true;
       const unavailable=reason==='quota_unknown' ? requiredWindowKeys(snapshot.quota).filter(key=>snapshot.quota[key]?.state==='unknown') : [];
@@ -56,11 +62,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
     let sample;
     try {
       if(item==='fingerprint'){
-        sample=await runFingerprint({db,host,account,settings,signal,onSample:context.onSample,stillCurrent:guard,recheck:async()=>{
-          snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
-          if(snapshot.quota?.report?.plan)await context.checkSubscription?.(snapshot);
-          return blocked();
-        }});
+        sample=await runFingerprint({db,host,account,settings,signal,onSample:context.onSample,stillCurrent:guard,recheck});
         if(sample.outcome==='gate_closed')skipReason=sample.code;
       }else if (item==='probe') {
         const probe=await host.probeOnce(account,settings,signal,guard);

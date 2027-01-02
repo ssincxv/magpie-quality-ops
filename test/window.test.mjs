@@ -585,13 +585,167 @@ for(const mode of ['control','gap','gapFull','delayed','restart','retry','reset'
   expect(host.calls.length).toBe(['reset','delayed','restart','exact'].includes(mode)?2:1);
 }));
 
-for(const result of ['pass','unknown'])test('唯一候补预检不确定，耗尽只紧急复核一次 '+result,()=>fixture(async({tick,submit,host,clock,active})=>{
+const longRetry={qualityMinutes:2,unknownRetryMinutes:1500,probe:false,candy:true};
+
+test('接近上限与巡检同时到期，先准备候补再巡检当前账号',()=>fixture(async({tick,submit,host,clock,active})=>{
+  await tick();await submit('B');host.calls=[];host.writes=[];
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:'ok',used:90}}}:host.status;
+  clock.advance(2*minute);await tick(1);
+  expect(host.calls).toEqual([['B','candy']]);
+  await tick(3);
+  expect(host.calls).toEqual([['B','candy'],['A','candy']]);
+  expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+},longRetry));
+
+test('当前账号慢巡检期间按时复查额度，耗尽立即由已预检账号接管',()=>fixture(async({engine,tick,submit,host,clock,active,db})=>{
+  await tick();await submit('B');host.calls=[];host.writes=[];
+  let used=90;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:used===100?'full':'ok',used}}}:host.status;
+  clock.advance(minute);await tick();
+  expect(host.calls).toEqual([['B','candy']]);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  host.runPinned=async(row,settings,input,instructions,signal)=>{
+    started.resolve(signal);
+    return release.promise;
+  };
+  try{
+    clock.advance(minute);await engine.tick();
+    const signal=await started.promise;
+    used=99;clock.advance(5000);await engine.tick();
+    expect(signal.aborted).toBe(false);expect(host.writes).toEqual([]);
+    used=100;clock.advance(4999);await engine.tick();expect(host.writes).toEqual([]);
+    clock.advance(1);await engine.tick();
+    expect(signal.aborted).toBe(true);
+    expect(active()).toContain('B');
+    expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
+  }finally{release.resolve({outcome:'completed',text:'21'});}
+  await tick(4);
+  expect(active()).toEqual(['B']);expect(host.writes).toEqual([['B',true],['A',false]]);
+  expect(db.query("SELECT 1 FROM holds WHERE account_key='A' AND reason='quota'").get()).toBeTruthy();
+},longRetry));
+
+for(const result of ['completed','unknown'])test('耗尽时沿用在途预检，等待结果再决定是否复核 '+result,()=>fixture(async({engine,tick,submit,host,clock,active,db})=>{
+  await tick();await submit('B');host.calls=[];host.writes=[];
+  let used=95;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:used===100?'full':'ok',used}}}:host.status;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  host.runPinned=async(row,settings,input,instructions,signal)=>{
+    host.calls.push(row.accountKey);started.resolve(signal);
+    return host.calls.length===1?release.promise:{outcome:'completed',text:'21'};
+  };
+  try{
+    clock.advance(minute);await engine.tick();
+    const signal=await started.promise;
+    used=100;clock.advance(5000);await engine.tick();await engine.tick();
+    expect(signal.aborted).toBe(false);expect(host.calls).toEqual(['B']);expect(host.writes).toEqual([]);
+    expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
+  }finally{release.resolve({outcome:result,text:'21'});}
+  await tick(6);
+  expect(host.calls).toEqual(result==='completed'?['B']:['B','B']);
+  expect(active()).toEqual(['B']);expect(host.writes).toEqual([['B',true],['A',false]]);
+},longRetry));
+
+test('耗尽时不能取消手动复用的在途巡检',()=>fixture(async({engine,tick,submit,host,clock,active,db})=>{
+  await tick();await submit('B');host.writes=[];
+  let used=90;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:used===100?'full':'ok',used}}}:host.status;
+  clock.advance(minute);await tick();
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  host.runPinned=async(row,settings,input,instructions,signal)=>{started.resolve(signal);return release.promise;};
+  try{
+    clock.advance(minute);await engine.tick();
+    const signal=await started.promise;
+    const {jobIds}=engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:'shared-check'});
+    expect(db.query('SELECT source,state FROM jobs WHERE job_id=?').get(jobIds[0])).toEqual({source:'scheduled',state:'running'});
+    used=100;engine.single.rejectQuota('A');await engine.tick();
+    expect(signal.aborted).toBe(false);expect(host.writes).toEqual([]);
+  }finally{release.resolve({outcome:'completed',text:'21'});}
+  await tick(5);
+  expect(db.query("SELECT state FROM jobs WHERE request_id='shared-check'").get().state).toBe('done');
+  expect(active()).toEqual(['B']);
+},longRetry));
+
+for(const disabled of ['A','B'])test('候补预检按候补自己的套餐选择检测项目，关闭检测 '+disabled,()=>fixture(async({engine,tick,submit,host,clock,active,save})=>{
+  await tick();await submit('B');host.calls=[];host.writes=[];
+  host.rows.find(row=>row.accountKey===disabled).plan='Plus';await engine.reload();
+  save({planProfiles:{plus:{model:'gpt-test',effort:'medium',probe:false,candy:false,fingerprint:false}}});
+  let used=90;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{...host.status.quota,five:{state:used===100?'full':'ok',used}}}:host.status;
+  clock.advance(minute);await tick(3);
+  expect(host.calls).toEqual(disabled==='B'?[]:[['B','candy']]);
+  expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+  used=100;clock.advance(5000);await tick(4);
+  expect(active()).toEqual(['B']);expect(host.calls).toEqual(disabled==='B'?[]:[['B','candy']]);
+},longRetry));
+
+test('核对额度时才识别候补套餐，入队前采用最新检测配置',()=>fixture(async({tick,submit,host,clock,active,save,db})=>{
+  await tick();await submit('B');host.calls=[];host.writes=[];
+  save({planProfiles:{plus:{model:'gpt-test',effort:'medium',probe:false,candy:false,fingerprint:false}}});
+  let used=90;
+  host.eligibility=async row=>({...host.status,quota:{...host.status.quota,...(row.accountKey==='A'?
+    {five:{state:used===100?'full':'ok',used}}:{report:{readAt:clock.now(),plan:'Plus'}})}});
+  clock.advance(minute);await tick(3);
+  expect(db.query("SELECT tier FROM subscriptions WHERE account_key='B'").get().tier).toBe('plus');
+  expect(host.calls).toEqual([]);expect(host.writes).toEqual([]);
+  used=100;clock.advance(5000);await tick(4);
+  expect(active()).toEqual(['B']);expect(host.calls).toEqual([]);
+},longRetry));
+
+for(const retry of ['current','standby','both','jump'])test('满血复测等待不阻断额度交接 '+retry,()=>fixture(async({db,tick,submit,host,clock,active,restart})=>{
+  await tick();await submit('B');
+  host.textReply={outcome:'unknown',code:'transport_error'};
+  if(retry!=='current')await submit('B');
+  if(retry!=='standby'){clock.advance(2*minute);await tick();}
+  const waiting=db.query("SELECT account_key,quality,next_quality FROM quality_cycles JOIN accounts USING(account_key) JOIN rules USING(account_key) WHERE phase='retry' ORDER BY account_key").all();
+  expect(waiting.map(row=>row.account_key)).toEqual(retry==='current'?['A']:retry==='standby'?['B']:['A','B']);
+  for(const row of waiting){
+    expect(row.quality).toBe('healthy');
+    expect(row.next_quality-clock.now()).toBeGreaterThan(24*60*minute);
+  }
+  host.calls=[];host.writes=[];host.textReply={outcome:'completed',text:'21'};
+  let used=retry==='jump'?100:80;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:used===100?'full':'ok',used},week:{state:'ok'}}}:host.status;
+  clock.advance(minute);await tick(1);
+  expect(host.calls).toEqual([['B','candy']]);
+  expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
+  expect(host.writes).toEqual([]);
+  if(retry!=='jump'){
+    await restart();
+    used=99;clock.advance(minute-1);await tick();
+    expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+    used=100;clock.advance(minute);
+  }
+  await tick(4);
+  expect(host.calls).toEqual([['B','candy']]);expect(active()).toEqual(['B']);
+  expect(host.writes).toEqual([['B',true],['A',false]]);
+},longRetry));
+
+test('上次交接未判定的满血账号可在新一轮检测，同轮重启不反复测',()=>fixture(async({tick,submit,host,clock,engine,db,active,restart,save})=>{
+  await tick();await submit('B');
+  host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',label:'C',observedOn:false});
+  const rows=await engine.reload();selectAccounts(db,appState(db).config_rev,['A','B','C'],rows,clock.now());
+  await submit('C');save({singleOrder:'manual',singleQueue:['A','B','C']});
+  const empty=new Set(['A']);
+  host.eligibility=async row=>empty.has(row.accountKey)?{...host.status,quota:{five:{state:'full',used:100},week:{state:'ok'}}}:host.status;
+  const checks=[];
+  host.runPinned=async row=>{
+    checks.push(row.accountKey);
+    return row.accountKey==='B' && !empty.has('C')?{outcome:'unknown'}:{outcome:'completed',text:'21'};
+  };
+  clock.advance(minute);await tick(1);await restart();await tick(6);
+  expect(active()).toEqual(['C']);expect(checks).toEqual(['B','C']);
+  empty.add('C');clock.advance(minute);await tick(6);
+  expect(checks).toEqual(['B','C','B']);expect(active()).toEqual(['B']);
+},longRetry));
+
+for(const result of ['pass','unknown'])test('唯一候补预检不确定，耗尽只紧急复核一次 '+result,()=>fixture(async({tick,submit,host,clock,active,restart})=>{
   await tick();await submit('B');host.calls.length=0;
   let used=95;
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:used===100?'full':'ok',used},week:{state:'ok'}}}:host.status;
   host.probeReply={outcome:'unknown'};clock.advance(2*minute);await tick();
   expect(host.calls).toEqual([['B','probe']]);
-  host.probeReply={outcome:result};used=100;clock.advance(minute);await tick(12);
+  await restart();expect(host.calls).toEqual([['B','probe']]);
+  host.probeReply={outcome:result};used=100;clock.advance(minute);await tick(12);await restart();
   expect(host.calls).toEqual([['B','probe'],['B','probe']]);
   expect(active()).toEqual(result==='pass'?['B']:['A']);
 }));

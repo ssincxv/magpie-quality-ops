@@ -39,6 +39,11 @@ export function openStore(path) {
       model TEXT NOT NULL, last_at INTEGER, score INTEGER, data TEXT NOT NULL CHECK(json_valid(data))
     ) STRICT`);
     db.exec(`CREATE TABLE IF NOT EXISTS single_scope_state(scope TEXT PRIMARY KEY,current_key TEXT,initial INTEGER NOT NULL DEFAULT 1) STRICT;
+      CREATE TABLE IF NOT EXISTS single_quota_retries(
+        scope TEXT NOT NULL REFERENCES single_scope_state(scope) ON DELETE CASCADE,
+        source_key TEXT NOT NULL,account_key TEXT NOT NULL,preparing INTEGER NOT NULL,
+        PRIMARY KEY(scope,account_key)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS single_failovers(
         scope TEXT PRIMARY KEY REFERENCES single_scope_state(scope) ON DELETE CASCADE,
         source_key TEXT NOT NULL, started INTEGER NOT NULL, verified_key TEXT, config_rev INTEGER, intent_rev INTEGER

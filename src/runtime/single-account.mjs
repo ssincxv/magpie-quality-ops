@@ -11,6 +11,7 @@ const minute=60000;
 const preparationMargin=20;
 const names=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
 const pending=(db,key)=>db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('queued','prepared','sent','uncertain')").get(key);
+const hasChecks=plan=>plan.probe || plan.candy || plan.fingerprint;
 
 export class SingleAccount {
   constructor(engine){
@@ -133,6 +134,10 @@ export class SingleAccount {
     return row.quality==='healthy' && !row.import_pending && row.phase==='healthy' && row.finished_at!=null;
   }
 
+  retained(row){
+    return row.quality==='healthy' && !row.import_pending && row.phase==='retry' && row.finished_at!=null;
+  }
+
   serviceReady(row,held){
     return row.observed_on===1 && row.next_at==null && row.quality==='healthy' && !row.import_pending && row.manual!=='manual_off' &&
       row.owner!=='uncertain' && !held.length && !this.blocked(row.key);
@@ -164,6 +169,10 @@ export class SingleAccount {
 
   beginFailover(scope,key){
     const ready=this.standby(scope,key,this.engine.now());
+    const stopped=this.db.query(`UPDATE jobs SET state='cancelled',finished_at=?,lease_until=NULL
+      WHERE account_key=? AND state='running' AND source='scheduled' AND mode='quality'
+      AND request_id IS NULL AND worker_epoch=?`).run(this.engine.now(),key,this.engine.epoch);
+    if(stopped.changes)this.engine.cancelStaleJobs();
     this.clearStandby(scope);
     this.db.query(`INSERT INTO single_failovers(scope,source_key,started) VALUES (?,?,1)
       ON CONFLICT(scope) DO UPDATE SET source_key=excluded.source_key,started=1,
@@ -226,6 +235,13 @@ export class SingleAccount {
       if(job.source==='manual' && !current)this.choose(scope,key);
       return;
     }
+    if(job.dedupe_key.startsWith('single:quota:') && ['unknown','skip'].includes(result.category)){
+      const standby=this.standbys.get(scope);
+      const source=standby?.jobId===job.job_id?standby.source:
+        this.db.query('SELECT source_key FROM single_failovers WHERE scope=? AND started=1').get(scope)?.source_key;
+      if(source)this.db.query('INSERT OR REPLACE INTO single_quota_retries VALUES(?,?,?,?)')
+        .run(scope,source,key,Number(job.dedupe_key.startsWith('single:quota:prepare:')));
+    }
     if(this.current(scope)===key){
       const row=this.rows(getSettings(this.db)).find(item=>item.key===key);
       if(row?.observed_on && (held.includes('quota') || this.exhausted(key))){
@@ -260,15 +276,20 @@ export class SingleAccount {
     this.standbys.set(scope,{source,key:row.key,revision,jobId});
   }
 
-  async recover(scope,rows,preferred,settings,signal,busy,prepareDue=null){
+  async recover(scope,rows,preferred,settings,signal,busy,{due,preparing=false,source}){
     const {db,engine}=this;
     const {routing_rev:revision}=appState(db);
-    const candidates=rows.filter(row=>(this.healthy(row) || prepareDue && !row.import_pending && (row.phase==null || row.quality==='degraded') && prepareDue(row)) &&
-      (!prepareDue || !row.observed_on && !pending(db,row.key)) && row.next_at==null && row.manual!=='manual_off' &&
+    const attempted=source?new Set(db.query('SELECT account_key FROM single_quota_retries WHERE scope=? AND source_key=?').all(scope,source).map(row=>row.account_key)):null;
+    const eligible=row=>{
+      if(this.healthy(row))return true;
+      if(source && row.key!==source && this.retained(row))return !attempted.has(row.key) || due(row);
+      return preparing && !row.import_pending && (row.phase==null || row.quality==='degraded') && due(row);
+    };
+    const candidates=rows.filter(row=>eligible(row) &&
+      (!preparing || !row.observed_on && !pending(db,row.key)) && row.next_at==null && row.manual!=='manual_off' &&
       row.owner!=='uncertain' && holdsFor(db,row.key).every(reason=>reason==='quota' || reason==='limit' ||
-        prepareDue && row.quality==='degraded' && reason==='quality'));
+        preparing && row.quality==='degraded' && reason==='quality'));
     const previous=this.scans.get(scope);
-    const preparing=!!prepareDue;
     const scan=previous?.revision===revision && previous.preparing===preparing?previous:{revision,preparing,checked:new Set()};
     this.scans.set(scope,scan);
     const verified=!preferred && db.query('SELECT verified_key FROM single_failovers WHERE scope=? AND started=1').get(scope)?.verified_key;
@@ -284,6 +305,8 @@ export class SingleAccount {
       if(this.recentlyRejected(key) || !detectionAllowed(row,settings,time,!!row.host_reserve))continue;
       const wait=this.retry.get(key);
       if(scan.checked.has(key) || wait?.revision===revision && wait.until>time && row.quota_check_at!=null && (!wait.prepareOnly || preparing))continue;
+      const mustTest=preparing || this.retained(row);
+      if(mustTest && !hasChecks(accountPlan(db,key,settings)))continue;
       if(db.query("SELECT 1 FROM route_actions WHERE account_key=? AND status IN ('refused','conflict') AND created_at>?").get(key,time-5000))continue;
       if(budget--<=0)return true;
       let outcome;
@@ -297,6 +320,8 @@ export class SingleAccount {
       scan.checked.add(key);
       if(outcome==='ready'){
         this.retry.delete(key);
+        const canTest=hasChecks(accountPlan(db,key,settings));
+        if(mustTest && !canTest)continue;
         if(preparing){
           if(this.nearLimit(row,engine.now(),5)){
             this.retry.set(key,{revision,until:engine.now()+minute,prepareOnly:true});
@@ -305,12 +330,9 @@ export class SingleAccount {
           this.prepare(scope,preferred.key,row,engine.now(),revision);
           return true;
         }
-        if(needsFailoverCheck(db,scope,row.key,engine.now())){
-          const plan=accountPlan(db,key,settings);
-          if(plan.probe || plan.candy || plan.fingerprint){
-            this.enqueueTest(row,engine.now(),true);
-            return true;
-          }
+        if(canTest && (mustTest || needsFailoverCheck(db,scope,key,engine.now()))){
+          this.enqueueTest(row,engine.now(),true);
+          return true;
         }
         if(row.observed_on===1 || this.route(row,true,engine.now())){
           this.scans.delete(scope);
@@ -361,8 +383,7 @@ export class SingleAccount {
         detectionAllowed(row,settings,time,currentCandidate || row.host_reserve && this.healthy(row)) && !this.blocked(row.key);
     };
     const due=row=>{
-      const plan=accountPlan(db,row.key,settings);
-      if(!(plan.probe || plan.candy || plan.fingerprint))return false;
+      if(!hasChecks(accountPlan(db,row.key,settings)))return false;
       if(row.next_at!==null)return row.next_at<=time;
       if(row.phase==null && !row.import_pending && row.quality!=='degraded')return true;
       if(row.quality!=='degraded' && held(row.key).includes('limit'))return row.phase!=='retry' || row.next_quality<=time;
@@ -423,7 +444,9 @@ export class SingleAccount {
         if(this.blocked(current.key))this.retry.set(current.key,{revision:appState(db).routing_rev,until:current.quota_check_at??time+minute});
         this.choose(scope,null);current=null;key=null;
       }
-      const failoverSource=db.query('SELECT source_key FROM single_failovers WHERE scope=? AND started IN (1,2,3)').get(scope)?.source_key;
+      const failover=db.query('SELECT source_key,started FROM single_failovers WHERE scope=? AND started IN (1,2,3)').get(scope);
+      const failoverSource=failover?.source_key;
+      const source=failover?.started===1?failoverSource:null;
       const confirmed=current?.observed_on===1 && this.serviceReady(current,held(key)) && !pending(db,key);
       const observedOthers=scopeRows.filter(row=>row.observed_on===1 && row.key!==key && (confirmed || row.key!==failoverSource));
       if(observedOthers.length){
@@ -437,32 +460,30 @@ export class SingleAccount {
       }
       if(current && current.observed_on===1){
         this.db.query('DELETE FROM single_failovers WHERE scope=?').run(scope);
-        const near=this.healthy(current) && this.nearLimit(current,time);
+        const near=confirmed?this.nearLimit(current,time):null;
         if(near===false)this.clearStandby(scope);
+        if(confirmed)db.query('DELETE FROM single_quota_retries WHERE scope=? AND (source_key<>? OR ?)').run(scope,key,Number(near===false));
         const standby=near && this.standby(scope,key,time);
         const prepare=near && !standby;
         if(!prepare)this.scans.delete(scope);
+        else if(!routePending(scope)){
+          const busy=()=>routePending(scope)||jobPending(scope);
+          if(await this.recover(scope,scopeRows,current,settings,signal,busy,{due,preparing:true,source:key}))continue;
+          if(stale() || busy() || this.current(scope)!==key)continue;
+          heldCache.clear();
+          const retry=scopeRows.find(row=>retryable(row) && due(row));
+          if(retry){this.prepare(scope,key,retry,engine.now(),revision);continue;}
+        }
         if(!(settings.monitorEnabled && this.healthy(current)) && allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
         else {
           const first=scopeRows.find(row=>row.import_pending && row.key!==key && allowed(row) && due(row) && !pending(db,row.key));
           if(first)this.enqueueTest(first,time);
-          else if(prepare && !routePending(scope)){
-            const plan=accountPlan(db,key,settings);
-            if(plan.probe || plan.candy || plan.fingerprint){
-              const busy=()=>routePending(scope)||jobPending(scope);
-              if(await this.recover(scope,scopeRows,current,settings,signal,busy,due))continue;
-              if(stale() || busy() || this.current(scope)!==key)continue;
-              heldCache.clear();
-              const retry=scopeRows.find(row=>retryable(row) && due(row));
-              if(retry)this.prepare(scope,key,retry,engine.now(),revision);
-            }
-          }
         }
         continue;
       }
       if(routePending(scope))continue;
       const busy=()=>routePending(scope)||jobPending(scope);
-      if(await this.recover(scope,scopeRows,current,settings,signal,busy)){
+      if(await this.recover(scope,scopeRows,current,settings,signal,busy,{due,source})){
         checking.add(scope);
         continue;
       }
@@ -481,22 +502,20 @@ export class SingleAccount {
           selected=true;break;
         }
       }
-      if(!selected && db.query('SELECT 1 FROM single_failovers WHERE scope=? AND started=1').get(scope)){
+      if(!selected && source){
         const retry=scopeRows.find(row=>retryable(row) &&
-          db.query(`SELECT dedupe_key FROM jobs WHERE account_key=? AND mode='quality'
-            ORDER BY rowid DESC LIMIT 1`).get(row.key)?.dedupe_key.startsWith('single:quota:prepare:'));
+          db.query('SELECT 1 FROM single_quota_retries WHERE scope=? AND source_key=? AND account_key=? AND preparing=1').get(scope,source,row.key) &&
+          hasChecks(accountPlan(db,row.key,settings)));
         if(retry){
-          const plan=accountPlan(db,retry.key,settings);
-          if(plan.probe || plan.candy || plan.fingerprint){
-            this.choose(scope,retry.key);
-            this.enqueueTest(retry,time,true);
-            selected=true;
-          }
+          this.choose(scope,retry.key);
+          this.enqueueTest(retry,time,true);
+          selected=true;
         }
       }
       const retryPending=scopeRows.some(row=>{
         const wait=this.retry.get(row.key);
-        return wait?.unknown && wait.revision===revision && wait.until>engine.now() && row.manual!=='manual_off' && this.healthy(row);
+        return wait?.unknown && wait.revision===revision && wait.until>engine.now() && row.manual!=='manual_off' &&
+          (this.healthy(row) || source && this.retained(row));
       });
       if(selected)checking.add(scope);
       else{

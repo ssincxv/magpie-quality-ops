@@ -186,12 +186,13 @@ export function settingsPanel(view,refresh) {
   });
   for(const name of ['qualityPeriod','htmlPeriod','restEnabled','htmlAuto']) fields[name].addEventListener('change',sync);
   function render(){
-    renderGroups();
-    master.checked=view.data.settings.enabled;
+    if(view.page==='settings')renderGroups();
+    if(master.checked!==view.data.settings.enabled)master.checked=view.data.settings.enabled;
     if(!master.hasAttribute('data-initialized')){master.disabled=false;master.dataset.initialized='';}
-    document.querySelector('[data-master-label]').textContent=master.checked?t("已开启"):t("已暂停");
-    syncSetupButtons();
+    const label=document.querySelector('[data-master-label]'),text=master.checked?t("已开启"):t("已暂停");
+    if(label.textContent!==text)label.textContent=text;
     if(renderedRevision===view.data.configRev) return;
+    syncSetupButtons();
     renderedRevision=view.data.configRev;
     const settings=view.data.settings;
     if(document.activeElement!==font)font.value=settings.fontFamily??'';

@@ -22,8 +22,9 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
           OR EXISTS(SELECT 1 FROM quality_cycles c WHERE c.account_key=a.account_key AND c.phase='retry')) END)
     AND a.host_reserve=0
     AND (quota_check_at IS NULL OR quota_check_at<=? OR limit_check_at<=?) AND NOT EXISTS
-    (SELECT 1 FROM jobs j WHERE j.account_key=a.account_key AND j.state='running')
-    ORDER BY CASE WHEN a.account_key IN (SELECT current_key FROM single_scope_state WHERE current_key IS NOT NULL) THEN 0 ELSE 1 END,COALESCE(quota_check_at,0),a.account_key LIMIT 2`).all(+single,waitingScope,waitingScope,time,time);
+    (SELECT 1 FROM jobs j WHERE j.account_key=a.account_key AND j.state='running'
+      AND NOT (? AND a.observed_on=1 AND a.quality='healthy' AND j.mode='quality' AND j.source='scheduled' AND j.request_id IS NULL))
+    ORDER BY CASE WHEN a.account_key IN (SELECT current_key FROM single_scope_state WHERE current_key IS NOT NULL) THEN 0 ELSE 1 END,COALESCE(quota_check_at,0),a.account_key LIMIT 2`).all(+single,waitingScope,waitingScope,time,time,+single);
   for(const row of due) {
     if(signal.aborted)return;
     const key=row.account_key;
@@ -51,8 +52,10 @@ export async function reconcileDue(engine,time,{candidate=null,waitingScope=null
     const outcome=withWrite(db,()=>{
       const actual=getAccount(db,key), rule=getRule(db,key), current=appState(db);
       if(current.paused || current.worker_epoch!==epoch || current.policy_rev!==state.policy_rev || !rule?.selected || rule.rule_rev!==row.rule_rev ||
-        !actual?.present || actual.intent_rev!==row.intent_rev || actual.risk_rev!==row.risk_rev ||
-        db.query("SELECT 1 FROM jobs WHERE account_key=? AND mode='quality' AND state='running'").get(key))return;
+        !actual?.present || actual.intent_rev!==row.intent_rev || actual.risk_rev!==row.risk_rev)return;
+      const running=db.query("SELECT source,request_id FROM jobs WHERE account_key=? AND mode='quality' AND state='running'").get(key);
+      if(running && (candidate || !serving || !engine.single.isCurrent(key) || actual.quality!=='healthy' ||
+        running.source!=='scheduled' || running.request_id!==null))return;
       const readAt=snapshot.quota?.report?.readAt;
       if(Number.isFinite(readAt) && (readAt>engine.now() || readAt<engine.statusForQuota(key,snapshot.quota)?.quotaReadAt)){
         db.query('UPDATE accounts SET quota_check_at=?,limit_check_at=CASE WHEN limit_check_at<=? THEN ? ELSE limit_check_at END WHERE account_key=?').run(time+5000,time,time+5000,key);

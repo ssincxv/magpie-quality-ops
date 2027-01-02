@@ -51,27 +51,26 @@ const connect=async()=>{
 pairSubmit.onclick=connect;
 pairInput.onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();void connect();}};
 
-let serial=0, applied=0, lastAccountState='',displayTimeZone;
+let serial=0, applied=0, displayTimeZone,displayFont;
 async function refresh() {
   const sequence=++serial,quotaRevision=view.quotaRevision;
   const data=await api.get('overview');
   if(sequence<=applied || quotaRevision!==view.quotaRevision)return;
   applied=sequence;
   const family=data.settings.fontFamily;
-  if(family)root.style.setProperty('--qo-user-font','"'+CSS.escape(family)+'",');
-  else root.style.removeProperty('--qo-user-font');
+  if(family!==displayFont){
+    displayFont=family;
+    if(family)root.style.setProperty('--qo-user-font','"'+CSS.escape(family)+'",');
+    else root.style.removeProperty('--qo-user-font');
+  }
   const languageChanged=setLanguage(data.settings.language);
   if(languageChanged)try{localStorage.setItem('quality-ops-language',data.settings.language)}catch{}
   const zoneChanged=data.settings.timeZone!==displayTimeZone;
   if(zoneChanged){displayTimeZone=data.settings.timeZone;setDisplayTimeZone(displayTimeZone);}
   view.data=data;settings.render();
-  root.querySelector('[data-host-status]').textContent=data.online?'':t("网关未连接");
-  const stableRows=data.accounts.map(({concurrency,...account})=>({
-    ...account,limit:concurrency?.limit,override:concurrency?.override
-  }));
-  const digest=JSON.stringify([data.configRev,stableRows,data.online,data.nextQualityAt,data.lastScheduled,data.singleCurrentKey,data.singleQueue,data.singleCurrents,data.singleQueues,data.settings.language]);
-  if(digest!==lastAccountState){accounts.render();lastAccountState=digest;}
-  else if(view.page==='accounts' && !view.detail)accounts.updateCountdowns();
+  const status=root.querySelector('[data-host-status]'),message=data.online?'':t("网关未连接");
+  if(status.textContent!==message)status.textContent=message;
+  if(view.page==='accounts' && !view.detail)accounts.refresh();
   if(view.page==='history') await history.render();
   if(view.page==='accounts' && view.detail) await detail.render();
   if(zoneChanged || languageChanged)await gallery.refresh();
@@ -145,11 +144,13 @@ async function pollGateway(){
 }
 back.onclick=()=>{
   view.detail=null;accountDetail.hidden=true;overview.hidden=false;
+  accounts.refresh();
   void pollGateway();
   if(!listPosition)return;
   const {left,top,key}=listPosition;listPosition=null;
-  overview.querySelector(`[data-account="${CSS.escape(key)}"] [data-open-account]`)?.focus({preventScroll:true});
   window.scrollTo({left,top,behavior:'instant'});
+  accounts.scroll();
+  overview.querySelector(`[data-account="${CSS.escape(key)}"] [data-open-account]`)?.focus({preventScroll:true});
 };
 const sources=root.querySelector('[data-history-source]');
 const sourceLinks=root.querySelector('[data-source-links]');
@@ -199,7 +200,14 @@ for(const button of root.querySelectorAll('[data-page]')) button.onclick=invoke(
   void pollGateway();
   for(const panel of root.querySelectorAll('[data-panel]'))panel.hidden=panel.dataset.panel!==view.page;
   for(const tab of root.querySelectorAll('[data-page]')){if(tab===button)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');}
-  if(view.page==='settings') await settings.load();
+  if(view.page==='settings'){
+    if(view.data)settings.render();
+    await settings.load();
+  }
+  if(view.page==='accounts' && !view.detail && view.data){
+    accounts.refresh();
+    accounts.scroll();
+  }
   await refresh();
 });
 const dialog=root.querySelector('[data-confirm]');let cleanup;
@@ -215,7 +223,7 @@ dialog.querySelector('[value=confirm]').onclick=invoke(async()=>{
     await api.write('clear','POST',{kind,confirmed:true});
     for(const [id,entry] of notices)if(entry.kind===kind)dismiss(id);
   }
-  if(kind==='cache' || kind==='image'){gallery.clearCache();lastAccountState='';}
+  if(kind==='cache' || kind==='image')gallery.clearCache();
   await refresh();await gallery.refresh();notify(t("清理完成。"));
 });
 window.addEventListener('keydown',()=>root.setAttribute('data-keyboard',''));window.addEventListener('pointerdown',()=>root.removeAttribute('data-keyboard'));

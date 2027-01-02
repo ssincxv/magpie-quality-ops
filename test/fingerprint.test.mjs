@@ -126,6 +126,31 @@ test('同账号串行采样，遇到阻塞和限流停止',async()=>{
   expect(await runFingerprint(options)).toMatchObject({outcome:'unknown',wireRequestCount:0});
 });
 
+for(const state of ['ok','full','unknown'])test('指纹采样中额度过期先刷新，仍不合格则停止 '+state,async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  const engine=new Engine(db,host,{now:clock.now});
+  try{
+    host.rows[0].models[0].id='gpt-6-luna';
+    await engine.reload();
+    saveSettings(db,1,{model:'gpt-6-luna',effort:'medium',probe:false,candy:false,fingerprint:true},clock.now());
+    let readAt=clock.now(),refreshes=0;
+    host.eligibility=async(row,model,{refresh})=>{
+      if(refresh){refreshes++;readAt=clock.now();}
+      const expired=clock.now()-readAt>60000;
+      return {...host.status,quota:{five:{state:expired?'unknown':refreshes?state:'ok'},week:{state:'ok'},report:{readAt}}};
+    };
+    const send=host.runPinned.bind(host);
+    host.runPinned=async(...args)=>{clock.advance(31000);return send(...args);};
+    engine.submit({source:'manual',mode:'fingerprint',accountKey:'A',requestId:'quota'});
+    engine.fillSlots();await Promise.all(engine.running);
+    expect(refreshes).toBe(1);
+    expect(host.calls).toEqual(Array(state==='ok'?3:2).fill(['A','fingerprint']));
+    const [sample]=JSON.parse(db.query('SELECT evidence_json FROM history').get().evidence_json);
+    expect(sample.wireRequestCount).toBe(host.calls.length);
+    if(state!=='ok')expect(sample).toMatchObject({outcome:'gate_closed',code:state==='full'?'quota5h_full':'quota_unknown'});
+  }finally{await engine.stop();db.close();}
+});
+
 test('套餐指纹巡检使用套餐模型作为期望值',async()=>{
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
   host.rows[0].plan='Pro 500';
