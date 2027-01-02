@@ -16,16 +16,17 @@ export async function probeTickets(host,account,settings,signal,stillCurrent=()=
       if(signal?.aborted || !stillCurrent())return unknown('interrupted');
       const response=await host.request('/v1/responses',{method:'POST',pin:account.pin,signal,timeout:45000,headers,body,
         guard:()=>!signal?.aborted && stillCurrent(),onSend:()=>{count++;}});
+      const payload=await response.json().catch(()=>null);
+      if(response.status!==429 && ['model_not_found','model_unavailable'].includes(payload?.error?.code)){
+        return {outcome:'model_unavailable',code:'model_unavailable',gatewayRequestCount:count};
+      }
       if(response.status!==200){
         if(response.status===429){
-          const payload=await response.json().catch(()=>null);
           const limited=await host.rateLimitResult(account,settings.model,payload);
           return limited.outcome==='limit'?{...limited,gatewayRequestCount:count}:unknown('probe_http_429');
         }
-        await response.body?.cancel();
         return unknown(`gateway_http_${response.status}`);
       }
-      const payload=await response.json().catch(()=>null);
       rememberGatewayRef(host.detectionStore,account,headers,payload);
       if(payload?.status!=='completed' || payload.error || !Array.isArray(payload.output))return unknown('incomplete_response');
       const ticket=response.headers.get('x-codex-turn-state');

@@ -218,6 +218,25 @@
           <div class="qo-round-wheel" data-round-wheel><input type="number" class="qo-round-input" name="cialloSeconds" id="qo-ciallo-seconds" min="60" max="86400" value="3600" required></div>
         </div>
         </div>
+        <details class="qo-profiles" data-profiles>
+          <summary class="cursor-interaction">按套餐设置检测</summary>
+          <p class="qo-field-hint">仅覆盖检测模型、推理强度和检测项目。未设置的套餐沿用原配置。</p>
+          <div class="qo-profile-grid">
+            <label class="qo-field"><span>配置范围</span><select class="qo-input qo-picker" data-profile-scope></select></label>
+            <label class="qo-field"><span>订阅套餐</span><input class="qo-input" data-tier list="qo-tiers" autocomplete="off" maxlength="128" placeholder="输入套餐名称"></label>
+            <datalist id="qo-tiers"></datalist>
+            <label class="qo-field"><span>检测模型</span><select class="qo-input qo-picker" data-profile-model></select></label>
+            <label class="qo-field"><span>推理强度</span><select class="qo-input qo-picker" data-profile-effort></select></label>
+          </div>
+          <fieldset class="qo-methods"><legend>检测项目</legend>
+            <label class="qo-option"><input type="checkbox" data-method="probe"><b>Codex 门票探针</b></label>
+            <label class="qo-option"><input type="checkbox" data-method="candy"><b>糖果题检测</b></label>
+            <label class="qo-option"><input type="checkbox" data-method="fingerprint"><b>指纹检测</b></label>
+          </fieldset>
+          <p role="status" class="qo-field-hint" data-profile-status></p>
+          <div class="qo-profile-actions"><button type="button" class="qo-button" data-profile-save>保存套餐配置</button>
+            <button type="button" class="qo-button" data-profile-clear>恢复继承</button></div>
+        </details>
         <div data-regular-options>
         <div data-group-rows></div><template data-group-row-template><div class="qo-group-plan"><div class="qo-fields qo-model-fields"><div class="qo-field qo-scope"><span>分组自动检测</span><label class="qo-group-auto" title="只控制本组的自动检测，不影响手动检测"><input class="qo-toggle" role="switch" type="checkbox" name="groupEnabled" aria-label="自动检测" checked><strong data-group-name-label></strong></label></div>
           <div class="qo-field">
@@ -410,7 +429,7 @@
           </span>
           <div class="qo-about-info">
             <strong>当前版本</strong>
-            <span class="qo-version">v0.1.37</span>
+            <span class="qo-version">v0.1.38</span>
             <p class="qo-field-hint" data-update-status role="status" hidden></p>
           </div>
           <button type="button" class="qo-button cursor-interaction" data-update><span class="qo-refresh-glyph" aria-hidden="true"></span>检查更新</button>

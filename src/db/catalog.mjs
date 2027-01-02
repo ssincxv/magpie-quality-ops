@@ -1,6 +1,6 @@
-import { defaults, defaultRepository, validateSettings, suggestedModel } from '../domain/settings.mjs';
+import { defaults, defaultRepository, validateSettings, suggestedModel, tierKey } from '../domain/settings.mjs';
 import { withWrite } from './open.mjs';
-import { accountPlan,qualityAccountKeys } from './groups.mjs';
+import { accountPlan,qualityAccountKeys,rememberSubscription } from './groups.mjs';
 import { inAccountHours,nextOpening } from '../domain/account-schedule.mjs';
 import {cycleSettings,recalculateCycles,restSteps} from './quality-cycle.mjs';
 
@@ -15,7 +15,7 @@ export const getSettings = db => {
 export const getAccount = (db,key) => db.query('SELECT * FROM accounts WHERE account_key=?').get(key);
 export const getRule = (db,key) => db.query('SELECT * FROM rules WHERE account_key=?').get(key);
 
-export function syncAccounts(db, rows, instance, protectedRouting = new Set(), now=null) {
+export function syncAccounts(db, rows, instance, protectedRouting = new Set(), now=null, changedPlans=null) {
   return withWrite(db, () => {
     const settings=now===null?null:getSettings(db);
     const closed=settings && !inAccountHours(settings,now);
@@ -31,8 +31,8 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
       .get(enabled[0].accountKey,instance,instance)?.account_key:null;
     const remaining=new Map();
     for(const account of db.query(`SELECT a.account_key,a.kind,a.label,a.observed_on,a.host_reserve,a.manual,
-      a.import_ready_at,a.import_pending,g.account_key AS linked,g.plan
-      FROM accounts a LEFT JOIN gateway_refs g USING(account_key) WHERE a.host_instance=? AND a.present=1`).iterate(instance)){
+      a.import_ready_at,a.import_pending,g.account_key AS linked,g.plan,s.tier
+      FROM accounts a LEFT JOIN gateway_refs g USING(account_key) LEFT JOIN subscriptions s USING(account_key) WHERE a.host_instance=? AND a.present=1`).iterate(instance)){
       remaining.set(account.account_key,account);
     }
     const externalChange=db.query(`UPDATE accounts SET intent_rev=intent_rev+1,owner=?,manual=?,override_risk_rev=NULL,
@@ -67,6 +67,10 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
         save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',readyAt,Number(readyAt!==null));
       }
       if(row.kind==='oauth' && (prior?.linked==null || prior.plan!==(row.plan??null)))syncRef.run(row.accountKey,row.plan??null);
+      if(row.kind==='oauth' && (prior?.plan!==(row.plan??null) || !prior?.tier && row.plan)){
+        if(prior?.tier && row.plan && prior.tier!==tierKey(row.plan))changedPlans?.set(row.accountKey,row);
+        rememberSubscription(db,row.accountKey,row.plan,false,now);
+      }
       if(!!current?.host_reserve!==reserve)db.query('UPDATE accounts SET host_reserve=? WHERE account_key=?').run(Number(reserve),row.accountKey);
       return observedOn===row.observedOn?row:{...row,observedOn};
     });
@@ -154,7 +158,7 @@ export function saveSettings(db, revision, patch, now=Date.now()) {
         UPDATE accounts SET quota_check_at=NULL WHERE account_key IN (SELECT account_key FROM single_scope_parked);`);
       if(settings.singleAccount)db.exec('DELETE FROM single_scope_parked');
     }
-    const resetQuality=changed.some(field=>['enabled','singleAccount','qualityMinutes'].includes(field));
+    const resetQuality=changed.some(field=>['enabled','singleAccount','qualityMinutes','planProfiles'].includes(field));
     if(methodsChanged){
       db.exec(`UPDATE rules SET rule_rev=rule_rev+1,count401=0,revoked_epoch=NULL WHERE selected=1 AND account_key NOT IN (SELECT account_key FROM group_members);
         UPDATE jobs SET state='cancelled' WHERE state='queued' AND mode='quality' AND account_key NOT IN (SELECT account_key FROM group_members)`);

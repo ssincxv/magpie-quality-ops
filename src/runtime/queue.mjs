@@ -39,7 +39,7 @@ export function enqueue(db, {key,source,mode,dedupe,requestId=null,recovery}, no
   if (previous) return previous.job_id;
   const id=crypto.randomUUID();
   db.query(`INSERT INTO jobs(job_id,account_key,rule_id,request_id,dedupe_key,source,mode,state,config_rev,policy_rev,rule_rev,intent_rev,history_epoch,image_epoch,options_json,due_at)
-    VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)`).run(id,key,rule?.rule_id ?? null,requestId,dedupe,source,mode === 'html' ? 'html':'quality',state.config_rev,state.policy_rev,rule?.rule_rev ?? null,account.intent_rev,state.history_epoch,state.image_epoch,JSON.stringify({items:requested,model:settings.model,effort:settings.effort,recovery}),now);
+    VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)`).run(id,key,rule?.rule_id ?? null,requestId,dedupe,source,mode === 'html' ? 'html':'quality',state.config_rev,state.policy_rev,rule?.rule_rev ?? null,account.intent_rev,state.history_epoch,state.image_epoch,JSON.stringify({items:requested,requestedMode:mode,plan:settings.subscriptionPlan,model:settings.model,effort:settings.effort,recovery}),now);
   return id;
 }
 
@@ -87,8 +87,8 @@ export function mergeManualJob(db,key,item,requestId,now,source='manual',plan=ac
     db.query("UPDATE jobs SET source='manual',request_id=? WHERE job_id=?").run(requestId,job.job_id);
   }else if(job.state==='queued' && ['scheduled','event'].includes(job.source)){
     db.query(`UPDATE jobs SET source=?,request_id=?,due_at=?,options_json=CASE WHEN source='scheduled'
-      THEN json_set(json_remove(options_json,'$.recovery'),'$.items',json(?)) ELSE options_json END WHERE job_id=?`)
-      .run(source,requestId,now,JSON.stringify(wanted),job.job_id);
+      THEN json_set(json_remove(options_json,'$.recovery'),'$.items',json(?),'$.requestedMode',?) ELSE options_json END WHERE job_id=?`)
+      .run(source,requestId,now,JSON.stringify(wanted),item,job.job_id);
   }else if(job.state==='running'){
     db.query('UPDATE jobs SET request_id=? WHERE job_id=? AND request_id IS NULL').run(requestId,job.job_id);
   }

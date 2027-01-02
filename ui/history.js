@@ -112,6 +112,7 @@ export function historyPanel(view,prefix,remove,gallery) {
       const method=detail?record.mode.split('+').map(item=>methodLabels[item]??item).join('+'):record.label;
       const label=create('td','qo-log-name',method),evidence=create('td','qo-log-evidence',evidenceText(record.evidence));
       const origin=origins[record.source];
+      if(record.plan)evidence.append(create('small','qo-last-quality',[record.plan,record.model,record.effort].filter(Boolean).join(' · ')));
       if(origin)evidence.append(create('small','qo-last-quality',origin));
       const picture=record.standalone_picture ? {picture_id:record.standalone_picture,captured_at:record.finished_at}:index.get(record.run_id);if(picture){const account=view.data.accounts.find(row=>row.accountKey===key)??{accountKey:key,label:record.label};evidence.append(gallery.thumb(account,picture.picture_id,picture.captured_at));}
       const quality=create('td','qo-log-state'),routing=create('td','qo-log-route');if(record.after_quality)quality.append(qualityBadge(record.after_quality,record.before_quality));

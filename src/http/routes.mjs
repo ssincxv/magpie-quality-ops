@@ -4,7 +4,8 @@ import { clearKind,hideBatch,listHistory,listPictures,prunePictures,storeAccount
 import { once,onceWithState } from '../runtime/queue.mjs';
 import { userAction } from '../runtime/actions.mjs';
 import { checkUpdate,openGitHubLink,repositoryLink } from '../host/releases.mjs';
-import { changeGroup,listGroups,qualityAccountKeys } from '../db/groups.mjs';
+import {modelIssue,tierKey} from '../domain/settings.mjs';
+import { changeGroup,listGroups,qualityAccountKeys,profileModel,resolvePlan,accountPlan } from '../db/groups.mjs';
 import {readProgress} from '../db/progress.mjs';
 import {maxAccountConcurrency} from '../host/magpie.mjs';
 import {inAccountHours} from '../domain/account-schedule.mjs';
@@ -182,12 +183,13 @@ export function apiHandler(app,port,pageAccess) {
         for(const entry of engine.catalog)if(!catalogByKey.has(entry.accountKey))catalogByKey.set(entry.accountKey,entry);
         const accounts=[];
         const warming=new Map(db.query('SELECT * FROM warmups WHERE enabled=1').all().map(row=>[row.account_key,row]));
+        const groups=listGroups(db),byGroup=new Map(groups.map(group=>[group.id,group]));
         const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
         const single=settings.singleAccount?engine.single.overview(settings,observedAt):null;
         let nextQualityAt=null;
         for(const account of db.query(`SELECT a.account_key,a.label,a.kind,a.quality,a.observed_on,a.host_reserve,a.owner,a.manual,
           a.intent_rev,a.rest_until,a.schedule_suspended,a.schedule_override,a.import_ready_at,a.import_pending,
-          m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+          sub.tier,sub.plan AS subscriptionPlan,sub.previous AS previousPlan,sub.pending,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
           (SELECT json_group_array(reason ORDER BY reason) FROM holds WHERE account_key=a.account_key) AS held,
           action.status AS route_status,action.reason_code,h.before_quality,h.evidence_json,
@@ -196,7 +198,8 @@ export function apiHandler(app,port,pageAccess) {
           (SELECT j.finished_at FROM jobs j WHERE j.account_key=a.account_key AND j.state='done'
             AND EXISTS(SELECT 1 FROM attempts WHERE job_id=j.job_id) ORDER BY j.finished_at DESC LIMIT 1) AS last_test_at
           FROM accounts a LEFT JOIN group_members m USING(account_key)
-          LEFT JOIN probe_monitor monitor ON monitor.account_key=a.account_key AND monitor.model=coalesce((SELECT model FROM monitor_groups WHERE id=m.group_id),?)
+          LEFT JOIN monitor_groups g ON g.id=m.group_id LEFT JOIN subscriptions sub USING(account_key)
+          LEFT JOIN probe_monitor monitor ON monitor.account_key=a.account_key AND monitor.model=${profileModel}
           LEFT JOIN rules r ON r.account_key=a.account_key AND r.selected=1
           LEFT JOIN quality_cycles cycle ON cycle.account_key=a.account_key
           LEFT JOIN account_speeds s ON s.account_key=a.account_key
@@ -207,9 +210,12 @@ export function apiHandler(app,port,pageAccess) {
             (SELECT rowid FROM route_actions WHERE account_key=a.account_key AND desired_on=1 AND intent_rev=a.intent_rev ORDER BY created_at DESC,rowid DESC LIMIT 1) END
           LEFT JOIN history h ON h.rowid=(SELECT rowid FROM history WHERE account_key=a.account_key AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC,run_id DESC LIMIT 1)
           LEFT JOIN pictures pic ON pic.rowid=(SELECT rowid FROM pictures WHERE account_key=a.account_key AND deleted_by IS NULL ORDER BY captured_at DESC,picture_id DESC LIMIT 1)
-          WHERE a.present=1 ORDER BY a.label,a.account_key`).iterate(settings.model)){
+          WHERE a.present=1 ORDER BY a.label,a.account_key`).iterate(JSON.stringify(settings.planProfiles),settings.model)){
           const key=account.account_key;
           const raw=catalogByKey.get(key);
+          const plan=resolvePlan(settings,byGroup.get(account.group_id),account);
+          const {model,effort,profileSource,previousPlan,planPending,probe,candy,fingerprint}=plan;
+          const detection={model,effort,profileSource,previousPlan,planPending,probe,candy,fingerprint,issue:raw?modelIssue(plan,raw):null};
           const status=engine.statusByKey.get(key);
           const observation=account.observation_failures===null?null:{failures:account.observation_failures,next_at:account.observation_next};
           const followUp=observation || account.import_pending || ['retry','degraded'].includes(account.phase);
@@ -222,8 +228,8 @@ export function apiHandler(app,port,pageAccess) {
           if((!single || singleRow?.state==='current') && due!==null && (nextQualityAt===null || due<nextQualityAt))nextQualityAt=due;
           const routing=account.route_status===null?null:{status:account.route_status,reason:account.reason_code};
           accounts.push({accountKey:key,label:account.label,user:raw?.user??'',groupId:account.group_id,kind:account.kind,quality:account.quality,observedOn:account.observed_on===null ? null : !!account.observed_on,
-            hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing,models:raw?.models ?? [],plan:status?.subscription?.plan || raw?.plan || null,
-            paidUntil:status?.subscription?.paidUntil??null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
+            hostReserve:!!account.host_reserve,owner:account.owner,manual:account.manual,intentRev:account.intent_rev,holds,routing,models:raw?.models ?? [],detection,plan:plan.subscriptionPlan || raw?.plan || status?.subscription?.plan || null,
+            paidUntil:tierKey(plan.subscriptionPlan)===tierKey(status?.subscription?.plan)?status?.subscription?.paidUntil??null:null,restSince:account.rest_since,restUntil:settings.restEnabled?account.rest_until:null,
             quotaEstimates:estimates?.get(key)??[],
             monitorScore:account.monitor_at>observedAt?engine.monitor.detail(key).summary.score:account.monitor_score,
             lastTestAt:account.last_test_at,nextHtmlAt:settings.htmlAuto?account.next_html:null,
@@ -245,7 +251,7 @@ export function apiHandler(app,port,pageAccess) {
         }
         const lastScheduled=db.query("SELECT category,finished_at FROM history WHERE source='scheduled' AND mode<>'html' AND deleted_by IS NULL ORDER BY finished_at DESC LIMIT 1").get();
         return json({accounts,online,nextQualityAt,lastScheduled,settings,singleCurrentKey:single?.currentKey??null,singleQueue:single?.queue??[],singleCurrents:single?.currents??{},singleQueues:single?.queues??{},configRev:appState(db).config_rev,capabilities:{...app.host.capabilities,html:!!engine.render,accountConcurrencyMax:app.host.setAccountConcurrency?maxAccountConcurrency:null},
-          groups:listGroups(db),selectedKeys:db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key)});
+          groups,selectedKeys:db.query('SELECT account_key FROM rules WHERE selected=1').all().map(row=>row.account_key)});
       }
       if(path==='/api/settings') {
         const before=appState(db).policy_rev;
@@ -275,10 +281,12 @@ export function apiHandler(app,port,pageAccess) {
         if(signal.aborted)return fail('plugin_paused',409);
         const snapshot=app.host.refreshQuotaForDisplay ? await app.host.refreshQuotaForDisplay(account) : {quota:await app.host.refreshAccountQuota(account)};
         if(signal.aborted)return fail('plugin_paused',409);
-        const subscription=engine.updateAccountStatus(account.accountKey,snapshot);
+        const subscription=engine.updateAccountStatus(account.accountKey,snapshot,true);
+        if(account.plan && tierKey(account.plan)!==tierKey(accountPlan(db,account.accountKey,getSettings(db)).subscriptionPlan))await engine.reload();
+        const current=accountPlan(db,account.accountKey,getSettings(db)).subscriptionPlan || subscription?.plan || account.plan || null;
         const status=engine.statusByKey.get(account.accountKey);
         return json({quota:status.quota??null,resetCredits:status.resetCredits??null,resetRead:!!status.resetCredits && status.resetCredits===snapshot.quota?.report?.resets,
-          login:status.login??'unknown',plan:subscription?.plan || account.plan || null,paidUntil:subscription?.paidUntil??null});
+          login:status.login??'unknown',plan:current,paidUntil:tierKey(current)===tierKey(subscription?.plan)?subscription?.paidUntil??null:null});
       }
       if(segments[2]==='accounts' && segments[4]==='reset') {
         if(!app.host.useReset)throw Error('quota_reset_unavailable');

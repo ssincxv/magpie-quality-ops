@@ -79,6 +79,24 @@ test('short checks, incomplete samples and structural answers',async()=>{
   expect(correct('{"b":2,"a":[1]}',{a:[1],b:2})).toBe(true);
   expect(correct('invalid',[1])).toBe(false);
 });
+test('混合套餐短探针和深测使用对应模型和强度，换套餐后重选',()=>fixture(async({engine,host,monitor,save})=>{
+  host.rows[0].plan='Pro-100';
+  host.rows[0].models.push({id:'other',levels:['low']});
+  await engine.reload();
+  save({monitorEnabled:true,planProfiles:{pro100:{model:'other',effort:'low',probe:true,candy:false,fingerprint:true}}});
+  const sent=[];
+  host.runPinned=async(row,plan)=>{if(row.accountKey==='A')sent.push([plan.model,plan.effort]);return host.textReply;};
+  monitor.tick();await monitor.drain();
+  monitor.start('A','deep');await monitor.drain();
+  expect(sent).toEqual(Array(21).fill(['other','low']));
+  expect(monitor.detail('A').samples[0]).toMatchObject({plan:'Pro-100',effort:'low'});
+  host.rows[0].plan='Free';
+  await engine.reload();
+  monitor.tick();await monitor.drain();
+  expect(sent.at(-1)).toEqual(['gpt-test','medium']);
+  expect(monitor.detail('A').model).toBe('gpt-test');
+}));
+
 async function fixture(run){
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock(),engine=new Engine(db,host,{now:clock.now,syncProviderPool:syncProviderRules});
   const save=patch=>saveSettings(db,appState(db).config_rev,patch,clock.now());

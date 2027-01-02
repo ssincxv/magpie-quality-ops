@@ -69,7 +69,7 @@ function parseQuota(card,account,now,quotaSince,unknown){
   const primaryWindows=card.windows.filter(window=>!window?.aside && !window?.lane && !window?.pool);
   const weeklyOnly=primaryWindows.length>0 && primaryWindows.every(window=>names.week.includes(window?.name?.trim().toLowerCase()));
   
-  const nativeFreeMonth=String(card.plan || account.plan || '').trim().toLowerCase()==='free' &&
+  const nativeFreeMonth=[account.plan,card.plan].some(value=>String(value??'').trim().toLowerCase()==='free') &&
     !primaryWindows.some(win=>!win.text && [...names.five,...names.week].includes(win.name.trim().toLowerCase())) &&
     primaryWindows.some(win=>win.name.trim().toLowerCase()==='30 days' && !win.text);
   report.windows=card.windows.map(window=>displayWindow(window,nativeFreeMonth)).filter(Boolean);

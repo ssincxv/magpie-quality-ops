@@ -1,4 +1,5 @@
 import {appState,getSettings} from '../db/catalog.mjs';
+import {modelIssue} from '../domain/settings.mjs';
 import {accountPlan} from '../db/groups.mjs';
 import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {preflight,quotaIsCurrent} from '../host/eligibility.mjs';
@@ -17,11 +18,11 @@ export async function warmNext(engine,signal){
   db.query('UPDATE warmups SET checked_at=? WHERE account_key=?').run(time,key);
   const target=engine.catalog.find(row=>row.accountKey===key);
   if(!target?.pin || !target.user || target.kind!=='oauth' || target.provider!=='codex')return;
-  const settings=accountPlan(db,key,getSettings(db));
+  let settings=accountPlan(db,key,getSettings(db));
   const allowed=()=>{
     const state=appState(db),plan=accountPlan(db,key,getSettings(db));
     if(signal.aborted || state.paused || state.worker_epoch!==engine.epoch || !plan.enabled || !plan.autoEnabled || !plan.model ||
-      plan.model!==settings.model || plan.warmFive!==settings.warmFive || plan.warmWeek!==settings.warmWeek || !(plan.warmFive || plan.warmWeek))return false;
+      plan.planRevision!==settings.planRevision || plan.profileActive && modelIssue(plan,target) || plan.model!==settings.model || plan.warmFive!==settings.warmFive || plan.warmWeek!==settings.warmWeek || !(plan.warmFive || plan.warmWeek))return false;
     const row=db.query(`SELECT a.* FROM accounts a JOIN warmups USING(account_key) WHERE account_key=? AND warmups.enabled=1
       AND present=1 AND manual!='manual_off' AND owner!='uncertain' AND import_pending=0 AND quality!='degraded'
       AND NOT EXISTS(SELECT 1 FROM jobs WHERE account_key=a.account_key AND state IN ('queued','running'))
@@ -31,7 +32,17 @@ export async function warmNext(engine,signal){
       engine.catalog.some(entry=>entry.accountKey===key && entry.pin===target.pin && entry.user===target.user);
   };
   if(!allowed())return;
-  const snapshot=await host.eligibility(target,settings.model,{refresh:true});
+  let snapshot=await host.eligibility(target,settings.model,{refresh:true});
+  if(snapshot.quota?.report?.plan && !signal.aborted){
+    engine.updateAccountStatus(key,snapshot);
+    const current=accountPlan(db,key,getSettings(db));
+    if(settings.planRevision!==current.planRevision){
+      const previousModel=settings.model;
+      settings=current;
+      if(!allowed())return;
+      if(previousModel!==settings.model)snapshot=await host.eligibility(target,settings.model,{refresh:true});
+    }
+  }
   const previous=engine.statusByKey.get(key);
   const {quota}=snapshot;
   if(!allowed() || !snapshot.providerOn || preflight(snapshot) || !Number.isFinite(quota.report?.readAt) ||

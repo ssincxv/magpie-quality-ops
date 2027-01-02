@@ -67,7 +67,7 @@ export function listHistory(db, {key=null, source=null, search='', aliasKeys=[],
     const count=Math.min(size,total-offset),remaining=total-offset-count;
     const reverse=!timeline && remaining<offset;
     const order=reverse?'finished_at,run_id':'finished_at DESC,run_id DESC';
-    const items=db.query(`${timeline} SELECT * FROM ${table} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...bindings,count,reverse?remaining:offset)
+    const items=db.query(`${timeline} SELECT *, (SELECT plan FROM history_plans hp WHERE hp.run_id=${table}.run_id) AS plan FROM ${table} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(...bindings,count,reverse?remaining:offset)
       .map(({evidence_json,...row}) => ({...row,evidence:JSON.parse(evidence_json)}));
     if(reverse)items.reverse();
     const result={items,total,page:current,pageSize:size,first:total ? offset+1:0,last:total ? offset+items.length:0};
@@ -129,6 +129,7 @@ export function appendHistory(db,job,record,options) {
   db.query(`INSERT INTO history(run_id,account_key,rule_id,label,started_at,finished_at,source,mode,model,effort,category,before_quality,after_quality,before_on,after_on,action_status,evidence_json)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(job.job_id,job.account_key,record.ruleId,record.label,record.started,record.finished,job.source,options.items.join('+'),options.model ?? '',options.effort ?? '',record.category,
       record.beforeQuality,record.afterQuality,record.beforeOn,record.beforeOn,record.actionStatus,JSON.stringify(record.evidence));
+  if(options.plan)db.query('INSERT INTO history_plans VALUES(?,?)').run(job.job_id,options.plan);
 }
 
 export function savePicture(db,job,image,options,finished,runId) {

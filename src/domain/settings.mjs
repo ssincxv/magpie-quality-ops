@@ -7,7 +7,7 @@ export const defaults = Object.freeze({
   warmFive:true, warmWeek:true,
   monitorEnabled:false, monitorSeconds:60, cialloSeconds:3600,
   enabled:true, ungroupedEnabled:true, singleAccount:false, singleOrder:'name', singleQueue:[], minimumRestMinutes:15,
-  model:null, effort:null, customModels:[], probe:true, candy:true, fingerprint:false, fingerprintConfidence:95, qualityMinutes:30, detectionConcurrency:2,
+  planProfiles:Object.freeze({}), model:null, effort:null, customModels:[], probe:true, candy:true, fingerprint:false, fingerprintConfidence:95, qualityMinutes:30, detectionConcurrency:2,
   htmlAuto:true, htmlMinutes:360, htmlConcurrency:2, htmlPrompt:'创建一个 HTML，内容是 SVG 绘制一个鹈鹕骑自行车的 2D 动画，你不需要任何测试',
   restEnabled:true, restMinutes:20, quotaProtection:true, imageDays:7, imageLimit:10, newRule401:6, ...{['trigger'+'5xx']:true},repository:defaultRepository,timeZone:'',
   importCooldownMinutes:0, accountHoursEnabled:false, accountHoursStart:'09:00', accountHoursEnd:'23:00',
@@ -22,11 +22,23 @@ function validTimeZone(value){
 }
 
 const isModel = value => typeof value === 'string' && value.length<=128 && /^[a-zA-Z0-9][\w.:+-]*(?:\/[\w.:+-]+)*$/.test(value) && !value.split('/').includes('..');
+export function tierKey(value){
+  const key=typeof value==='string'?value.trim().toLowerCase().replace(/^pro[ _-]+([0-9]+)$/,'pro$1'):'';
+  return /^[\p{L}\p{N}][\p{L}\p{N} ._+:-]{0,127}$/u.test(key)?key:'';
+}
+
+function validProfiles(profiles){
+  return profiles && typeof profiles==='object' && !Array.isArray(profiles) && Object.entries(profiles).every(([name,profile])=>
+    name && tierKey(name)===name && profile && Object.keys(profile).length===5 && isModel(profile.model) && efforts.includes(profile.effort) &&
+    ['probe','candy','fingerprint'].every(item=>typeof profile[item]==='boolean'));
+}
+
 export function validateSettings(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('invalid_settings');
   for (const [field, value] of Object.entries(patch)) {
     let valid = Object.hasOwn(defaults, field);
-    if(field==='singleOrder')valid=['name','five','week','manual'].includes(value);
+    if(field==='planProfiles')valid=validProfiles(value);
+    else if(field==='singleOrder')valid=['name','five','week','manual'].includes(value);
     else if(field==='singleQueue')valid=Array.isArray(value) && new Set(value).size===value.length && value.every(key=>typeof key==='string' && key.length>0 && key.length<=256);
     else if (field === 'model') valid = value === null || isModel(value);
     else if (field === 'effort') valid = value === null || efforts.includes(value);
@@ -68,7 +80,7 @@ export function resolveEffort(model, accounts) {
 export function modelIssue(settings, account) {
   if (!settings.model || !settings.effort) return 'model_not_selected';
   const entry = account.models.find(model => model.id === settings.model);
-  if (!entry) return settings.customModels.includes(settings.model) ? null : 'model_unavailable';
+  if (!entry) return !settings.profileActive && settings.customModels.includes(settings.model) ? null : 'model_unavailable';
   return entry.levels.includes(settings.effort) ? null : 'effort_unavailable';
 }
 

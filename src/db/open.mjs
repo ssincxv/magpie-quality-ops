@@ -94,6 +94,16 @@ export function openStore(path) {
       account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,plan TEXT,ref TEXT
     ) STRICT`);
     withWrite(db,()=>{
+      if(!db.query('PRAGMA table_info(monitor_groups)').all().some(column=>column.name==='profiles')){
+        db.exec("ALTER TABLE monitor_groups ADD COLUMN profiles TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(profiles))");
+      }
+      db.exec(`CREATE TABLE IF NOT EXISTS subscriptions(
+        account_key TEXT PRIMARY KEY REFERENCES accounts(account_key) ON DELETE CASCADE,
+        plan TEXT NOT NULL,tier TEXT NOT NULL,previous TEXT,pending INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS history_plans(
+        run_id TEXT PRIMARY KEY REFERENCES history(run_id) ON DELETE CASCADE,plan TEXT NOT NULL
+      ) STRICT`);
       if(!db.query('PRAGMA table_info(accounts)').all().some(column=>column.name==='host_reserve')){
         db.exec('ALTER TABLE accounts ADD COLUMN host_reserve INTEGER NOT NULL DEFAULT 0 CHECK(host_reserve IN (0,1))');
       }

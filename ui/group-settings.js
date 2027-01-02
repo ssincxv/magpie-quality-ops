@@ -7,6 +7,7 @@ const levels=['none','minimal','low','medium','high','xhigh','max','ultra'];
 export function groupEditor(view,refresh,persist){
   const list=document.querySelector('[data-group-rows]');
   const template=document.querySelector('[data-group-row-template]');
+  const profiles=profileEditor(view,refresh,persist,serialize);
   const rows=new Map();
   onLanguageChange(()=>{for(const row of rows.values())row.translate()});
   let pending=Promise.resolve();
@@ -17,6 +18,7 @@ export function groupEditor(view,refresh,persist){
   }
   return function render(){
     const {accounts,groups=[]}=view.data;
+    profiles();
     const scopes=[...groups];
     if(!groups.length || accounts.some(account=>!account.groupId))scopes.push({id:'',name:t("未分组")});
     const wanted=new Set(scopes.map(group=>group.id));
@@ -34,6 +36,90 @@ export function groupEditor(view,refresh,persist){
       row.render();
     });
   };
+}
+
+function profileEditor(view,refresh,persist,serialize){
+  const root=document.querySelector('[data-profiles]');
+  const field=name=>root.querySelector('[data-profile-'+name+']');
+  const scope=field('scope'),model=field('model'),effort=field('effort'),status=field('status');
+  const tier=root.querySelector('[data-tier]'),methods=[...root.querySelectorAll('[data-method]')];
+  const key=value=>(value??'').trim().toLowerCase().replace(/^pro[ _-]+([0-9]+)$/,'pro$1');
+  const group=()=>view.data.groups?.find(item=>item.id===scope.value);
+  const profile=owner=>Object.hasOwn(owner?.planProfiles??{},key(tier.value))?owner.planProfiles[key(tier.value)]:null;
+  let entries=[],signature='';
+  tier.value='Free';
+  function strengths(wanted){
+    const matches=entries.filter(entry=>entry.id===model.value);
+    const choices=levels.filter(level=>matches.length && matches.every(entry=>entry.levels.includes(level)));
+    effort.replaceChildren(...choices.map(level=>new Option(level,level)));
+    if(wanted && !choices.includes(wanted)){
+      const invalid=new Option(wanted+' · '+t('强度不可用'),wanted);
+      invalid.disabled=true;
+      effort.prepend(invalid);
+    }
+    effort.value=wanted || (choices.includes('medium')?'medium':choices[0]??'');
+    field('save').disabled=!tier.value.trim() || !choices.includes(effort.value) || !model.value;
+  }
+  function load(){
+    const {accounts,settings}=view.data,local=group(),override=profile(local),shared=profile(settings);
+    const inherited=override || shared || local || settings;
+    const candidates=accounts.filter(row=>row.kind!=='key' && (!local || row.groupId===local.id));
+    const matches=candidates.filter(row=>key(row.plan)===key(tier.value));
+    const pool=matches.length?matches:candidates.length?candidates:accounts;
+    entries=pool.flatMap(row=>row.models??[]);
+    const models=[...new Set(entries.map(entry=>entry.id))].filter(id=>!matches.length || matches.every(row=>row.models.some(entry=>entry.id===id)));
+    model.replaceChildren(new Option(t('选择检测模型'),''),...models.map(id=>new Option(id,id)));
+    const selected=inherited.model??settings.model;
+    if(selected && !models.includes(selected)){
+      const invalid=new Option(selected+' · '+t('模型不可用'),selected);
+      invalid.disabled=true;
+      model.append(invalid);
+      entries=entries.filter(entry=>entry.id!==selected);
+    }
+    model.value=selected??'';
+    strengths(inherited.effort??settings.effort);
+    for(const input of methods)input.checked=!!inherited[input.dataset.method];
+    field('clear').disabled=!profile(local??settings);
+    status.textContent=models.length?t('配置来源')+' · '+t(override?'分组套餐配置':shared?'全局套餐配置':local?'分组默认配置':'全局默认配置'):t('此套餐暂无可选模型');
+  }
+  function render(){
+    if(!root.open || !view.data)return;
+    const {settings,accounts,groups=[],configRev}=view.data;
+    const next=JSON.stringify([configRev,settings.language,accounts.map(row=>[row.plan,row.groupId,row.models])]);
+    if(signature===next)return;
+    signature=next;
+    const selected=group()?.id??'';
+    scope.replaceChildren(new Option(t('全部分组'),''),...groups.map(row=>new Option(row.name,row.id)));
+    scope.value=selected;
+    const names=new Map();
+    for(const name of ['Free','Plus','Pro100','Pro500',...accounts.map(row=>row.plan),...[settings,...groups].flatMap(row=>Object.keys(row.planProfiles??{}))]){
+      if(name && !names.has(key(name)))names.set(key(name),name);
+    }
+    tier.list.replaceChildren(...Array.from(names.values(),name=>new Option(name,name)));
+    load();
+  }
+  async function write(clear){
+    const local=group(),name=key(tier.value);
+    if(!/^[\p{L}\p{N}][\p{L}\p{N} ._+:-]{0,127}$/u.test(name))throw Error(t('套餐名称无效'));
+    const planProfiles={...(local??view.data.settings).planProfiles};
+    if(clear)delete planProfiles[name];
+    else planProfiles[name]={model:model.value,effort:effort.value,...Object.fromEntries(methods.map(input=>[input.dataset.method,input.checked]))};
+    root.inert=true;
+    try{
+      if(local){
+        await api.write('groups','POST',{action:'update',id:local.id,name:local.name,planProfiles,expectedRev:view.data.configRev});
+        await refresh();
+      }else await persist({planProfiles});
+      load();
+    }finally{root.inert=false;}
+  }
+  root.ontoggle=render;
+  tier.oninput=scope.onchange=load;
+  model.onchange=()=>strengths();
+  effort.onchange=()=>strengths(effort.value);
+  field('save').onclick=invoke(()=>serialize(()=>write(false)));
+  field('clear').onclick=invoke(()=>serialize(()=>write(true)));
+  return render;
 }
 
 function modelRow(root,id,view,refresh,persist,serialize){

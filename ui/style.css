@@ -1058,6 +1058,11 @@ html:lang(en) #quality-ops-plugin .qo-accounts-table { --qo-estimate-column: 9.5
 #quality-ops-plugin .qo-context-menu button {display:block;width:100%;text-align:start;border:0;background:transparent;color:inherit;border-radius:5px;padding:6px 10px;overflow-wrap:anywhere}
 #quality-ops-plugin .qo-context-menu button:is(:hover,:focus-visible) {background:var(--qo-soft)}
 #quality-ops-plugin[data-keyboard] input[type=search]:focus-visible,#quality-ops-plugin input[type=search]:focus {outline:none;box-shadow:none;border-color:var(--qo-muted)}
+#quality-ops-plugin .qo-profiles {padding:12px 0;border-bottom:1px solid var(--qo-line)}
+#quality-ops-plugin .qo-profiles summary {font-weight:600;cursor:pointer}
+#quality-ops-plugin .qo-profile-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:14px 0}
+#quality-ops-plugin .qo-profile-grid :is(label,input,select) {min-width:0;width:100%}
+#quality-ops-plugin .qo-profile-actions {display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 #quality-ops-plugin .qo-model-fields {display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.5fr) minmax(0,.8fr);align-items:start;gap:10px}
 #quality-ops-plugin .qo-group-plan + .qo-group-plan {border-top:1px solid var(--qo-line);margin-top:12px;padding-top:6px}
 #quality-ops-plugin .qo-group-plan .qo-methods {display:flex;flex-wrap:wrap;column-gap:14px;margin:6px 0}

@@ -81,7 +81,8 @@ export function qualitySchedule(data) {
   const groups=new Map((data.groups??[]).map(group=>[group.id,group]));
   const enabled=data.accounts.some(account=>{
     const plan=groups.get(account.groupId)??data.settings;
-    return (plan===data.settings ? plan.ungroupedEnabled : plan.enabled) && (plan.probe || plan.candy || plan.fingerprint);
+    const methods=account.detection??plan;
+    return (plan===data.settings ? plan.ungroupedEnabled : plan.enabled) && (methods.probe || methods.candy || methods.fingerprint);
   });
   if(data.accounts.length && !enabled)return t("自动质量检测已关闭");
   if (!data.online) return t("等候网关连接");

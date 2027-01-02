@@ -1,5 +1,5 @@
 import {appState,getAccount,getRule,getSettings} from '../db/catalog.mjs';
-import {accountPlan,accountScope} from '../db/groups.mjs';
+import {accountPlan,accountScope,profileModel} from '../db/groups.mjs';
 import {withinCap} from '../db/stability.mjs';
 import {detectionAllowed} from '../domain/account-schedule.mjs';
 import {modelIssue} from '../domain/settings.mjs';
@@ -95,23 +95,27 @@ export class ProbeMonitor {
     if(db.query("SELECT 1 FROM jobs WHERE account_key=? AND state IN ('queued','running') AND due_at<=?").get(key,now))return;
     if(db.query("SELECT 1 FROM holds WHERE account_key=? AND reason IN ('quota','limit','login')").get(key))return;
     const account=engine.catalog.find(item=>item.accountKey===key);
-    if(deep)plan.effort='high';
+    if(deep && !plan.profileActive)plan.effort='high';
     if(!account || modelIssue(plan,account))return;
     return {plan,account,scope};
   }
 
   tick(){
     const settings=getSettings(this.db);
-    for(const task of this.active.values())if(!this.current(task))task.controller.abort();
+    for(const task of this.active.values()){
+      const next=this.plan(task.key,task.auto,task.kind==='deep');
+      if(!next || next.plan.planRevision===task.plan.planRevision && !this.current(task,next))task.controller.abort();
+    }
     if(!settings.monitorEnabled || !settings.enabled || this.active.size>=4)return;
     const now=this.engine.now(),dogDue=now-settings.monitorSeconds*1000,cialloDue=now-settings.cialloSeconds*1000;
     for(const row of this.db.query(`SELECT a.account_key,p.dog_at,p.ciallo_at,p.last_at
       FROM rules r JOIN accounts a USING(account_key) LEFT JOIN group_members m USING(account_key) LEFT JOIN monitor_groups g ON g.id=m.group_id
-      LEFT JOIN probe_monitor p ON p.account_key=a.account_key AND p.model=coalesce(g.model,?)
+      LEFT JOIN subscriptions sub USING(account_key)
+      LEFT JOIN probe_monitor p ON p.account_key=a.account_key AND p.model=${profileModel}
       WHERE r.selected=1 AND a.present=1 AND a.observed_on=1 AND coalesce(g.enabled,?)
         AND a.kind='oauth' AND a.provider='codex' AND a.manual<>'manual_off' AND a.import_pending=0
         AND (p.dog_at IS NULL OR p.dog_at<=? OR p.dog_at>? OR p.ciallo_at<=? OR p.ciallo_at>?)
-      ORDER BY p.last_at,a.account_key`).iterate(settings.model,+settings.ungroupedEnabled,dogDue,now,cialloDue,now)){
+      ORDER BY p.last_at,a.account_key`).iterate(JSON.stringify(settings.planProfiles),settings.model,+settings.ungroupedEnabled,dogDue,now,cialloDue,now)){
       if(this.active.size>=4)break;
       const key=row.account_key;
       if(this.active.has(key))continue;
@@ -122,10 +126,10 @@ export class ProbeMonitor {
     }
   }
 
-  current(task){
+  current(task,next){
     if(task.signal.aborted)return false;
-    const next=this.plan(task.key,task.auto,task.kind==='deep');
-    return next && next.scope===task.scope && next.plan.model===task.plan.model && next.plan.effort===task.plan.effort;
+    next??=this.plan(task.key,task.auto,task.kind==='deep');
+    return next && next.scope===task.scope && next.plan.planRevision===task.plan.planRevision && next.plan.model===task.plan.model && next.plan.effort===task.plan.effort;
   }
 
   start(key,kind,auto=false,dogDue=false){
@@ -138,7 +142,7 @@ export class ProbeMonitor {
     }
     const controller=new AbortController();
     const signal=AbortSignal.any([controller.signal,this.engine.controller.signal,AbortSignal.timeout(kind==='deep'?720000:180000)]);
-    const task={...config,key,kind,signal,controller,auto,dogDue,progress:0};
+    const task={...config,key,kind,requestedKind:kind,signal,controller,auto,dogDue,progress:0};
     this.active.set(key,task);
     task.promise=Promise.resolve().then(()=>this.run(task)).catch(()=>{this.engine.lastError='monitor_failed';}).finally(()=>this.active.delete(key));
     return {ok:true};
@@ -166,6 +170,8 @@ export class ProbeMonitor {
         if(!this.current(task))break;
         const status=engine.statusForQuota?.(key,snapshot.quota)??engine.statusByKey.get(key);
         if(Number.isFinite(snapshot.quota?.report?.readAt))engine.updateAccountStatus(key,snapshot);
+        if(engine.planConflicts?.has(key))await engine.reload();
+        if(!this.current(task))break;
         if(preflight(snapshot) || snapshot.providerOn===false || !quotaIsCurrent(snapshot.quota,status,engine.now()) || !withinCap(db,key,snapshot.quota)){blocked=true;break;}
         let sent=engine.now();
         const onSend=()=>{sent=engine.now();};
@@ -200,7 +206,7 @@ export class ProbeMonitor {
             if(hit)hits++;
           }
         }else{
-          data.samples.unshift({kind:item.kind,auto,at,ms:Math.max(0,at-sent),...evaluateShort(item,reply)});
+          data.samples.unshift({kind:item.kind,auto,at,plan:plan.subscriptionPlan,effort:plan.effort,ms:Math.max(0,at-sent),...evaluateShort(item,reply)});
           if(item.kind!=='ciallo' && (auto || kind==='mix'))data[rotation]=[{kind:item.kind,auto,at},...recent].slice(0,4);
           data.samples.length=Math.min(sampleLimit,data.samples.length);
           const bucket=Math.floor(at/hour)*hour;
@@ -213,12 +219,22 @@ export class ProbeMonitor {
       }
     }catch{blocked=true;}
     if(appState(db).worker_epoch!==engine.epoch || !getAccount(db,key)?.present)return;
+    const latest=accountPlan(db,key,getSettings(db));
+    if(latest.planRevision!==plan.planRevision){
+      const next=!signal.aborted && this.plan(key,auto,deep);
+      if(next){
+        Object.assign(task,next,{progress:0,kind:task.requestedKind});
+        return this.run(task);
+      }
+      return;
+    }
+    if(latest.model!==plan.model)return;
     data.status=blocked?'blocked':task.progress<deck.length?'interrupted':'done';
     data.statusAt=engine.now();
     if(deep){
       const score=valid?Math.round(100*hits/valid):null;
       const history=historyOf(raw);
-      history.unshift({at:data.statusAt,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
+      history.unshift({at:data.statusAt,plan:plan.subscriptionPlan,effort:plan.effort,status:data.status,reason:blocked?'provider':data.status==='interrupted'?'interrupted':valid<deck.length?'incomplete_response':null,
         sent:attempts,hits,replies,valid,score,grade:valid===deck.length?grade(score):null,complete:data.status==='done' && valid===deck.length});
       const lastGood=history.filter(item=>item.at<=data.statusAt && isCompleteDeep(item)).sort((left,right)=>right.at-left.at)[0];
       data.deepHistory=history.slice(0,20);

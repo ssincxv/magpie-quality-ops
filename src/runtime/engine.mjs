@@ -7,12 +7,12 @@ import { runChecks } from './detect.mjs';
 import { reconcileDue } from './reconcile.mjs';
 import { applyOAuthRound } from '../domain/oauth401.mjs';
 import { consumeEvent,promoteRestingEvents } from './events.mjs';
-import { suggestedModel } from '../domain/settings.mjs';
+import { suggestedModel,tierKey } from '../domain/settings.mjs';
 import { SingleAccount } from './single-account.mjs';
 import {warmNext} from './warmup.mjs';
 import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
-import { accountPlan,accountScope,qualityAccountKeys } from '../db/groups.mjs';
+import { accountPlan,accountScope,qualityAccountKeys,rememberSubscription } from '../db/groups.mjs';
 import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
 import { capReached,withinCap,readCap } from '../db/stability.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
@@ -68,6 +68,7 @@ export class Engine {
     this.routingWrites=new Set();
     this.catalogRead=null;
     this.statusByKey=new Map();
+    this.planConflicts=new Set();
     this.quotaRead=-Infinity;
     this.poolRead=-Infinity;
     this.syncProviderPool=syncProviderPool;
@@ -85,7 +86,7 @@ export class Engine {
     return previous;
   }
 
-  updateAccountStatus(key,snapshot){
+  updateAccountStatus(key,snapshot,refreshed=false){
     const previous=this.statusForQuota(key,snapshot.quota);
     const report=snapshot.quota?.report;
     const previousRead=previous?.quotaReadAt;
@@ -98,6 +99,18 @@ export class Engine {
     let subscription=previous?.subscription;
     if(!outdated && report?.plan && Number.isFinite(report.readAt) && (!subscription || report.readAt>=subscription.readAt)){
       subscription={plan:report.plan,readAt:report.readAt,paidUntil:report.plan.trim().toLowerCase()==='free'?null:report.paidUntil??null};
+    }
+    if(!outdated && report?.plan && Number.isFinite(report.readAt)){
+      const catalog=this.db.query('SELECT g.plan,s.tier FROM gateway_refs g LEFT JOIN subscriptions s USING(account_key) WHERE g.account_key=?').get(key);
+      if(catalog){
+        const stale=!catalog.plan && catalog.tier && (this.now()-report.readAt>60000 || previous?.subscription?.readAt===report.readAt);
+        const mismatch=catalog.plan && tierKey(catalog.plan)!==tierKey(report.plan);
+        const fresh=refreshed && this.now()-report.readAt<=60000 && tierKey(catalog.plan)!=='free';
+        if(!mismatch || refreshed)this.planConflicts.delete(key);
+        else if(report.readAt!==previous?.subscription?.readAt && this.host.refreshAccountQuota)this.planConflicts.add(key);
+        if(mismatch && !fresh)rememberSubscription(this.db,key,null,true,this.now());
+        else if(!stale)rememberSubscription(this.db,key,fresh?report.plan:catalog.plan || report.plan,!!mismatch,this.now());
+      }
     }
     const resetCredits=snapshot.login==='required'?null:report?.resets && !outdated?report.resets:previous?.resetCredits;
     this.statusByKey.set(key,{...previous,...snapshot,subscription,resetCredits,
@@ -114,7 +127,8 @@ export class Engine {
     this.catalogRead=protectedRouting;
     const loading=this.host.listAccounts().then(async listed=>{
       if (stopped()) throw Error('job_cancelled');
-      const rows=syncAccounts(this.db,listed,this.host.instance ?? 'lab',protectedRouting,this.now());
+      const changed=new Map();
+      const rows=syncAccounts(this.db,listed,this.host.instance ?? 'lab',protectedRouting,this.now(),this.host.refreshAccountQuota?changed:null);
       await resolveUncertain(this,listed,protectedRouting);
       if(stopped())throw Error('job_cancelled');
       this.syncProviderPool?.(this.db,rows,this.now());
@@ -126,6 +140,31 @@ export class Engine {
         for(const [key,value] of snapshot)this.updateAccountStatus(key,value);
         if(snapshot.size && getSettings(this.db).enabled){
           try{this.host.sampleQuota?.(rows,this.statusByKey);}catch{this.host.trialError=true;}
+        }
+      }
+      if(this.planConflicts.size){
+        for(const row of rows)if(this.planConflicts.has(row.accountKey))changed.set(row.accountKey,row);
+        this.planConflicts.clear();
+      }
+      if(changed.size){
+        for(const [key,row] of changed){
+          if(stopped())throw Error('job_cancelled');
+          const quota=await this.host.refreshAccountQuota(row,quotaHeldSince(this.db,key)).catch(()=>null);
+          if(stopped())throw Error('job_cancelled');
+          if(quota?.report?.plan)this.updateAccountStatus(key,{quota},true);
+          else rememberSubscription(this.db,key,null,true,this.now());
+        }
+        const verified=await this.host.listAccounts().catch(()=>null);
+        if(stopped())throw Error('job_cancelled');
+        if(verified){
+          this.catalog=syncAccounts(this.db,verified,this.host.instance??'lab',protectedRouting,this.now());
+          this.syncProviderPool?.(this.db,this.catalog,this.now());
+          for(const row of this.catalog){
+            if(!changed.has(row.accountKey) || !row.plan)continue;
+            const report=this.statusByKey.get(row.accountKey)?.subscription;
+            if(report && tierKey(report.plan)!==tierKey(row.plan))rememberSubscription(this.db,row.accountKey,null,true,this.now());
+          }
+          return this.catalog;
         }
       }
       return rows;
@@ -229,12 +268,48 @@ export class Engine {
   }
 
   async run(job,signal) {
+    try{return await this.execute(job,signal);}
+    catch(error){
+      if(error.message!=='subscription_changed')throw error;
+      const db=this.db;
+      withWrite(db,()=>{
+        if(signal.aborted || !isCurrent(db,job,this.now()))throw Error('job_cancelled');
+        if(!db.query('SELECT 1 FROM attempts WHERE job_id=?').get(job.job_id))return;
+        const archived=crypto.randomUUID();
+        db.query(`INSERT INTO jobs(job_id,account_key,rule_id,dedupe_key,source,mode,state,config_rev,policy_rev,rule_rev,intent_rev,history_epoch,image_epoch,options_json,due_at,finished_at)
+          SELECT ?,account_key,rule_id,?,source,mode,'cancelled',config_rev,policy_rev,rule_rev,intent_rev,history_epoch,image_epoch,options_json,due_at,?
+          FROM jobs WHERE job_id=?`).run(archived,'subscription:'+archived,this.now(),job.job_id);
+        db.query('UPDATE attempts SET job_id=? WHERE job_id=?').run(archived,job.job_id);
+      });
+      job.samples=0;
+      return this.run(job,signal);
+    }
+  }
+
+  async execute(job,signal) {
     const db=this.db;
     const stillCurrent=()=>!signal.aborted && isCurrent(db,job,this.now());
-    const options=JSON.parse(job.options_json);
-    const settings={...accountPlan(db,job.account_key,getSettings(db)),model:options.model,effort:options.effort};
+
     const account=(await this.reload()).find(row=>row.accountKey===job.account_key);
     if(!account || !stillCurrent()) throw Error('job_cancelled');
+    const key=job.account_key;
+    const settings=accountPlan(db,key,getSettings(db));
+    const stored=db.query('SELECT options_json FROM jobs WHERE job_id=?').get(job.job_id).options_json;
+    const options=JSON.parse(stored);
+    if(options.requestedMode==='quality')options.items=['probe','candy','fingerprint'].filter(item=>settings[item]);
+    else if(options.requestedMode)options.items=[options.requestedMode];
+    if(!options.items.length || options.channel==='bps' && !settings.candy)throw Error('job_cancelled');
+    Object.assign(options,{model:settings.model,effort:settings.effort,plan:settings.subscriptionPlan});
+    const serialized=JSON.stringify(options);
+    if(serialized!==stored)db.query('UPDATE jobs SET options_json=? WHERE job_id=?').run(serialized,job.job_id);
+    const checkPlan=()=>{
+      const revision=db.query('SELECT revision FROM subscriptions WHERE account_key=?').get(key)?.revision??null;
+      if(revision!==settings.planRevision)throw Error('subscription_changed');
+    };
+    const verifyPlan=async()=>{
+      if(settings.subscriptionPlan && !signal.aborted && !this.controller.signal.aborted)await this.reload();
+      checkPlan();
+    };
     const original=getAccount(db,job.account_key);
     const started=this.now();
     const priorObservation=db.query('SELECT 1 FROM quality_observations WHERE account_key=?').get(job.account_key);
@@ -248,7 +323,14 @@ export class Engine {
     const result=await runChecks({db,host:this.host,account,settings,items:options.items,before:original.quality,channel:options.channel,
       context:{manual:job.source==='manual' || job.source==='batch',html:job.mode==='html',restUntil:settings.restEnabled && !earlyRecovery ? original.rest_until:null,
         serving:settings.singleAccount && original.observed_on===1 && this.single.isCurrent(job.account_key),
-        onSample:count=>{job.samples=count;},
+        onSample:count=>{job.samples=count;},verifyPlan,
+        checkSubscription:async snapshot=>{
+          if(snapshot.quota?.report?.plan){
+            this.updateAccountStatus(key,snapshot);
+            if(this.planConflicts.has(key))await this.reload();
+            checkPlan();
+          }
+        },
         latestStatus:quota=>this.statusForQuota(job.account_key,quota),
         probeDisabled:this.probeDisabled,quotaSince:quotaHeldSince(db,job.account_key)},
       now:this.now,signal,render:this.render,stillCurrent,
@@ -269,6 +351,7 @@ export class Engine {
         }
       }});
     const finalCredential=initialCredential?.epoch ? await this.host.readCredentialEvidence(account).catch(()=>null):null;
+    checkPlan();
     const credential=initialCredential?.epoch && finalCredential?.epoch===initialCredential.epoch ? finalCredential:null;
     return withWrite(db,()=>{
       if(!(result.category==='fail' && options.channel!=='bps'?canRecordFailure():stillCurrent())) throw Error('job_cancelled');

@@ -221,6 +221,8 @@ test('Free 主月额度保留倒计时，附加窗口不显示',()=>{
   const card={provider:'codex',user:row.user,plan:'free',readAt:new Date(now).toISOString(),windows:[primary,{...primary,aside:true}]};
   const quota=readQuota({data:[card]},account,now);
   expect(quota.month.resetAt).toBe(reset);
+  const expired=readQuota({data:[{...card,plan:'Plus'}]},{...account,plan:'Free'},now);
+  expect(expired.month).toEqual(quota.month);
   expect(quota.report.windows.map(item=>item.resetAt)).toEqual([reset,undefined]);
 });
 
@@ -510,6 +512,16 @@ test('同轮两发：每轮裸发，续接固定账号，只带本轮票与路�
   for(let index=0;index<6;index+=2){
     expect(calls[index][1]).toBeNull();expect(calls[index+1][1]).toBe('__cflb=cf; __oailb=oa');
     expect(calls[index][2]).toBe(calls[index+1][2]);
+  }
+});
+
+test('套餐模型下架时门票保留模型错误，429 优先',async()=>{
+  for(const status of [200,404,429]){
+    const host=new MagpieHost({fetcher:async()=>Response.json({error:{code:'model_not_found'}},{status})});
+    host.eligibility=async()=>{throw Error('offline');};
+    const result=await host.probeOnce(account,{model:'demo',effort:'medium'});
+    expect(result.code).toBe(status===429?'probe_http_429':'model_unavailable');
+    expect(result.gatewayRequestCount).toBe(1);
   }
 });
 

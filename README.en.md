@@ -41,9 +41,17 @@ A pending account that passes a standalone formal check becomes healthy and is e
 
 Click a Codex OAuth quality badge for the last 200 short probes, hourly scores for seven days and manual checks. Choose Regular mode (default) or Short probe mode in **Settings → Quality checks → Automatic check mode**. Short probes replace routine checks on active healthy accounts. Initial checks, recovery and candidate selection still use formal tests. Active accounts follow the main switch, groups and schedule. Set separate intervals of 60–86400 seconds for Dog and Ciallo (defaults of 60 and 3600 seconds). The first Dog probe starts both timers. When both are due, only one runs. Ciallo takes priority unless the previous collision skipped Dog and no automatic Dog probe has run since. Manual checks leave the timers unchanged. Up to four accounts run concurrently. Each request uses quota. These results never change quality or routing.
 
-The last 20 valid Dog replies contribute 60 points, response rate and latency 10 each, and the latest valid Ciallo 20. Without Ciallo the other 80 points scale to 100. A deep check asks 20 locally generated questions sequentially at high reasoning effort, for up to 12 minutes. It compares JSON values and only grades complete runs. You can cancel it. Model replies are not stored.
+The last 20 valid Dog replies contribute 60 points, response rate and latency 10 each, and the latest valid Ciallo 20. Without Ciallo the other 80 points scale to 100. A deep check asks 20 locally generated questions sequentially at the profile’s effort (high without a profile), for up to 12 minutes. It compares JSON values and only grades complete runs. You can cancel it. Model replies are not stored.
 
 ## Routing and recovery
+
+### Checks by subscription
+
+In Settings → Quality checks → Checks by subscription, select all groups or one group, choose or type a plan name, set the model, reasoning effort and checks, then save. Names ignore case. Pro 100, Pro-100 and Pro100 match the same profile. Use inherited settings removes only the selected override.
+
+The first match wins in this order — group subscription, global subscription, group defaults, global defaults. Groups, queue order and schedules stay in place. Manual checks keep the selected method. Batch and automatic runs use the profile methods. Ticket follow-ups, HTML, fingerprints, short probes and deep checks use the selected model. Fingerprints expect that same model. Unsupported models or effort levels are reported without switching models. Hover over a plan badge for details. New history entries show the plan, model and effort used.
+
+Conflicts trigger quota and catalog checks. A Free catalog entry takes precedence, and a fresh Free report can correct an old Plus entry. Unresolved conflicts and missing data are flagged for review. The last known plan is retained when unavailable. A detected plan change discards in-flight results and can consume extra quota for a new check.
 
 In **Settings → Account routing → Account mode**, choose multi-account mode (default) for periodic checks by group or single-account mode for one serving account per group. Set each group’s model, reasoning effort and checks under Quality checks → Regular mode.
 

@@ -8,6 +8,7 @@ import { listHistory, hideBatch, undoBatch, clearKind, listPictures } from '../s
 import { FakeHost, FakeClock } from './support/fakes.mjs';
 import {MagpieHost} from '../src/host/magpie.mjs';
 import {readProgress} from '../src/db/progress.mjs';
+import {accountPlan,changeGroup,qualityAccountKeys} from '../src/db/groups.mjs';
 
 test('修改静置时长按原起点重算，静置引起的排期同步更新',async()=>{
   const {db,engine,host,clock,run}=await fixture();
@@ -107,6 +108,111 @@ test('临时缺少额度读数不会把重置卡状态抹掉，退出登录会�
     expect(count()).toBe(1);
     engine.updateAccountStatus('A',{login:'required'});
     expect(count()).toBeUndefined();
+  }finally{await engine.stop();db.close();}
+});
+
+const freeProfile={model:'small',effort:'low',probe:false,candy:true,fingerprint:false};
+
+for(const midRun of [false,true])test('套餐切换不使用旧结果或模型 '+(midRun?'运行中':'排队中'),async()=>{
+  const {db,engine,host,clock,drain}=await fixture();
+  try{
+    const account=host.rows[0],models=[];
+    account.plan='Plus';
+    account.models.push({id:'small',levels:['low']});
+    await engine.reload();
+    const settings=saveSettings(db,3,{planProfiles:{free:freeProfile}},clock.now()).settings;
+    const group=changeGroup(db,{expectedRev:4,action:'create',name:'mixed',probe:false,candy:false},settings,clock.now()).groups[0];
+    changeGroup(db,{expectedRev:5,action:'assign',id:group.id,accountKeys:['A']},settings,clock.now());
+    expect(qualityAccountKeys(db,settings).has('A')).toBe(false);
+    host.runPinned=async(row,plan)=>{
+      models.push(plan.model);
+      account.plan='Free';
+      return {outcome:'completed',text:plan.model==='small'?'21':'18'};
+    };
+    engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:crypto.randomUUID()});
+    if(!midRun)account.plan=' Free ';
+    await drain();
+    await Promise.all(engine.running);
+    expect(models).toEqual(midRun?['gpt-test','small']:['small']);
+    expect(getAccount(db,'A').quality).toBe('healthy');
+    expect(db.query('SELECT * FROM holds').all()).toEqual([]);
+    expect(host.writes).toEqual([]);
+    expect(listHistory(db,{}).items[0]).toMatchObject({model:'small',effort:'low',plan:'Free'});
+    expect(qualityAccountKeys(db,settings).has('A')).toBe(true);
+    expect(accountPlan(db,'A',settings)).toMatchObject({...freeProfile,previousPlan:'Plus',profileSource:'globalPlan'});
+    changeGroup(db,{expectedRev:6,action:'update',id:group.id,name:'mixed',enabled:false,planProfiles:{free:{...freeProfile,model:'group-test'}}},settings,clock.now());
+    expect(accountPlan(db,'A',settings)).toMatchObject({model:'group-test',autoEnabled:false,profileSource:'groupPlan'});
+    expect(qualityAccountKeys(db,settings).has('A')).toBe(false);
+    account.plan=null;
+    await engine.reload();
+    expect(accountPlan(db,'A',settings)).toMatchObject({model:'group-test',planPending:true});
+    account.plan='Pro 100';
+    await engine.reload();
+    expect(accountPlan(db,'A',settings)).toMatchObject({model:'gpt-test',profileSource:'group',previousPlan:'Free'});
+    expect(()=>saveSettings(db,7,{planProfiles:{pro100:{...freeProfile,enabled:true}}})).toThrow();
+  }finally{await engine.stop();db.close();}
+});
+
+test('套餐冲突主动刷新模型和额度，不可用模型不降级或误判',async()=>{
+  const {db,engine,host,clock,run}=await fixture();
+  try{
+    const settings=saveSettings(db,3,{planProfiles:{free:freeProfile},customModels:['small']},clock.now()).settings;
+    host.rows[0].plan='Free';
+    let refreshed=0;
+    const quota=plan=>({...host.status.quota,report:{readAt:clock.now(),plan,windows:[]}});
+    host.quotaSnapshot=async()=>new Map([['A',{quota:quota('Plus')}]]);
+    host.refreshAccountQuota=async()=>{refreshed++;clock.advance(1);return quota('Free');};
+    db.exec("UPDATE accounts SET quality='healthy' WHERE account_key='A'");
+    await run('quality');
+    expect(refreshed).toBe(1);
+    engine.updateAccountStatus('A',{quota:quota('Plus')},true);
+    expect(accountPlan(db,'A',settings)).toMatchObject({subscriptionPlan:'Free',planPending:true});
+    clock.advance(1);
+    engine.updateAccountStatus('A',{quota:quota('Free')},true);
+    expect(accountPlan(db,'A',settings)).toMatchObject({subscriptionPlan:'Free',planPending:false});
+    expect(host.calls).toEqual([]);
+    expect(getAccount(db,'A').quality).toBe('healthy');
+    expect(listHistory(db).items[0].evidence[0].code).toBe('model_unavailable');
+    host.status.quota=quota('Free');
+    host.rows[0].models.push({id:'small',levels:['low']});
+    await run('quality');
+    expect(host.calls).toEqual([['A','candy']]);
+  }finally{await engine.stop();db.close();}
+});
+
+test('套餐模型在网关下架时，手动门票不隔离原满血账号',async()=>{
+  const {db,engine,host,clock,run}=await fixture();
+  try{
+    host.rows[0].plan='Free';
+    host.rows[0].models.push({id:'small',levels:['low']});
+    saveSettings(db,3,{planProfiles:{free:{...freeProfile,probe:true,candy:false}}},clock.now());
+    db.exec("UPDATE accounts SET quality='healthy' WHERE account_key='A'");
+    host.probeReply={outcome:'model_unavailable',code:'model_unavailable'};
+    await run('probe');
+    expect(getAccount(db,'A').quality).toBe('healthy');
+    expect(host.calls).toEqual([['A','probe']]);
+    expect(host.writes).toEqual([]);
+    expect(listHistory(db).items[0].evidence[0].code).toBe('model_unavailable');
+  }finally{await engine.stop();db.close();}
+});
+
+test('只有资格复核读到 Free 时先刷新冲突和模型，再发送套餐请求',async()=>{
+  const {db,engine,host,clock,run}=await fixture();
+  try{
+    const account=host.rows[0],calls=[];
+    account.plan='Plus';
+    await engine.reload();
+    saveSettings(db,3,{planProfiles:{free:freeProfile}},clock.now());
+    host.status.quota.report={readAt:clock.now(),plan:'Free',windows:[]};
+    host.refreshAccountQuota=async()=>{
+      calls.push('refresh');
+      account.models.push({id:'small',levels:['low']});
+      return host.status.quota;
+    };
+    host.runPinned=async(row,plan)=>{calls.push(plan.model);return host.textReply;};
+    await run('candy');
+    expect(calls).toEqual(['refresh','small']);
+    expect(listHistory(db).items[0]).toMatchObject({model:'small',plan:'Free',category:'pass'});
   }finally{await engine.stop();db.close();}
 });
 

@@ -126,6 +126,24 @@ test('同账号串行采样，遇到阻塞和限流停止',async()=>{
   expect(await runFingerprint(options)).toMatchObject({outcome:'unknown',wireRequestCount:0});
 });
 
+test('套餐指纹巡检使用套餐模型作为期望值',async()=>{
+  const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
+  host.rows[0].plan='Pro 500';
+  host.rows[0].models.push({id:'gpt-6-luna',levels:['high']});
+  const engine=new Engine(db,host,{now:clock.now});
+  try{
+    await engine.reload();
+    const profile={model:'gpt-6-luna',effort:'high',probe:false,candy:false,fingerprint:true};
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',planProfiles:{pro500:profile}},clock.now());
+    engine.submit({source:'manual',mode:'quality',accountKey:'A',requestId:'profile'});
+    engine.fillSlots();await Promise.all(engine.running);
+    expect(host.calls).toEqual(Array(3).fill(['A','fingerprint']));
+    const history=db.query('SELECT model,effort,evidence_json FROM history').get();
+    expect(history).toMatchObject({model:profile.model,effort:profile.effort});
+    expect(JSON.parse(history.evidence_json)[0].expected).toBe(profile.model);
+  }finally{await engine.stop();db.close();}
+});
+
 test('指纹自动巡检与手动合并',async()=>{
   const db=openStore(':memory:'),host=new FakeHost(),clock=new FakeClock();
   host.rows=host.rows.slice(0,1);

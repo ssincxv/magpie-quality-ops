@@ -293,6 +293,15 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
   function syncPlan(badge,account){
     badge.textContent=account.plan || t("未知");
     badge.title=account.plan?t("供应商订阅：{0}", account.plan):t("供应商未返回订阅档位");
+    const plan=account.detection;
+    if(!plan)return;
+    const source={global:'全局默认配置',group:'分组默认配置',globalPlan:'全局套餐配置',groupPlan:'分组套餐配置'};
+    const quota=account.quota;
+    const windows=quota?.month?'30 天':quota?.five?.state==='not_applicable'?'每周':quota?.five && quota.week?'5 小时和每周':'未知';
+    badge.title=[badge.title,plan.planPending && t('套餐待复核'),plan.issue && names[plan.issue],
+      t('检测模型')+' · '+(plan.model??'—'),t('推理强度')+' · '+(plan.effort??'—'),
+      t('配置来源')+' · '+t(source[plan.profileSource]),t('额度类型')+' · '+t(windows),
+      plan.previousPlan && t('上次套餐')+' · '+plan.previousPlan].filter(Boolean).join(String.fromCharCode(10));
   }
   function syncQuota(cell,account) {
     const pending=pendingQuota.get(account.accountKey),busy=!!pending;
@@ -432,7 +441,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
     root.querySelector('[data-selected]').textContent=t("共 {0} 个账号{1} · 批量操作已选 {2} 个 · 上次质量检测 {3} · {4}", accounts.length, (qualityFilter || search.value)?t(" · 匹配 {0} 个", matches.length):'', picked, lastTime, qualitySchedule(view.data));
     const canDetect=detectionKeys().length>0;
     const hasMethods=accounts.some(account=>{
-      const scope=detectionScope(account.groupId);
+      const scope=account.detection??detectionScope(account.groupId);
       return account.kind!=='key' && selected.has(account.accountKey) && (scope.probe || scope.candy || scope.fingerprint);
     });
     for(const button of root.querySelectorAll('[data-run]')){
@@ -654,7 +663,7 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
       toggle.dataset.routeToggle='';toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(!!account.observedOn));toggle.setAttribute('aria-label',t("{0} 调度", account.label));
       const needsCheck=account.observedOn===false && (account.observation || account.importPending &&
         (account.holds.length>0 || account.qualityPhase!=='pending' || account.importReadyAt!==null));
-      const scope=detectionScope(account.groupId);
+      const scope=account.detection??detectionScope(account.groupId);
       const hasMethods=scope.probe || scope.candy || scope.fingerprint;
       const toggleLabel=needsCheck?t('检测后启用'):account.observedOn?t('启用'):t('禁用');
       toggle.toggleAttribute('data-check-required',needsCheck);

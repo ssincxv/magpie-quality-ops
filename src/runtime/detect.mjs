@@ -30,6 +30,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
     if (!stillCurrent() || signal.aborted) throw Error('job_cancelled');
     snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
     if (blocked()==='quota_unknown') snapshot=await host.eligibility(account,settings.model,{refresh:true,quotaSince:context.quotaSince});
+    if(snapshot.quota?.report?.plan)await context.checkSubscription?.(snapshot);
     const reason=blocked();
     if (reason) {
       skipReason=reason; stopped=true;
@@ -57,6 +58,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
       if(item==='fingerprint'){
         sample=await runFingerprint({db,host,account,settings,signal,onSample:context.onSample,stillCurrent:guard,recheck:async()=>{
           snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
+          if(snapshot.quota?.report?.plan)await context.checkSubscription?.(snapshot);
           return blocked();
         }});
         if(sample.outcome==='gate_closed')skipReason=sample.code;
@@ -87,6 +89,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
         sample.wireRequestCount=reply.wireRequestCount ?? null;
       }
     } catch(error) {
+      if(error.message==='subscription_changed')throw error;
       const timedOut=error?.name==='TimeoutError' || error?.code==='ETIMEDOUT';
       sample={outcome:'unknown',code:signal.aborted?'interrupted':timedOut?'request_timeout':'transport_error'};
     }
@@ -96,13 +99,19 @@ export async function runChecks({db,host, account, settings, items, before, cont
       ['budget_violation','interrupted','probe_http_429','gateway_http_429','unattributed_429'].includes(sample.code);
     if(item==='probe'){
       if(sample.code==='new_ticket' && sample.outcome==='fail')sample.outcome='unknown';
-      if(!['pass','fail','limit'].includes(sample.outcome))sample.outcome='unknown';
+      if(sample.outcome==='model_unavailable' || sample.code==='model_unavailable'){
+        sample.outcome='gate_closed';
+        sample.code=skipReason='model_unavailable';
+        stopped=true;
+      }
+      if(!['pass','fail','limit','gate_closed'].includes(sample.outcome))sample.outcome='unknown';
       verifyTicket=channel==='direct' && !stopped && sample.outcome==='unknown' &&
         (uncertainTickets.has(sample.code) || /^gateway_http_[45][0-9]{2}$/.test(sample.code));
     }
     if(channel==='direct' && item!=='html' && sample.outcome==='fail')stopped=true;
     const extra=verifyTicket && !stopped && sample.outcome==='unknown' && item===items.at(-1) && nextCheck(items,settings);
     if(extra)items.push(extra);
+    if(context.verifyPlan)await context.verifyPlan();
     finishAttempt(item,sample,extra);
     evidence.push({item,...sample});
   }
