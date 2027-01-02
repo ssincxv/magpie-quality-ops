@@ -15,10 +15,90 @@ function point(used,overrides={}){
   return {key:'private-key',plan:'private-plan',kind:'five',used,readAt:start+used*60000,resetAt:start+5*hour,
     tokens:used*100,usd:used,input:used*60,output:used*20,cacheRead:used*20,cacheWrite:0,model:'private-model',complete:true,...overrides};
 }
+test('report keeps inclusive retention boundaries and separates interleaved windows',()=>{
+  const db=openStore(':memory:');
+  try{
+    const since=start-90*24*hour;
+    const insert=db.query('INSERT INTO quota_trials(subject,kind,reset_at,observed,state,data) VALUES(?,?,?,?,?,?)');
+    for(const kind of ['week','five']){
+      for(const observed of [since-1,since,start,start+1]){
+        insert.run(String(observed),kind,kind==='week'?start:start+1,observed,'open','{}');
+      }
+    }
+    const {five,week}=trialReport(db,start).windows;
+    expect(five.cycles).toEqual({open:2});
+    expect(week.cycles).toEqual({incomplete:2});
+  }finally{db.close()}
+});
+
 const fixture=run=>async()=>{
   const db=openStore(':memory:');
   try{await run(db,sample=>recordTrials(db,[sample],sample.readAt));}finally{db.close();}
 };
+
+test('旧库重建报表索引后按窗口保留所有终态和到期记录',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'quota-report-'));
+  const path=join(directory,'quality.sqlite');
+  let db=openStore(path);
+  try{
+    db.exec('DROP INDEX quota_trial_report');
+    const insert=db.query('INSERT INTO quota_trials VALUES(?,?,?,?,?,?)');
+    const expected={five:{},week:{}};
+    for(const kind of ['five','week']){
+      for(const state of ['partial','missing','incomplete','unmatched','plan_changed','reset','other','open']){
+        for(const offset of [-90*24*hour-1,-90*24*hour,-1,0,1]){
+          const reset=start+(kind==='five'?0:1);
+          insert.run(state+offset,kind,reset,start+offset,state,'{}');
+          if(offset>0 || offset< -90*24*hour)continue;
+          const key=state==='open' && reset<=start?'incomplete':state;
+          expected[kind][key]=(expected[kind][key]??0)+1;
+        }
+      }
+    }
+    db.close();
+    db=openStore(path);
+    const {five,week}=trialReport(db,start).windows;
+    expect(five.cycles).toEqual(expected.five);
+    expect(week.cycles).toEqual(expected.week);
+    expect(db.query('SELECT count(*) AS total FROM quota_trials').get().total).toBe(80);
+  }finally{db.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+for(const gaps of [false,true])test('稀疏算法按相同周期配对，统计结果与独立排序一致 · 中间缺样 '+gaps,fixture(db=>{
+  const insert=db.query('INSERT INTO quota_trials VALUES(?,?,?,?,?,?)');
+  const reference=errors=>{
+    const sorted=errors.slice().sort((left,right)=>left-right);
+    const count=sorted.length;
+    return {count,mean:sorted.reduce((sum,value)=>sum+value,0)/count,
+      median:(sorted[Math.floor((count-1)/2)]+sorted[Math.floor(count/2)])/2,p90:sorted[Math.ceil(count*0.9)-1]};
+  };
+  for(const kind of ['five','week']){
+    const samples=[];
+    for(let index=0;index<137;index++){
+      const current=100+(index*13)%37;
+      const forecasts={current,previous:100+index%11};
+      if(index%3)forecasts.delta=100+index%29;
+      if(index<80 || gaps && index===115)forecasts.median=current;
+      if(gaps && index===136)delete forecasts.previous;
+      if(index>80)forecasts.similar=100+index%43;
+      samples.push(forecasts);
+      const values={tokens:forecasts,usd:{current:100}};
+      const data={last:{tokens:100,usd:100},predictions:[{threshold:25,values}]};
+      insert.run(String(index),kind,start+index,start-137+index,'complete',JSON.stringify(data));
+    }
+    const scores=trialReport(db,start).windows[kind].scores;
+    expect(scores.map(row=>row.method)).toEqual(['current','previous','median','current','delta','similar']);
+    for(const score of scores.filter(row=>row.metric==='tokens')){
+      const paired=samples.filter(row=>Number.isFinite(row[score.method]));
+      expect(score.absolutePercentageError).toEqual(reference(paired.map(row=>row[score.method]-100)));
+      expect(score.currentOnSameCycles).toEqual(reference(paired.map(row=>row.current-100)));
+      if(score.method==='current')continue;
+      const wins=paired.filter(row=>row[score.method]<row.current).length;
+      const losses=paired.filter(row=>row[score.method]>row.current).length;
+      expect(score.paired).toMatchObject({wins,losses,ties:paired.length-wins-losses});
+    }
+  }
+}));
 
 test('零用量滚动窗口只占一行，首次消费固定周期并保留零基线',fixture((db,add)=>{
   for(const kind of ['five','week'])for(const lag of [0,1000,120000]){

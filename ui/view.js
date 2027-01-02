@@ -51,9 +51,10 @@ export function evidenceText(samples) {
         fingerprint_samples:t("有效样本不足"),fingerprint_uncertain:t("置信度不足"),fingerprint_unsupported:t("目标模型未收录"),
         fingerprint_removed:t("模型指纹已移除"),fingerprint_unavailable:t("参考库加载失败")}[sample.code];
       const label=sample.outcome==='unknown'?t("无法判断 · "):'';
-      const score=Number.isFinite(sample.probability)?(100*sample.probability).toFixed(1)+'%':'';
+      const score=Number.isFinite(sample.probability)?Number((100*sample.probability).toFixed(2))+'%':'';
       return [t("指纹 ")+label+reason,sample.expected && t("目标 ")+sample.expected,sample.prediction && t("最接近 ")+sample.prediction,
-        score,sample.valid!=null && sample.valid+'/3',sample.partial && t("未完成整组检测")].filter(Boolean).join(' · ');
+        score,sample.valid!=null && sample.valid+'/3',Number.isFinite(sample.threshold) && t('判定门槛 {0}%',sample.threshold),
+        sample.partial && t("未完成整组检测")].filter(Boolean).join(' · ');
     }
     if(sample.partial && sample.outcome==='pass')return t("{0} 单项通过 · 未完成整组检测", names[sample.item]??sample.item);
     if(sample.code==='quota_unknown' && sample.unavailableWindows?.length){

@@ -185,7 +185,9 @@ export function apiHandler(app,port,pageAccess) {
         const scheduled=settings.enabled?qualityAccountKeys(db,settings):new Set();
         const single=settings.singleAccount?engine.single.overview(settings,observedAt):null;
         let nextQualityAt=null;
-        for(const account of db.query(`SELECT a.*,m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
+        for(const account of db.query(`SELECT a.account_key,a.label,a.kind,a.quality,a.observed_on,a.host_reserve,a.owner,a.manual,
+          a.intent_rev,a.rest_until,a.schedule_suspended,a.schedule_override,a.import_ready_at,a.import_pending,
+          m.group_id,coalesce(cycle.rest_started_at,c.failed_at) AS rest_since,r.next_quality,r.next_html,cycle.failures,cycle.phase,cycle.blocker,s.model AS speed_model,s.measured_at AS speed_at,s.tps,
           o.failures AS observation_failures,o.next_at AS observation_next,cap.cap,cap.source AS cap_source,cap.reason AS cap_reason,
           (SELECT json_group_array(reason ORDER BY reason) FROM holds WHERE account_key=a.account_key) AS held,
           action.status AS route_status,action.reason_code,h.before_quality,h.evidence_json,
@@ -260,7 +262,7 @@ export function apiHandler(app,port,pageAccess) {
         engine.fillSlots();
         return json(reply,202);
       }
-      if(path==='/api/run-progress')return json(readProgress(db,numeric(params,'after',null),params.get('requestId')));
+      if(path==='/api/run-progress')return json(readProgress(db,numeric(params,'after',null),params.get('requestId'),engine.jobControllers));
       if(segments[2]==='jobs' || segments[2]==='actions') {
         const job=segments[2]==='jobs';
         const row=job ? db.query('SELECT job_id AS id,state,finished_at FROM jobs WHERE job_id=?').get(segments[3])

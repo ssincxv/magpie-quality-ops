@@ -33,7 +33,7 @@ export async function probeTickets(host,account,settings,signal,stillCurrent=()=
       if(count===2){
         if(!ticket)return unknown('probe_no_second_ticket');
         const changed=ticket!==baseline;
-        return {outcome:changed?'fail':'pass',code:changed?'new_ticket':'same_ticket',gatewayRequestCount:count};
+        return {outcome:changed?'unknown':'pass',code:changed?'new_ticket':'same_ticket',gatewayRequestCount:count};
       }
       if(!ticket)return unknown('probe_no_first_ticket');
       baseline=ticket;

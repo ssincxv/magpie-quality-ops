@@ -502,13 +502,21 @@ test('同轮两发：每轮裸发，续接固定账号，只带本轮票与路�
   }});
   const probeAccount={accountKey:'probe-account',pin:'codex/test'};
   const settings={model:'demo',effort:'medium'};
-  for(const outcome of ['pass','fail','unknown'])await expect(host.probeOnce(probeAccount,settings)).resolves.toMatchObject({outcome,gatewayRequestCount:2});
+  for(const [outcome,code] of [['pass','same_ticket'],['unknown','new_ticket'],['unknown','probe_no_second_ticket']]){
+    await expect(host.probeOnce(probeAccount,settings)).resolves.toEqual({outcome,code,gatewayRequestCount:2});
+  }
   expect(calls.map(([ticket])=>ticket)).toEqual([null,'one',null,'two',null,'three']);
   expect(new Set(calls.map(call=>call[2])).size).toBe(3);
   for(let index=0;index<6;index+=2){
     expect(calls[index][1]).toBeNull();expect(calls[index+1][1]).toBe('__cflb=cf; __oailb=oa');
     expect(calls[index][2]).toBe(calls[index+1][2]);
   }
+});
+
+test('门票请求已收到 429 时复核异常也保留限流信号',async()=>{
+  const host=new MagpieHost({fetcher:async()=>new Response(null,{status:429})});
+  host.eligibility=async()=>{throw Error('offline');};
+  expect(await host.probeOnce(account,{model:'demo',effort:'medium'})).toEqual({outcome:'unknown',code:'probe_http_429',gatewayRequestCount:1});
 });
 
 test('首发缺票或失败停止，续接响应不完整或限流无法判定',async()=>{

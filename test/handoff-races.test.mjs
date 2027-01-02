@@ -14,6 +14,52 @@ import {readProgress} from '../src/db/progress.mjs'
 import {onRequest as middleware,onAccount} from '../src/host/reserve-middleware.mjs'
 import * as gateway from '../src/host/reserve-middleware.mjs'
 import {probeTickets} from '../src/host/ticket-probe.mjs'
+
+test('目录同步不产生空提交，另一连接修改的标签和启停状态会重新协调',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'catalog-sync-'));
+  const file=join(directory,'fixture.sqlite');
+  const db=openStore(file),other=openStore(file);
+  try{
+    const rows=new FakeHost().rows;
+    rows[1].observedOn=false;
+    const sync=()=>syncAccounts(db,rows,'lab',new Set(),1000);
+    const version=()=>other.query('PRAGMA data_version').get().data_version;
+    sync();
+    const before=version();
+    sync();
+    expect(version()).toBe(before);
+    other.exec("UPDATE accounts SET label='external',observed_on=1 WHERE account_key='B'");
+    sync();
+    expect(getAccount(other,'B')).toMatchObject({label:rows[1].label,observed_on:0,manual:'manual_off'});
+    expect(version()).not.toBe(before);
+  }finally{
+    other.close();db.close();
+    rmSync(directory,{recursive:true,force:true});
+  }
+});
+
+test('目录重排零写入，缺失、重复、套餐变化和路由保护逐项处理',()=>{
+  const db=openStore(':memory:');
+  try{
+    const [first,second]=new FakeHost().rows;
+    const sync=(rows,protectedKeys=[])=>syncAccounts(db,rows,'lab',new Set(protectedKeys),1000);
+    const writes=()=>db.query('SELECT total_changes() AS total').get().total;
+    sync([first,second]);
+    db.exec("UPDATE gateway_refs SET ref='known'");
+    const before=writes();
+    expect(sync([second,first])).toEqual([second,first]);
+    expect(writes()).toBe(before);
+    expect(sync([{...first,observedOn:false,plan:'new'}],['A'])[0].observedOn).toBe(true);
+    expect(getAccount(db,'B').present).toBe(0);
+    expect(db.query('SELECT plan,ref FROM gateway_refs WHERE account_key=?').get('A')).toEqual({plan:'new',ref:null});
+    sync([first,{...first,label:'last',observedOn:false},second]);
+    expect(getAccount(db,'A')).toMatchObject({label:'last',manual:'manual_off',observed_on:0});
+    expect(getAccount(db,'B').present).toBe(1);
+    db.exec("DELETE FROM gateway_refs WHERE account_key='B'");
+    sync([second]);
+    expect(db.query('SELECT plan FROM gateway_refs WHERE account_key=?').get('B')).toEqual({plan:null});
+  }finally{db.close()}
+});
 import {onRequest as request} from '../src/host/reserve-hooks.mjs'
 export async function lab(run,settings={},count=2){
  const priorDir=process.env.QUALITY_OPS_DATA_DIR
@@ -169,7 +215,7 @@ test('匿名引用缺失、套餐更改、重启和伪造请求不会错放隔�
  db.exec('DELETE FROM holds')
  expect(await native(changed)).toEqual(['A','B'])
 }))
-for(const grouped of [false,true])for(const outcome of ['pass','fail','probe_no_second_ticket'])test('原生隔离 '+String(grouped)+outcome,()=>lab(async({tick,engine,db,host,clock,manual,send,active,drain})=>{
+for(const grouped of [false,true])for(const [code,answer] of [['same_ticket',null],['new_ticket','18'],['probe_no_second_ticket','18'],['new_ticket','21'],['probe_no_second_ticket','21']])test('原生隔离 '+String(grouped)+code+answer,()=>lab(async({tick,engine,db,host,clock,manual,send,active,drain})=>{
  if(grouped){
   const change=command=>changeGroup(db,{...command,expectedRev:appState(db).config_rev},getSettings(db),clock.now())
   change({action:'create',name:'second'});change({action:'assign',id:listGroups(db)[0].id,accountKeys:['B']})
@@ -182,19 +228,26 @@ for(const grouped of [false,true])for(const outcome of ['pass','fail','probe_no_
  let requests=0
  host.request=async(path,options)=>{
   assert(options.guard());options.onSend();requests++
-  const ticket=requests===1 || outcome==='pass'?'first':outcome==='fail'?'second':null
+  const ticket=requests===1 || code==='same_ticket'?'first':code==='new_ticket'?'second':null
   return Response.json({status:'completed',output:[]},{headers:ticket?{'x-codex-turn-state':ticket}:{}})
  }
  host.probeOnce=(...args)=>probeTickets(host,...args)
- manual('A');engine.fillSlots();await drain()
+ host.calls=[];host.textReply={outcome:'completed',text:answer}
+ const job=manual('A');engine.fillSlots();await drain()
+ const passed=answer!=='18'
  assert.equal(requests,2)
+ expect(host.calls).toEqual(answer?[['A','candy']]:[])
+ const record=db.query('SELECT category,evidence_json FROM history WHERE run_id=?').get(job)
+ expect(record.category).toBe(passed?'pass':'fail')
+ expect(JSON.parse(record.evidence_json)[0]).toMatchObject({code,outcome:answer?'unknown':'pass'})
  const beforeDispatch=await native()
  await tick(5)
  const selected=await native()
  const calls=[];host.forwardConversation=async target=>{calls.push(target.accountKey);return Response.json({})}
  const reply=await send(AbortSignal.timeout(350));await reply.text()
- if(outcome!=='pass')expect(calls).not.toContain('A')
- expect(beforeDispatch.includes('A')).toBe(outcome==='pass');expect(selected.includes('A')).toBe(outcome==='pass');if(grouped)expect(selected).toContain('B')
+ if(!passed)expect(calls).not.toContain('A')
+ else if(!grouped)expect(calls).toEqual(['A'])
+ expect(beforeDispatch.includes('A')).toBe(passed);expect(selected.includes('A')).toBe(passed);if(grouped)expect(selected).toContain('B')
 },{},grouped?2:1),10000)
 for(const reboot of [false,true])test('额度拒绝 '+String(reboot),()=>lab(async({tick,host,send,restart,db,clock})=>{
  host.status.quota.report={readAt:clock.now()}

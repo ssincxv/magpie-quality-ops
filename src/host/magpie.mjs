@@ -287,8 +287,8 @@ export class MagpieHost {
     if(account.provider==='codex' && account.kind==='oauth' && payload?.error?.type==='usage_limit_reached'){
       return {outcome:'limit',code:'upstream_429'};
     }
-    const current=await this.eligibility(account,model);
-    if(current.cooldown==='active')return {outcome:'limit',code:'host_confirmed_429'};
+    const current=await this.eligibility(account,model).catch(()=>null);
+    if(current?.cooldown==='active')return {outcome:'limit',code:'host_confirmed_429'};
     return {outcome:'unknown',code:'unattributed_429'};
   }
 

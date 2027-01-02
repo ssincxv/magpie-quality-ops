@@ -49,6 +49,7 @@ export function openStore(path) {
         state TEXT NOT NULL,data TEXT NOT NULL CHECK(json_valid(data)),PRIMARY KEY(subject,kind,reset_at)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS quota_trial_observed ON quota_trials(observed);
+      CREATE INDEX IF NOT EXISTS quota_trial_report ON quota_trials(state,kind,observed) WHERE state!='open';
       CREATE INDEX IF NOT EXISTS quota_trial_open ON quota_trials(reset_at) WHERE state='open';
       CREATE INDEX IF NOT EXISTS quota_trial_latest ON quota_trials(subject,kind,observed DESC);
       CREATE TABLE IF NOT EXISTS single_scope_parked(scope TEXT NOT NULL,account_key TEXT NOT NULL REFERENCES accounts(account_key) ON DELETE CASCADE,

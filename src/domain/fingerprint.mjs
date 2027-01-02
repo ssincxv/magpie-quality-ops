@@ -237,7 +237,7 @@ export function fingerprintVerdict(analysis,expected,threshold){
     {...sample,outcome:'fail',code:'fingerprint_mismatch'};
 }
 
-export async function runFingerprint({db,host,account,settings,signal,stillCurrent,recheck}){
+export async function runFingerprint({db,host,account,settings,signal,stillCurrent,recheck,onSample}){
   const expected=settings.model.toLowerCase().replace(/^codex[/]/,'');
   const library=await fingerprintDetector(db,expected).catch(()=>null);
   if(!library)return {outcome:'unknown',code:'fingerprint_unavailable',wireRequestCount:0};
@@ -258,6 +258,7 @@ export async function runFingerprint({db,host,account,settings,signal,stillCurre
     if(reply.wireRequestCount>1)return {outcome:'unknown',code:'budget_violation',wireRequestCount};
     if(reply.outcome!=='completed')return {outcome:reply.outcome,code:reply.code,wireRequestCount};
     outputs.push({text:reply.text,expected_count:challenge.expected_count});
+    onSample?.(outputs.length);
   }
   const analysis=library.detector.analyze(outputs);
   if(excluded(db,expected) || analysis.prediction && excluded(db,analysis.prediction))return {...removed,wireRequestCount};

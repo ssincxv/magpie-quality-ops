@@ -29,7 +29,12 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
       AND NOT EXISTS(
         SELECT 1 FROM accounts WHERE host_instance=? AND provider='codex' AND present=1 AND observed_on IS NOT 0)`)
       .get(enabled[0].accountKey,instance,instance)?.account_key:null;
-    db.query('UPDATE accounts SET present=0 WHERE host_instance=?').run(instance);
+    const remaining=new Map();
+    for(const account of db.query(`SELECT a.account_key,a.kind,a.label,a.observed_on,a.host_reserve,a.manual,
+      a.import_ready_at,a.import_pending,g.account_key AS linked,g.plan
+      FROM accounts a LEFT JOIN gateway_refs g USING(account_key) WHERE a.host_instance=? AND a.present=1`).iterate(instance)){
+      remaining.set(account.account_key,account);
+    }
     const externalChange=db.query(`UPDATE accounts SET intent_rev=intent_rev+1,owner=?,manual=?,override_risk_rev=NULL,
       schedule_suspended=0,schedule_override=?,override_until=?,quota_check_at=NULL
       WHERE account_key=? AND observed_on IS NOT NULL AND observed_on<>? AND NOT EXISTS
@@ -40,25 +45,34 @@ export function syncAccounts(db, rows, instance, protectedRouting = new Set(), n
       import_pending=CASE WHEN excluded.kind='oauth' THEN accounts.import_pending ELSE 0 END`);
     const syncRef=db.query(`INSERT INTO gateway_refs(account_key,plan) VALUES (?,?)
       ON CONFLICT(account_key) DO UPDATE SET plan=excluded.plan,ref=NULL WHERE gateway_refs.plan IS NOT excluded.plan`);
-    return rows.map(row=>{
-      const current=getAccount(db,row.accountKey);
-      const held=!!db.query('SELECT 1 FROM holds WHERE account_key=?').get(row.accountKey);
+    const lookup=db.query('SELECT observed_on,host_reserve,manual FROM accounts WHERE account_key=?');
+    const hasHold=db.query('SELECT 1 FROM holds WHERE account_key=?');
+    const result=rows.map(row=>{
+      const prior=remaining.get(row.accountKey);
+      if(prior)remaining.delete(row.accountKey);
+      const current=prior??lookup.get(row.accountKey);
       const known=protectedRouting.has(row.accountKey)?current:null;
       const reserve=row.kind==='oauth' && (known ? !!known.host_reserve : row.observedOn && (current?.host_reserve===1 || row.accountKey===fallback));
       const observedOn=known?.observed_on!=null ? !!known.observed_on : row.observedOn && !reserve;
       if(!known && !reserve && current?.manual==='manual_off' && observedOn && current.observed_on===0){
         db.query('UPDATE accounts SET quota_check_at=NULL WHERE account_key=?').run(row.accountKey);
-      }else if(!known && !reserve){
+      }else if(!known && !reserve && current?.observed_on!=null && current.observed_on!==Number(observedOn)){
         const manual=!observedOn ? 'manual_off':'auto';
-        const override=closed && manual==='auto' && !held;
+        const override=closed && manual==='auto' && !hasHold.get(row.accountKey);
         externalChange.run(observedOn ? 'none':'external',manual,Number(override),override?nextOpening(settings,now):null,row.accountKey,Number(observedOn));
       }
       const readyAt=row.provider==='codex' && row.kind==='oauth'?importReadyAt:null;
-      save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',readyAt,Number(readyAt!==null));
-      if(row.kind==='oauth')syncRef.run(row.accountKey,row.plan??null);
+      if(!prior || prior.label!==row.label || prior.kind!==row.kind || prior.observed_on!==Number(observedOn) ||
+        row.kind!=='oauth' && (prior.import_ready_at!==null || prior.import_pending)){
+        save.run(row.accountKey,instance,row.provider,row.hostId,row.kind,row.label,Number(observedOn),observedOn ? 'none':'external',readyAt,Number(readyAt!==null));
+      }
+      if(row.kind==='oauth' && (prior?.linked==null || prior.plan!==(row.plan??null)))syncRef.run(row.accountKey,row.plan??null);
       if(!!current?.host_reserve!==reserve)db.query('UPDATE accounts SET host_reserve=? WHERE account_key=?').run(Number(reserve),row.accountKey);
       return observedOn===row.observedOn?row:{...row,observedOn};
     });
+    const hide=db.query('UPDATE accounts SET present=0 WHERE account_key=?');
+    for(const key of remaining.keys())hide.run(key);
+    return result;
   });
 }
 

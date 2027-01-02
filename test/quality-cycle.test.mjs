@@ -2,6 +2,7 @@ import {test,expect} from 'bun:test';
 import {openStore} from '../src/db/open.mjs';
 import {appState,getAccount,getRule,getSettings,saveSettings,selectAccounts} from '../src/db/catalog.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {fingerprintDetector} from '../src/domain/fingerprint.mjs';
 import {reconcileDue} from '../src/runtime/reconcile.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
 
@@ -34,6 +35,60 @@ async function fixture(run,patch={}){
   }finally{await engine.stop();db.close();}
 }
 
+test('换票后按组内配置补测，指纹通过即恢复，不重复请求糖果或指纹',async()=>{
+  const model='gpt-6-luna';
+  for(const candy of [false,true])await fixture(async({db,host,check,account,save})=>{
+    host.probeReply={outcome:'unknown',code:'new_ticket'};
+    const send=host.runPinned.bind(host);
+    host.runPinned=async(...args)=>{
+      const response=await send(...args);
+      return args[3]?{outcome:'unknown',code:'no_final'}:response;
+    };
+    await check('probe');
+    expect(account()).toMatchObject({quality:'pending',observed_on:0});
+    host.rows[0].models[0].id=model;
+    save({model,candy,fingerprint:true});
+    host.calls=[];
+    const library=await fingerprintDetector(db,model),original=library.detector;
+    library.detector={analyze:outputs=>({decision:'scored',prediction:model,used_outputs:outputs.length,probability:0.99})};
+    try{await check('probe');}finally{library.detector=original;}
+    expect(host.calls.map(call=>call[1])).toEqual(['probe',...(candy?['candy']:[]),'fingerprint','fingerprint','fingerprint']);
+    expect(account()).toMatchObject({quality:'healthy',observed_on:1});
+    expect(host.writes).toEqual([['A',false],['A',true]]);
+    expect(db.query('SELECT mode,category FROM history ORDER BY rowid DESC LIMIT 1').get())
+      .toEqual({mode:candy?'probe+candy+fingerprint':'probe+fingerprint',category:'pass'});
+  });
+});
+
+test('待判定账号手动指纹通过恢复启用，下一轮缺票和补测无结论不抹掉满血',()=>fixture(async({db,host,clock,check,account,cycle,due,tick,save})=>{
+  const model='gpt-6-luna';
+  host.rows[0].models[0].id=model;
+  save({model,candy:false});
+  host.probeReply={outcome:'unknown',code:'probe_no_second_ticket',gatewayRequestCount:2};
+  host.textReply={outcome:'unknown',code:'no_final'};
+  await check('probe');
+  expect(account()).toMatchObject({quality:'pending',observed_on:0});
+  expect(db.query("SELECT reason FROM holds WHERE account_key='A'").all()).toEqual([{reason:'baseline'}]);
+  const library=await fingerprintDetector(db,model);
+  const original=library.detector;
+  library.detector={analyze:outputs=>({decision:'scored',prediction:model,used_outputs:outputs.length,probability:0.95})};
+  host.textReply={outcome:'completed',text:'sample'};
+  try{await check('fingerprint');}finally{library.detector=original;}
+  expect(host.calls.slice(-3)).toEqual(Array(3).fill(['A','fingerprint']));
+  expect(account()).toMatchObject({quality:'healthy',observed_on:1,import_pending:0,rest_until:null});
+  expect(cycle()).toMatchObject({phase:'healthy',failures:0});
+  expect(db.query("SELECT reason FROM holds WHERE account_key='A'").all()).toEqual([]);
+  expect(db.query("SELECT category,after_quality,action_status FROM history WHERE mode='fingerprint'").get())
+    .toEqual({category:'pass',after_quality:'healthy',action_status:'confirmed'});
+  host.textReply={outcome:'unknown',code:'incomplete_response'};
+  clock.advance(due()-clock.now());await tick();
+  expect(account()).toMatchObject({quality:'healthy',observed_on:1});
+  expect(cycle()).toMatchObject({phase:'retry',failures:0});
+  expect(due()).toBe(clock.now()+5*minute);
+  expect(host.calls.slice(-2)).toEqual([['A','probe'],['A','candy']]);
+  expect(host.writes).toEqual([['A',false],['A',true]]);
+}));
+
 test('首败立即停用，同桶失败只计一次，重启后单项通过解除观察',()=>fixture(async({host,clock,check,account,restart,db})=>{
   const observation=()=>db.query('SELECT * FROM quality_observations WHERE account_key=?').get('A');
   await check();
@@ -47,7 +102,9 @@ test('首败立即停用，同桶失败只计一次，重启后单项通过解�
   await restart();
   expect(observation()?.failures).toBe(1);
   host.probeReply={outcome:'unknown',code:'request_timeout'};
+  host.textReply={outcome:'unknown',code:'no_final'};
   await check('probe');
+  expect(host.calls.slice(-2)).toEqual([['A','probe'],['A','candy']]);
   expect(observation()?.failures).toBe(1);
   host.probeReply={outcome:'pass'};
   await check('probe');
@@ -138,8 +195,9 @@ test('连续失败逐档延长，末档重复；清理历史、HTML 和重启不
 
 test('未知不升档，不缩短降智保护；按独立间隔重试',()=>fixture(async({host,clock,check,cycle,due,account,tick})=>{
   host.probeReply={outcome:'fail'};await check();const end=due();
-  clock.advance(minute);host.probeReply={outcome:'unknown',code:'request_timeout'};await check('probe');
-  host.textReply={outcome:'unknown'};
+  clock.advance(minute);host.probeReply={outcome:'unknown',code:'request_timeout'};
+  host.textReply={outcome:'unknown'};await check('probe');
+  expect(host.calls.slice(-2)).toEqual([['A','probe'],['A','candy']]);
   expect(cycle().failures).toBe(1);expect(due()).toBe(end);expect(account().observed_on).toBe(0);
   clock.advance(14*minute);await tick();expect(due()).toBe(clock.now()+5*minute);
   clock.advance(5*minute);host.probeReply={outcome:'pass'};await tick();expect(account().observed_on).toBe(1);

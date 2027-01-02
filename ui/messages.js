@@ -613,6 +613,7 @@ export const messages={
   "数字序列异常": ["Unexpected number sequence","数列異常"],
   "有效样本不足": ["Too few valid samples","有効サンプル不足"],
   "置信度不足": ["Low confidence","信頼度不足"],
+  "判定门槛 {0}%": ["Threshold {0}%","判定しきい値 {0}%"],
   "目标模型未收录": ["Target model missing","対象モデル未登録"],
   "模型指纹已移除": ["Fingerprint removed","指紋削除済み"],
   "参考库加载失败": ["Library unavailable","参照データ読込失敗"],

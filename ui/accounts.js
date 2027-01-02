@@ -708,7 +708,16 @@ export function accountPanel(view,refresh,openHistory,run,waitAction,gallery) {
           if(button.disabled || pendingManualRuns.has(runKey))return;
           if(mode==='dog' || mode==='ciallo')return openMonitor(account,refresh,mode);
           pendingManualRuns.add(runKey);syncVisibleManualButtons(key);
-          try{await run('manual',mode,key);}
+          try{await run('manual',mode,key,undefined,report=>{
+            if(mode!=='fingerprint' || !report.total)return;
+            if(report.finished===report.total){
+              const result=report.stopped?t('中止 {0}',report.stopped):report.fingerprint?evidenceText([report.fingerprint]):
+                report.skip?t('跳过 {0}',report.skip):t('已结束');
+              notify(account.label+' · '+result);
+            }else if(report.stage?.item==='fingerprint'){
+              notify(account.label+' · '+t('指纹检测')+' '+(report.stage.samples??0)+'/3');
+            }
+          });}
           catch(error){await refresh().catch(()=>{});throw error;}
           finally{pendingManualRuns.delete(runKey);syncVisibleManualButtons(key);}
         });

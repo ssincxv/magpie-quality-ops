@@ -85,6 +85,21 @@ test('探针评分图标复用、变分动效、缺测断线及键盘读数',asy
     }
     await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
     data.trend=[];await badge.click();await dialog.locator('.qo-probe-empty').waitFor();
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+    await page.setViewportSize({width:1440,height:900});
+    await page.route('**/api/runs',route=>route.fulfill({json:{requestId:'manual-fingerprint'}}));
+    let samples=1;
+    await page.route('**/api/run-progress*',route=>route.fulfill({json:{start:0,latest:1,total:1,
+      running:Number(samples<3),queued:0,finished:Number(samples===3),stage:samples<3?{item:'fingerprint',items:1,completed:0,samples,reserved_at:Date.now()}:null,
+      fingerprint:{item:'fingerprint',code:'fingerprint_uncertain',outcome:'unknown',probability:0.8875,threshold:95,valid:3}}}));
+    const manual=page.locator('[data-account="A"] [data-manual-run=fingerprint]');
+    await manual.click();
+    await page.locator('[data-feedback]').filter({hasText:'指纹检测 1/3'}).waitFor();
+    samples=2;
+    await page.locator('[data-progress-value]').filter({hasText:'66%'}).waitFor();
+    samples=3;
+    await page.locator('[data-feedback]').filter({hasText:/置信度不足.*88.75%.*判定门槛 95%/}).waitFor();
+    await page.locator('[data-account="A"] [data-manual-run=fingerprint]:enabled').waitFor();
     expect(errors).toEqual([]);
   }finally{await browser?.close();await service.stop();rmSync(directory,{recursive:true,force:true})}
 },35000);
@@ -228,6 +243,44 @@ test('账号 HTML 小图打开隔离的原生 SVG 轮播，播放暂停不影响
     expect(externalRequests).toEqual([]);
   }finally{await browser?.close();await service.stop();}
 },45000);
+
+test('待判定筛选中的账号通过单项糖果或门票补测后转入满血并启用',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'ops-pending-recovery-'));
+  const host=new FakeHost(),db=openStore(join(directory,'quality.sqlite'));
+  host.verifyManagementKey=async()=>{};
+  host.probeReply={outcome:'unknown',code:'new_ticket',gatewayRequestCount:2};
+  for(const account of host.rows)account.observedOn=false;
+  try{
+    saveSettings(db,1,{model:'gpt-test',effort:'medium',enabled:false,probe:true,candy:false,htmlAuto:false});
+    syncAccounts(db,host.rows,'lab');
+    db.exec("INSERT INTO holds VALUES ('A','baseline',NULL,0),('B','baseline',NULL,0)");
+  }finally{db.close();}
+  const values=new Map(),store={get:async key=>values.get(key),set:async(key,value)=>values.set(key,value),remove:async key=>values.delete(key)};
+  const temp=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response()});const port=temp.port;await temp.stop(true);
+  const service=startService({port,application:{directory,host,store}});
+  let browser;
+  try{
+    browser=await chromium.launch({executablePath:browserPath(),headless:true,chromiumSandbox:true});
+    const page=await browser.newPage();page.setDefaultTimeout(10000);
+    await page.goto('http://127.0.0.1:'+port);
+    await page.locator('[data-pair-key]').fill(crypto.randomUUID());await page.locator('[data-pair-submit]').click();
+    const pending=page.locator('[data-quality-filter=pending]'),healthy=page.locator('[data-quality-filter=healthy]');
+    for(const [key,mode] of [['A','candy'],['B','probe']]){
+      const row=page.locator('[data-account="'+key+'"]');
+      await pending.click();
+      await row.locator('[data-route-toggle][aria-checked=false]').waitFor();
+      await row.locator('[data-manual-run='+mode+']').click();
+      await row.waitFor({state:'detached'});
+      await healthy.click();
+      await row.locator('[data-route-toggle][aria-checked=true]').waitFor();
+      expect(await row.locator('[data-monitor]').getAttribute('aria-label')).toContain('变为满血');
+    }
+    expect(await pending.locator('b').textContent()).toBe('0');
+    expect(await healthy.locator('b').textContent()).toBe('2');
+    expect(host.calls).toEqual([['A','candy'],['B','probe'],['B','candy']]);
+    expect(host.writes).toEqual([['A',true],['B',true]]);
+  }finally{await browser?.close();await service.stop();rmSync(directory,{recursive:true,force:true});}
+},35000);
 
 test('暂停自动检测时，新账号可直接启用、手动单测和清零冷却',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'ops-import-controls-'));
@@ -1144,10 +1197,10 @@ test('真实浏览器配对、勾选、单项检测、历史和设置',async()=>
     await page.locator('[data-setting-panel=qo-dispatch-panel]').click();
     expect(await page.getByRole('switch',{name:'账号启用时段'}).isChecked()).toBe(false);
     expect(await page.getByLabel('启用时间',{exact:true}).isVisible()).toBe(false);
-    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.36'}}),{times:1});
+    await page.route('**/api/updates',route=>route.fulfill({json:{status:'up_to_date',installed:'0.1.37'}}),{times:1});
     await page.locator('[data-setting-panel=qo-about-panel]').click();
     await page.getByRole('button',{name:'检查更新'}).click();
-    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.36 已是最新。'}).waitFor();
+    await page.locator('[data-update-status]').filter({hasText:'当前版本 0.1.37 已是最新。'}).waitFor();
     const project=page.getByRole('link',{name:'打开仓库'});
     expect(await project.getAttribute('href')).toBe('https://github.com/ssincxv/magpie-quality-ops');
     expect(await page.locator('[data-repository-name]').textContent()).toBe('ssincxv/magpie-quality-ops');

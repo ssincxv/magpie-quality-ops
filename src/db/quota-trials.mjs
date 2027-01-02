@@ -3,7 +3,6 @@ import {withWrite} from './open.mjs';
 
 const day=86400000;
 const checkpoints=[10,25,50,75];
-const methods=['current','delta','previous','median','similar'];
 const metrics=['tokens','usd'];
 const digest=value=>createHash('sha256').update(value).digest('hex');
 const ascending=(left,right)=>left-right;
@@ -112,18 +111,15 @@ export function resetTrials(db,key,now){
 
 function summary(errors){
   if(!errors.length)return null;
-  errors.sort(ascending);
-  return {count:errors.length,mean:errors.reduce((sum,error)=>sum+error,0)/errors.length,
-    median:midpoint(errors),p90:errors[Math.ceil(errors.length*0.9)-1]};
+  const sorted=new Float64Array(errors).sort();
+  let sum=0;
+  for(let index=0;index<errors.length;index++)sum+=sorted[index];
+  return {count:errors.length,mean:sum/errors.length,
+    median:midpoint(sorted),p90:sorted[Math.ceil(errors.length*0.9)-1]};
 }
 
-function pairedStats(errors,baseline){
-  let wins=0,losses=0;
-  for(const [index,error] of errors.entries()){
-    if(error<baseline[index])wins++;
-    if(error>baseline[index])losses++;
-  }
-  const count=wins+losses,ties=errors.length-count;
+function pairedStats(wins,losses,total){
+  const count=wins+losses,ties=total-count;
   if(!count)return {wins,losses,ties,winRate:null,winRate95:null,enoughSamples:false};
   const winRate=wins/count,critical=1.96,squared=critical**2;
   const center=(wins+squared/2)/(count+squared);
@@ -131,32 +127,85 @@ function pairedStats(errors,baseline){
   return {wins,losses,ties,winRate,winRate95:[Math.max(0,center-radius),Math.min(1,center+radius)],enoughSamples:count>=30};
 }
 
+function scoreForecast(bucket,groups,threshold,metric,method,value,actual,current){
+  if(!Number.isFinite(value))return;
+  let group=bucket[method];
+  if(!group){
+    group=bucket[method]={threshold,metric,method,errors:[],baseline:null,wins:0,losses:0,bucket};
+    groups.push(group);
+  }
+  if(method==='current')group.errors.push(current);
+  else{
+    const error=Math.abs(value-actual)*100/actual;
+    if(error<current)group.wins++;
+    if(error>current)group.losses++;
+    if(group.baseline)group.baseline.push(current);
+    else if(bucket.missingCurrent || bucket.current.errors.length!==group.errors.length+1){
+      group.baseline=group.errors.length?bucket.current.errors.slice(0,group.errors.length):[];
+      group.baseline.push(current);
+    }
+    group.errors.push(error);
+  }
+}
+
 export function trialReport(db,now){
   const report={reference:'local_gateway_only',externalUsageVerified:false,unit:'percent',retentionDays:90,windows:{}};
-  for(const kind of ['five','week']){
-    const cycles={},groups=new Map();
-    for(const row of db.query('SELECT state,reset_at,data FROM quota_trials WHERE kind=? AND observed BETWEEN ? AND ?').iterate(kind,now-90*day,now)){
-      const state=row.state==='open' && row.reset_at<=now?'incomplete':row.state;
-      cycles[state]=(cycles[state]??0)+1;
-      if(state!=='complete')continue;
-      const {last,predictions}=JSON.parse(row.data);
-      for(const {threshold,values} of predictions){
-        for(const metric of metrics)for(const method of methods){
-          const value=values[metric][method];
-          if(!Number.isFinite(value))continue;
-          const key=[threshold,metric,method].join(':');
-          if(!groups.has(key))groups.set(key,{threshold,metric,method,errors:[],baseline:[]});
-          const group=groups.get(key);
-          const error=prediction=>Math.abs(prediction-last[metric])*100/last[metric];
-          group.errors.push(error(value));
-          if(method!=='current')group.baseline.push(error(values[metric].current));
-        }
+  const windows=new Map(['five','week'].map(kind=>[kind,{cycles:{},groups:[],byThreshold:new Map()}]));
+  const rows=db.query(`WITH RECURSIVE states(state) AS (
+    SELECT min(state) FROM quota_trials INDEXED BY quota_trial_report WHERE state!='open'
+    UNION ALL
+    SELECT (SELECT min(state) FROM quota_trials INDEXED BY quota_trial_report WHERE state!='open' AND state>states.state)
+    FROM states WHERE state IS NOT NULL
+  ), kinds(kind) AS (VALUES ('five'),('week')),
+  active(state,five,week) AS (
+    SELECT 'incomplete',count(*) FILTER (WHERE kind='five'),count(*) FILTER (WHERE kind='week')
+    FROM quota_trials INDEXED BY quota_trial_open
+    WHERE state='open' AND reset_at<=?2 AND observed BETWEEN ?1 AND ?2
+    UNION ALL
+    SELECT 'open',count(*) FILTER (WHERE kind='five'),count(*) FILTER (WHERE kind='week')
+    FROM quota_trials INDEXED BY quota_trial_open
+    WHERE state='open' AND reset_at>?2 AND observed BETWEEN ?1 AND ?2
+  )
+    SELECT kind,state,(SELECT count(*) FROM quota_trials INDEXED BY quota_trial_report
+      WHERE state!='open' AND state=states.state AND kind=kinds.kind AND observed BETWEEN ?1 AND ?2) AS total,NULL AS data
+    FROM states CROSS JOIN kinds WHERE state!='complete'
+    UNION ALL
+    SELECT kind,state,CASE kind WHEN 'five' THEN five ELSE week END,NULL FROM active CROSS JOIN kinds
+    UNION ALL
+    SELECT kind,state,1,data FROM quota_trials INDEXED BY quota_trial_report
+    WHERE state!='open' AND state='complete' AND kind IN ('five','week') AND observed BETWEEN ?1 AND ?2`);
+  for(const {kind,state,total,data} of rows.iterate(now-90*day,now)){
+    if(!total)continue;
+    const {cycles,groups,byThreshold}=windows.get(kind);
+    cycles[state]=(cycles[state]??0)+total;
+    if(state!=='complete')continue;
+    const {last,predictions}=JSON.parse(data);
+    for(const {threshold,values} of predictions){
+      let buckets=byThreshold.get(threshold);
+      if(!buckets){
+        buckets={tokens:{},usd:{}};
+        byThreshold.set(threshold,buckets);
+      }
+      for(const metric of metrics){
+        const forecasts=values[metric],actual=last[metric],bucket=buckets[metric];
+        const current=Math.abs(forecasts.current-actual)*100/actual;
+        if(!Number.isFinite(forecasts.current))bucket.missingCurrent=true;
+        scoreForecast(bucket,groups,threshold,metric,'current',forecasts.current,actual,current);
+        scoreForecast(bucket,groups,threshold,metric,'delta',forecasts.delta,actual,current);
+        scoreForecast(bucket,groups,threshold,metric,'previous',forecasts.previous,actual,current);
+        scoreForecast(bucket,groups,threshold,metric,'median',forecasts.median,actual,current);
+        scoreForecast(bucket,groups,threshold,metric,'similar',forecasts.similar,actual,current);
       }
     }
-    const scores=Array.from(groups.values(),({errors,baseline,...group})=>{
-      const paired=baseline.length?pairedStats(errors,baseline):null;
-      const absolutePercentageError=summary(errors);
-      return {...group,paired,absolutePercentageError,currentOnSameCycles:group.method==='current'?{...absolutePercentageError}:summary(baseline)};
+  }
+  for(const [kind,{cycles,groups}] of windows){
+    for(const group of groups)group.summary=summary(group.errors);
+    const scores=groups.map(({threshold,metric,method,errors,baseline,bucket,wins,losses,summary:absolutePercentageError})=>{
+      const paired=method!=='current'?pairedStats(wins,losses,errors.length):null;
+      const current=bucket.current;
+      const currentOnSameCycles=baseline?summary(baseline):errors.length===current.errors.length
+        ?{...current.summary}:summary(current.errors.slice(0,errors.length));
+      return {threshold,metric,method,paired,absolutePercentageError,currentOnSameCycles};
     });
     report.windows[kind]={cycles,scores,status:scores.length?'local_only':'insufficient_data'};
   }

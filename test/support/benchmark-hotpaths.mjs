@@ -36,7 +36,15 @@ async function measure(operation,read=value=>value){
 }
 try{
   await engine.reload();
-  if(name==='trace'){
+  if(name==='sync' || name==='reload'){
+    host.rows=Array.from({length:size},(_,index)=>({...host.rows[0],accountKey:'item'+index,hostId:'item'+index,observedOn:index===0}));
+    const {syncAccounts}=await import(new URL('db/catalog.mjs',source).href);
+    await engine.reload();
+    const changes=()=>db.query('SELECT total_changes() AS writes').get().writes;
+    const before=changes();
+    await measure(()=>name==='reload'?engine.reload():syncAccounts(db,host.rows,host.instance??'lab',new Set(),now));
+    console.log(JSON.stringify({name,size,writesPerCall:(changes()-before)/10}));
+  }else if(name==='trace'){
     const accounts=Array.from({length:size},(_,index)=>({...host.rows[0],accountKey:String(index),user:'Fixture-'+index}));
     const routes=accounts.map(({user},index)=>({session:'session-'+index,time:new Date(now).toISOString(),
       tries:[{id:index,done:false}],order:[{id:index,kind:'account',provider:'codex',user:user.toLowerCase()}]}));
@@ -112,6 +120,32 @@ try{
       FROM accounts CROSS JOIN slots WHERE account_key GLOB 'p*'`);
     const prune=db.transaction(()=>prunePictures(db,now));
     await measure(()=>prune.immediate(),()=>db.query('SELECT picture_id FROM pictures ORDER BY picture_id').all());
+  }else if(['report','report-empty','report-mixed','report-open'].includes(name)){
+    const {trialReport}=await import(new URL('db/quota-trials.mjs',source).href);
+    const insert=db.query('INSERT INTO quota_trials(subject,kind,reset_at,observed,state,data) VALUES(?,?,?,?,?,?)');
+    const mixed=name==='report-mixed';
+    db.transaction(()=>{
+      for(let index=0;index<size;index++){
+        const observed=now-index;
+        const state=mixed?['complete','partial','open','reset','missing'][index%5]
+          :name==='report'?'complete':name==='report-open'?'open':'reset';
+        const reset=state==='open' && index%4<2?now+index+1:observed;
+        const last=mixed?{tokens:10000+index%4093,usd:100+index/3217}:{tokens:10000,usd:100};
+        const point=mixed?{...last,readAt:observed,model:'a'.repeat(64),input:8000,output:1000,cacheRead:1000}:undefined;
+        const predictions=state!=='complete'?[]:[10,25,50,75].map(threshold=>{
+          const values={};
+          for(const metric of ['tokens','usd']){
+            const scale=metric==='tokens'?100:1;
+            values[metric]={current:(90+index%23)*scale,previous:98*scale,median:102*scale,similar:99*scale};
+            if(threshold>10)values[metric].delta=(85+index%31)*scale;
+          }
+          return {threshold,values,point};
+        });
+        insert.run('s'+index,index%2?'week':'five',reset,observed,state,
+          JSON.stringify({last,predictions}));
+      }
+    })();
+    await measure(()=>trialReport(db,now));
   }else if(name==='trials'){
     const {recordTrials}=await import(new URL('db/quota-trials.mjs',source).href);
     db.exec(`WITH RECURSIVE nums(num) AS (VALUES(0) UNION ALL SELECT num+1 FROM nums WHERE num+1<${size})

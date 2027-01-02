@@ -33,6 +33,10 @@ When a check fails, the plugin pauses routing and schedules a retest. Recovery a
 
 An explicit failure takes priority. Otherwise, one passed quality check is enough for a healthy verdict unless the account is rate-limited. Inconclusive results alone cannot establish recovery. These checks cannot prove model identity.
 
+If either ticket is missing, the ticket changes, or the probe fails or returns an incomplete response, the plugin uses the other formal checks in the same round. If still inconclusive, it tries unused checks once each, even for a probe-only request. Candy costs one request. Fingerprinting requires the setting to be on and uses up to three samples. It runs first if Candy is off and fingerprinting is on. Rate limits and cancellation stop further checks.
+
+A pending account that passes a standalone formal check becomes healthy and is enabled when eligible. In single-account mode it joins standby if the group already has a usable account. Inconclusive follow-ups to missing or changed tickets preserve a healthy verdict.
+
 ### Probe monitoring
 
 Click a Codex OAuth quality badge for the last 200 short probes, hourly scores for seven days and manual checks. Choose Regular mode (default) or Short probe mode in **Settings → Quality checks → Automatic check mode**. Short probes replace routine checks on active healthy accounts. Initial checks, recovery and candidate selection still use formal tests. Active accounts follow the main switch, groups and schedule. Set separate intervals of 60–86400 seconds for Dog and Ciallo (defaults of 60 and 3600 seconds). The first Dog probe starts both timers. When both are due, only one runs. Ciallo takes priority unless the previous collision skipped Dog and no automatic Dog probe has run since. Manual checks leave the timers unchanged. Up to four accounts run concurrently. Each request uses quota. These results never change quality or routing.

@@ -174,6 +174,108 @@ test('限流复测在静置结束并通过最新宿主检查前不进入队列',
   }finally{await engine.stop();db.close();}
 });
 
+for(const [code,count] of [['probe_no_first_ticket',1],['probe_no_second_ticket',2],['new_ticket',2],
+  ['incomplete_response',2],['transport_error',1],['gateway_http_503',1],['invalid_ticket_header',1]]){
+  test('门票异常同轮补测并按糖果结果恢复或隔离 '+code,async()=>{
+    const {db,host,clock,engine,run}=await fixture();
+    let requests=0;
+    try{
+      saveSettings(db,3,{candy:false},clock.now());
+      const adapter=new MagpieHost({fetcher:async()=>{
+        const first=++requests%count!==0;
+        if(code==='transport_error')throw Error('offline');
+        if(code==='gateway_http_503')return new Response(null,{status:503});
+        if(!first && code==='incomplete_response')return Response.json({status:'incomplete',output:[]});
+        const ticket=first?'original':code==='new_ticket'?'different':code==='invalid_ticket_header'?'invalid header':null;
+        return Response.json({status:'completed',output:[]},{headers:ticket?{'x-codex-turn-state':ticket}:{}});
+      }});
+      host.capabilities=adapter.capabilities;host.probeOnce=adapter.probeOnce.bind(adapter);
+      for(const [mode,text,category,quality,enabled] of [['probe','18','fail','degraded',0],['quality','21','pass','healthy',1]]){
+        clock.advance(1000);host.textReply={outcome:'completed',text};
+        const job=await run(mode,'A',mode==='quality'?'batch':'manual');
+        const [record]=listHistory(db).items;
+        expect(record.evidence).toMatchObject([{item:'probe',code,outcome:'unknown',gatewayRequestCount:count},{item:'candy',outcome:category}]);
+        expect(record.category).toBe(category);
+        expect(JSON.parse(job.options_json).items).toEqual(['probe','candy']);
+        expect(getAccount(db,'A')).toMatchObject({quality,observed_on:enabled});
+        expect(db.query("SELECT reason FROM holds WHERE account_key='A'").all()).toEqual(enabled?[]:[{reason:'quality'}]);
+      }
+      expect(requests).toBe(count*2);
+      expect(host.calls).toEqual([['A','candy'],['A','candy']]);
+      expect(host.writes).toEqual([['A',false],['A',true]]);
+    }finally{await engine.stop();db.close();}
+  });
+}
+
+test('单测门票补测期间展示两个阶段并合并同账号手动糖果，不提前隔离',async()=>{
+  const {db,engine,host}=await fixture();
+  try{
+    host.probeReply={outcome:'fail',code:'new_ticket'};
+    let progress,shared,held;
+    host.runPinned=async()=>{
+      progress=readProgress(db,null,'original');
+      held=db.query("SELECT reason FROM holds WHERE account_key='A'").all();
+      shared=engine.submit({source:'manual',mode:'candy',accountKey:'A',requestId:'also'});
+      return {outcome:'completed',text:'21'};
+    };
+    const initial=engine.submit({source:'manual',mode:'probe',accountKey:'A',requestId:'original'});
+    engine.fillSlots();await Promise.all(engine.running);
+    expect(progress).toMatchObject({stage:{item:'candy',items:2,completed:1}});
+    expect(shared.jobIds).toEqual(initial.jobIds);
+    expect(held).toEqual([]);
+    expect(readProgress(db,null,'also')).toMatchObject({total:1,finished:1,skip:0});
+    expect(getAccount(db,'A').quality).toBe('healthy');
+    expect(db.query('SELECT mode FROM history').all()).toEqual([{mode:'probe+candy'}]);
+  }finally{await engine.stop();db.close();}
+});
+
+test('门票补测中手动关闭，迟到的通过不能启用账号，历史保留实际检测项目',async()=>{
+  const {db,engine,clock,drain,host}=await fixture();
+  try{
+    host.probeReply={outcome:'unknown',code:'probe_no_second_ticket'};
+    host.runPinned=async()=>{
+      userAction(db,'A',false,getAccount(db,'A').intent_rev,'stop',clock.now());
+      return {outcome:'completed',text:'21'};
+    };
+    engine.submit({source:'manual',mode:'probe',accountKey:'A',requestId:'check'});
+    await drain();
+    expect(readProgress(db,null,'check')).toMatchObject({total:1,finished:1,stopped:1});
+    expect(getAccount(db,'A')).toMatchObject({quality:'pending',observed_on:0,manual:'manual_off'});
+    expect(host.writes).toEqual([['A',false]]);
+    expect(db.query('SELECT mode,category FROM history').get()).toEqual({mode:'probe+candy',category:'skip'});
+  }finally{await engine.stop();db.close();}
+});
+
+test('门票补测遵守限流、额度复核和配置，已安排的检测不重复',async()=>{
+  const {db,host,engine,run,clock}=await fixture();
+  try{
+    host.probeReply={outcome:'unknown',code:'incomplete_response'};
+    await run('quality');
+    expect(host.calls).toEqual([['A','probe'],['A','candy']]);
+    host.calls=[];
+    const original=host.probeOnce.bind(host);
+    host.probeOnce=async account=>{host.status.quota.week.state='full';return original(account);};
+    await run('probe');
+    expect(host.calls).toEqual([['A','probe']]);
+    expect(JSON.parse(db.query('SELECT evidence_json FROM history ORDER BY rowid DESC LIMIT 1').get().evidence_json)[1])
+      .toMatchObject({item:'candy',outcome:'gate_closed',code:'quota_week_full'});
+    expect(getAccount(db,'A').observed_on).toBe(0);
+    host.status.quota.week.state='ok';host.probeOnce=original;
+    host.calls=[];
+    for(const code of ['probe_http_429','gateway_http_429','interrupted']){
+      host.probeReply={outcome:'unknown',code};
+      await run('quality');
+    }
+    expect(host.calls).toEqual(Array(3).fill(['A','probe']));
+    saveSettings(db,3,{model:'gpt-6-luna',fingerprint:true,candy:false},clock.now());
+    host.rows[0].models[0].id='gpt-6-luna';
+    host.calls=[];host.probeReply={outcome:'unknown',code:'request_timeout'};
+    await run('probe');
+    expect(host.calls.map(call=>call[1])).toEqual(['probe','fingerprint','fingerprint','fingerprint','candy']);
+    expect(getAccount(db,'A')).toMatchObject({quality:'healthy',observed_on:1});
+  }finally{await engine.stop();db.close();}
+});
+
 test('已确认的探针额度 429 只记录限流并停止后续糖果检测',async()=>{
   const {db,host,engine,drain}=await fixture();
   try{
@@ -243,15 +345,20 @@ test('组合要求下 A 单项通过恢复；未选择的 B 可以单独检测',
   } finally {db.close();}
 });
 
-test('新安装未配置透传时先跳过，配置后缺票仍关闭调度',async()=>{
+test('新安装未配置透传时先跳过，首发缺票且补测无结论时保持待判定隔离',async()=>{
   const {db,host,clock,run}=await fixture();
   try {
     host.probeReply={outcome:'unknown',code:'probe_no_first_ticket',gatewayRequestCount:1};
+    host.textReply={outcome:'unknown',code:'no_final'};
     for(const [configured,expected] of [[false,'probe_setup_required'],[true,'probe_missing_after_passthrough'],[null,'probe_no_first_ticket']]){
       host.status.ticketHeaderConfigured=configured;
       clock.advance(1000);
       await run('probe');
-      const record=listHistory(db,{types:['skip','unknown']}).items[0];
+      const record=listHistory(db).items[0];
+      if(configured!==false){
+        expect(record.evidence[1]).toMatchObject({item:'candy',outcome:'unknown',code:'no_final'});
+        expect(getAccount(db,'A').quality).toBe('pending');
+      }
       expect(record.category).toBe(configured===false?'skip':'unknown');
       expect(record.evidence[0]).toMatchObject({code:expected,gatewayRequestCount:configured===false?0:1});
       expect(getAccount(db,'A').observed_on).toBe(configured===false?1:0);

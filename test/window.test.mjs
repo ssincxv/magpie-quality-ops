@@ -73,11 +73,13 @@ test('在用账号的临时失败只推迟复测，恢复时间由重试配置�
   for(const delay of [1,2,5,60])for(const code of ['transport_error','request_timeout','model_unavailable']){
     await fixture(async({tick,host,clock,active})=>{
       await tick();host.calls=[];host.writes=[];
+      host.textReply={outcome:'unknown',code:'no_final'};
       host.probeReply={outcome:'unknown',code};clock.advance(30*minute);await tick();
+      const first=code==='model_unavailable'?[['A','probe']]:[['A','probe'],['A','candy']];
       host.probeReply={outcome:'pass'};clock.advance(delay*minute-1);await tick();
-      expect(host.calls).toEqual([['A','probe']]);expect(active()).toEqual(['A']);
+      expect(host.calls).toEqual(first);expect(active()).toEqual(['A']);
       clock.advance(1);await tick();
-      expect(host.calls).toEqual([['A','probe'],['A','probe']]);expect(host.writes).toEqual([]);
+      expect(host.calls).toEqual([...first,['A','probe']]);expect(host.writes).toEqual([]);
     },{unknownRetryMinutes:delay});
   }
 });
@@ -162,17 +164,19 @@ for(const category of ['unknown','skip'])test('P1 保留满血在用账号并按
   clock.advance(1);await tick();expect(host.calls).toEqual([['A','candy']]);
 },{probe:false,candy:true,unknownRetryMinutes:5}));
 
-for(const code of ['transport_error','request_timeout','model_unavailable','probe_no_first_ticket'])test('P1 在用账号区分临时探针故障与缺票 '+code,()=>fixture(async({tick,host,clock,db,active})=>{
-  await tick();host.calls=[];host.writes=[];
-  host.probeReply={outcome:'unknown',code};clock.advance(30*minute);await tick();
-  const holds=db.query("SELECT reason FROM holds WHERE account_key='A'").all();
-  if(code==='probe_no_first_ticket'){
-    expect(holds).toEqual([{reason:'baseline'}]);expect(active()).not.toContain('A');return;
-  }
-  expect(holds).toEqual([]);expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
-  host.probeReply={outcome:'pass'};clock.advance(5*minute);await tick();
-  expect(host.calls).toEqual([['A','probe'],['A','probe']]);
-}));
+for(const code of ['transport_error','request_timeout','model_unavailable','probe_no_first_ticket','probe_no_second_ticket','new_ticket']){
+  test('在用账号补测通过后按满血间隔巡检，模型不可用则按未知间隔复测 '+code,()=>fixture(async({tick,host,clock,db,active})=>{
+    await tick();host.calls=[];host.writes=[];
+    host.probeReply={outcome:'unknown',code};clock.advance(30*minute);await tick();
+    expect(db.query("SELECT reason FROM holds WHERE account_key='A'").all()).toEqual([]);
+    expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
+    const unavailable=code==='model_unavailable';
+    const first=unavailable?[['A','probe']]:[['A','probe'],['A','candy']];
+    host.probeReply={outcome:'pass'};clock.advance((unavailable?5:30)*minute-1);await tick();
+    expect(host.calls).toEqual(first);
+    clock.advance(1);await tick();expect(host.calls).toEqual([...first,['A','probe']]);
+  }));
+}
 
 test('P1 只修改组内检测配置不切换业务账号',()=>fixture(async({db,host,tick,submit,active,clock,overview})=>{
   const change=command=>changeGroup(db,{expectedRev:appState(db).config_rev,...command},getSettings(db),clock.now());

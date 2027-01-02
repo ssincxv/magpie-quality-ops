@@ -5,6 +5,14 @@ import { modelIssue } from '../domain/settings.mjs';
 import { preflight, quotaIsCurrent, requiredWindowKeys } from '../host/eligibility.mjs';
 import { capReached } from '../db/stability.mjs';
 
+const uncertainTickets=new Set(['probe_no_first_ticket','probe_missing_after_passthrough','probe_no_second_ticket',
+  'new_ticket','invalid_ticket_header','transport_error','request_timeout','incomplete_response']);
+
+function nextCheck(items,settings){
+  if(!items.includes('candy') && (settings.candy || !settings.fingerprint || items.includes('fingerprint')))return 'candy';
+  if(settings.fingerprint && !items.includes('fingerprint'))return 'fingerprint';
+}
+
 export async function runChecks({db,host, account, settings, items, before, context, reserve, finishAttempt, stillCurrent, now, signal, render, channel='direct'}) {
   const currentQuota=()=>quotaIsCurrent(snapshot.quota,context.latestStatus?.(snapshot.quota),now());
   const blocked=()=>preflight(snapshot,{...context,now:now()}) ?? modelIssue(settings,account) ??
@@ -15,6 +23,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
   let snapshot;
   let image=null;
   let stopped=false;
+  let verifyTicket=false;
   let skipReason=null;
   for (const item of items) {
     if (stopped) {evidence.push({item,outcome:'not_sent'});continue;}
@@ -46,7 +55,7 @@ export async function runChecks({db,host, account, settings, items, before, cont
     let sample;
     try {
       if(item==='fingerprint'){
-        sample=await runFingerprint({db,host,account,settings,signal,stillCurrent:guard,recheck:async()=>{
+        sample=await runFingerprint({db,host,account,settings,signal,onSample:context.onSample,stillCurrent:guard,recheck:async()=>{
           snapshot=await host.eligibility(account,settings.model,{refresh:false,quotaSince:context.quotaSince});
           return blocked();
         }});
@@ -83,16 +92,24 @@ export async function runChecks({db,host, account, settings, items, before, cont
     }
     const budget=item==='fingerprint'?3:item==='probe'?host.capabilities.probe.maxWire??2:1;
     if (sample.wireRequestCount>budget || sample.gatewayRequestCount>2) {sample.outcome='unknown';sample.code='budget_violation';image=null;}
-    stopped=['limit','model_unavailable'].includes(sample.outcome) || ['budget_violation','probe_http_429'].includes(sample.code);
+    stopped=['limit','model_unavailable','gate_closed'].includes(sample.outcome) ||
+      ['budget_violation','interrupted','probe_http_429','gateway_http_429','unattributed_429'].includes(sample.code);
+    if(item==='probe'){
+      if(sample.code==='new_ticket' && sample.outcome==='fail')sample.outcome='unknown';
+      if(!['pass','fail','limit'].includes(sample.outcome))sample.outcome='unknown';
+      verifyTicket=channel==='direct' && !stopped && sample.outcome==='unknown' &&
+        (uncertainTickets.has(sample.code) || /^gateway_http_[45][0-9]{2}$/.test(sample.code));
+    }
     if(channel==='direct' && item!=='html' && sample.outcome==='fail')stopped=true;
-    if(item==='probe' && !['pass','fail','limit'].includes(sample.outcome))sample.outcome='unknown';
-    finishAttempt(item,sample);
+    const extra=verifyTicket && !stopped && sample.outcome==='unknown' && item===items.at(-1) && nextCheck(items,settings);
+    if(extra)items.push(extra);
+    finishAttempt(item,sample,extra);
     evidence.push({item,...sample});
   }
   const outcomes=evidence.map(sample=>sample.code==='known_429' && sample.outcome==='gate_closed'?'limit':sample.outcome);
   const html=items[0]==='html';
   const probeCode=evidence.find(sample=>sample.item==='probe')?.code;
-  const retryProbe=context.serving && (['unknown','transport_error','request_timeout','model_unavailable','incomplete_response'].includes(probeCode) || /^gateway_http_5[0-9]{2}$/.test(probeCode));
+  const retryProbe=verifyTicket || context.serving && ['unknown','model_unavailable'].includes(probeCode);
   const quality=html ? {category:image ? 'html':outcomes.includes('limit') ? 'limit':skipReason ? 'skip':'unknown',afterQuality:before,
     holdsToAdd:outcomes.includes('limit') ? ['limit']:[],holdsToRelease:[]} : decideRound(before,items,outcomes,{direct:channel==='direct',retryProbe});
   const authSamples=items.map((item,index)=>authentication.find(sample=>sample.item===item) ?? {item,outcome:outcomes[index]});

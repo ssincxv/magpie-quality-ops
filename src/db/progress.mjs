@@ -1,4 +1,4 @@
-export function readProgress(db,after,requestId=null){
+export function readProgress(db,after,requestId=null,controllers=null){
   if(after!==null && (!Number.isSafeInteger(after) || after<0))throw Error('invalid_cursor');
   return db.transaction(()=>{
     const latest=db.query('SELECT coalesce(max(rowid),0) AS id FROM jobs').get().id;
@@ -22,10 +22,22 @@ export function readProgress(db,after,requestId=null){
       if(missed)result.skip=1;
     }
     if(result.running===1){
-      result.stage=db.query(`SELECT a.item,a.reserved_at,json_array_length(j.options_json,'$.items') AS items,
+      result.stage=db.query(`SELECT j.job_id,a.item,a.reserved_at,json_array_length(j.options_json,'$.items') AS items,
         (SELECT count(*) FROM attempts prior WHERE prior.job_id=j.job_id AND prior.result IS NOT NULL) AS completed
         FROM jobs j JOIN attempts a USING(job_id)
         WHERE ${where} AND j.state='running' AND a.result IS NULL ORDER BY a.reserved_at DESC LIMIT 1`).get(requestId??start);
+    }
+    if(result.stage){
+      if(result.stage.item==='fingerprint'){
+        result.stage.samples=0;
+        for(const job of controllers?.keys()??[])if(job.job_id===result.stage.job_id)result.stage.samples=job.samples??0;
+      }
+      delete result.stage.job_id;
+    }
+    if(requestId && result.total===1 && result.finished && !result.stopped){
+      const row=db.query(`SELECT h.evidence_json FROM commands c JOIN history h ON h.run_id=json_extract(c.reply_json,'$.jobIds[0]')
+        WHERE c.request_id=? AND json_extract(c.reply_json,'$.requestedItem')='fingerprint' AND h.deleted_by IS NULL`).get(requestId);
+      if(row)result.fingerprint=JSON.parse(row.evidence_json).find(sample=>sample.item==='fingerprint');
     }
     return result;
   })();

@@ -248,14 +248,16 @@ export class Engine {
     const result=await runChecks({db,host:this.host,account,settings,items:options.items,before:original.quality,channel:options.channel,
       context:{manual:job.source==='manual' || job.source==='batch',html:job.mode==='html',restUntil:settings.restEnabled && !earlyRecovery ? original.rest_until:null,
         serving:settings.singleAccount && original.observed_on===1 && this.single.isCurrent(job.account_key),
+        onSample:count=>{job.samples=count;},
         latestStatus:quota=>this.statusForQuota(job.account_key,quota),
         probeDisabled:this.probeDisabled,quotaSince:quotaHeldSince(db,job.account_key)},
       now:this.now,signal,render:this.render,stillCurrent,
       reserve:item=>reserveAttempt(db,job,item,this.now()),
-      finishAttempt:(item,sample)=>{
+      finishAttempt:(item,sample,extra)=>{
         if(item==='probe' && sample.code==='budget_violation')this.probeDisabled=true;
         const isolate=job.mode==='quality' && options.channel!=='bps' && sample.outcome==='fail' && canRecordFailure();
         withWrite(db,()=>{
+          if(extra)db.query("UPDATE jobs SET options_json=json_insert(options_json,'$.items[#]',?) WHERE job_id=? AND state='running'").run(extra,job.job_id);
           db.query('UPDATE attempts SET result=?,wire_request_count=? WHERE job_id=? AND item=?').run(sample.code==='budget_violation' ? sample.code:sample.outcome,sample.wireRequestCount ?? null,job.job_id,item);
           if(isolate)db.query("INSERT OR IGNORE INTO holds VALUES (?,'quality',?,?)").run(job.account_key,job.rule_id,this.now());
         });
@@ -365,7 +367,7 @@ export class Engine {
         const cancelled=!changed && this.db.query("SELECT 1 FROM jobs WHERE job_id=? AND worker_epoch=? AND state='cancelled' AND EXISTS(SELECT 1 FROM attempts WHERE job_id=jobs.job_id) AND NOT EXISTS(SELECT 1 FROM history WHERE run_id=jobs.job_id)").get(job.job_id,this.epoch);
         if((changed || cancelled) && ['manual','batch'].includes(job.source) && current.worker_epoch===this.epoch && current.history_epoch===job.history_epoch){
           const account=getAccount(this.db,job.account_key);
-          const options=JSON.parse(job.options_json??'{}');
+          const options=JSON.parse(this.db.query('SELECT options_json FROM jobs WHERE job_id=?').get(job.job_id).options_json);
           const attempts=this.db.query('SELECT item,result FROM attempts WHERE job_id=? ORDER BY reserved_at').all(job.job_id);
           const evidence=(attempts.length ? attempts.map(attempt=>({item:attempt.item,outcome:attempt.result??'unknown',code:attempt.result??state})) :
             (options.items??[]).map(item=>({item,outcome:'unknown',code:state})));

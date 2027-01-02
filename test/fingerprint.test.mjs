@@ -6,6 +6,7 @@ import {openStore} from '../src/db/open.mjs';
 import {fingerprintCatalog,removeFingerprint,syncFingerprintCatalog,updateFingerprints} from '../src/domain/fingerprint.mjs';
 import {getSettings,saveSettings,syncAccounts,syncProviderRules} from '../src/db/catalog.mjs';
 import {Engine} from '../src/runtime/engine.mjs';
+import {readProgress} from '../src/db/progress.mjs';
 import {FakeClock,FakeHost} from './support/fakes.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -139,7 +140,17 @@ test('指纹自动巡检与手动合并',async()=>{
     expect(db.query('SELECT source,mode,category FROM history').get()).toEqual({source:'scheduled',mode:'fingerprint',category:'unknown'});
     const submit=requestId=>engine.submit({mode:'fingerprint',source:'manual',accountKey:'A',requestId});
     expect(submit('first').jobIds).toEqual(submit('second').jobIds);
+    const pinned=host.runPinned.bind(host),samples=[];
+    const progress=requestId=>readProgress(db,null,requestId,engine.jobControllers);
+    host.runPinned=async(...args)=>{
+      samples.push(progress('second').stage?.samples);
+      return pinned(...args);
+    };
     await engine.tick();await Promise.all(engine.running);
+    expect(samples).toEqual([0,1,2]);
+    expect(progress('first').fingerprint).toMatchObject({item:'fingerprint',outcome:'unknown'});
+    expect(progress('second').fingerprint).toEqual(progress('first').fingerprint);
+    expect(progress('absent').fingerprint).toBeUndefined();
     expect(host.calls).toHaveLength(6);
     expect(db.query("SELECT count(*) AS total FROM attempts WHERE item='fingerprint' AND wire_request_count=3").get().total).toBe(2);
   }finally{await engine.stop();db.close();}
