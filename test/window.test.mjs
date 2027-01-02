@@ -614,7 +614,7 @@ test('当前账号慢巡检期间按时复查额度，耗尽立即由已预检�
     used=99;clock.advance(5000);await engine.tick();
     expect(signal.aborted).toBe(false);expect(host.writes).toEqual([]);
     used=100;clock.advance(4999);await engine.tick();expect(host.writes).toEqual([]);
-    clock.advance(1);await engine.tick();
+    await engine.routeSignal(true);
     expect(signal.aborted).toBe(true);
     expect(active()).toContain('B');
     expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
@@ -636,7 +636,7 @@ for(const result of ['completed','unknown'])test('耗尽时沿用在途预检，
   try{
     clock.advance(minute);await engine.tick();
     const signal=await started.promise;
-    used=100;clock.advance(5000);await engine.tick();await engine.tick();
+    used=100;clock.advance(1);await engine.routeSignal(true);await engine.tick();await engine.tick();
     expect(signal.aborted).toBe(false);expect(host.calls).toEqual(['B']);expect(host.writes).toEqual([]);
     expect(db.query('SELECT 1 FROM single_exhausted').get()).toBeNull();
   }finally{release.resolve({outcome:result,text:'21'});}
@@ -674,11 +674,11 @@ for(const disabled of ['A','B'])test('候补预检按候补自己的套餐选择
   clock.advance(minute);await tick(3);
   expect(host.calls).toEqual(disabled==='B'?[]:[['B','candy']]);
   expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
-  used=100;clock.advance(5000);await tick(4);
+  used=100;clock.advance(1);await engine.routeSignal(true);await tick(4);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual(disabled==='B'?[]:[['B','candy']]);
 },longRetry));
 
-test('核对额度时才识别候补套餐，入队前采用最新检测配置',()=>fixture(async({tick,submit,host,clock,active,save,db})=>{
+test('核对额度时才识别候补套餐，入队前采用最新检测配置',()=>fixture(async({engine,tick,submit,host,clock,active,save,db})=>{
   await tick();await submit('B');host.calls=[];host.writes=[];
   save({planProfiles:{plus:{model:'gpt-test',effort:'medium',probe:false,candy:false,fingerprint:false}}});
   let used=90;
@@ -687,7 +687,7 @@ test('核对额度时才识别候补套餐，入队前采用最新检测配置',
   clock.advance(minute);await tick(3);
   expect(db.query("SELECT tier FROM subscriptions WHERE account_key='B'").get().tier).toBe('plus');
   expect(host.calls).toEqual([]);expect(host.writes).toEqual([]);
-  used=100;clock.advance(5000);await tick(4);
+  used=100;clock.advance(1);await engine.routeSignal(true);await tick(4);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual([]);
 },longRetry));
 
@@ -816,7 +816,7 @@ test('换号时连续读取候补失败仍等待，下次读数恢复后接管',
   expect(active()).toEqual(['B']);
 }));
 
-for(const period of ['five','week','month'])test('80% 预检，90% 加速，耗尽才交接 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
+for(const period of ['five','week','month'])test('80% 预检，路由事件复核，耗尽才交接 '+period,()=>fixture(async({engine,tick,submit,host,clock,active})=>{
   await tick();await submit('B');
   host.calls.length=0;host.writes.length=0;
   let used=79;
@@ -833,7 +833,7 @@ for(const period of ['five','week','month'])test('80% 预检，90% 加速，耗�
     used=usage;clock.advance(5000);await tick(6);
     expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
   }
-  used=100;clock.advance(5000);await tick(8);
+  used=100;clock.advance(1);await engine.routeSignal(true);await tick(8);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
   expect(host.writes).toEqual([['B',true],['A',false]]);
 }));

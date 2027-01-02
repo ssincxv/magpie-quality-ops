@@ -104,7 +104,19 @@ export function requiredWindowKeys(quota) {
 
 export const requiredWindows=quota=>requiredWindowKeys(quota).map(key=>quota[key]);
 
+export function compatibleQuota(previous,report){
+  if(!previous || !report || previous.readAt!==report.readAt)return true;
+  if(previous.resets && report.resets && previous.resets.count!==report.resets.count)return false;
+  if(!previous.windows || !report.windows)return previous.windows===report.windows;
+  return previous.windows.length===report.windows.length && previous.windows.every((before,index)=>{
+    const after=report.windows[index];
+    return before.label===after.label && before.resetAt===after.resetAt && before.text===after.text &&
+      (before.used===after.used || Number.isFinite(before.used) && Number.isFinite(after.used) && after.used>before.used);
+  });
+}
+
 export function quotaIsCurrent(quota,status,now){
+  if(!compatibleQuota(status?.quota?.report,quota.report))return false;
   const readAt=quota.report?.readAt;
   if(Number.isFinite(status?.quotaReadAt) && !(readAt>=status.quotaReadAt))return false;
   if(Number.isFinite(readAt) && (readAt>now || now-readAt>60000))return false;
@@ -126,7 +138,8 @@ export function readHostStatus(payload, account, model, now) {
   const unbounded = limits.some(rest => !Number.isFinite(Date.parse(rest.until)));
   const activeUntil = Math.max(0,...limits.map(rest => Date.parse(rest.until)).filter(Number.isFinite));
   const ticketHeaderConfigured = headerState(provider.replyHeaders);
-  return {login:matches[0].lapsed ? 'required' : 'ok', cooldown:unbounded || activeUntil > now ? 'active' : 'clear',
+  const spent=limits.some(rest=>rest.why==='quota' && Date.parse(rest.until)>now);
+  return {login:matches[0].lapsed ? 'required' : 'ok', ...(spent?{quotaDenied:true}:{}),cooldown:unbounded || activeUntil > now ? 'active' : 'clear',
     until:activeUntil > now ? activeUntil : null, providerOn:typeof provider.off === 'boolean' ? !provider.off : null,ticketHeaderConfigured};
 }
 

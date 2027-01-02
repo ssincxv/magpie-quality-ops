@@ -1,4 +1,5 @@
 import { listChatGptAccounts } from './accounts.mjs';
+import {watchRoutes} from './route-events.mjs';
 import { readQuota, readQuotaCard, readHostStatus, requiredWindows } from './eligibility.mjs';
 import { createHash } from 'node:crypto';
 import { probeTickets } from './ticket-probe.mjs';
@@ -96,6 +97,8 @@ export class MagpieHost {
     const data = await response.json().catch(() => null);
     if (!Array.isArray(data?.providers)) throw Error('gateway_verification_unavailable');
   }
+
+  watchRoutes(signal,notify){return watchRoutes(this,signal,notify);}
 
   async listAccounts() {
     return listChatGptAccounts(await this.json('/v1/magpie/accounts?provider=codex&models=full'),this.instance);
@@ -214,22 +217,24 @@ export class MagpieHost {
     return this.pendingQuota.get(path);
   }
 
-  async eligibility(account, model, {refresh=false, quotaSince=null, maxQuotaAge=60000}={}) {
+  async eligibility(account, model, {refresh=false, quotaSince=null}={}) {
     const [quotaData, providers] = await Promise.all([
       this.quotaReport('/v1/magpie/quotas?kept=1').catch(()=>null),
       this.json('/v1/magpie/admin/providers',{admin:true}).catch(() => null),
     ]);
     let quota = readQuota(quotaData,account,this.now(),quotaSince);
     const windows = requiredWindows(quota);
-    const stale=maxQuotaAge<60000 && this.now()-quota.report?.readAt>=maxQuotaAge;
-    if (refresh && (stale || windows.some(window => window.state === 'unknown')) && !windows.some(window => window.state === 'full')) {
+    if (refresh && windows.some(window => window.state === 'unknown') && !windows.some(window => window.state === 'full')) {
       quota = await this.refreshAccountQuota(account,quotaSince).catch(()=>quota);
     }
     return {...readHostStatus(providers,account,model,this.now()),quota};
   }
 
-  async quotaSnapshot(accounts) {
-    const payload=await this.json('/v1/magpie/quotas?kept=1');
+  async quotaSnapshot(accounts,{signal,live=false,urgent=false}={}) {
+    const [payload,status]=await Promise.all([
+      this.json('/v1/magpie/quotas?kept=1'+(live?'&holds=0':''),{signal}),
+      urgent?this.json('/v1/magpie/admin/providers',{admin:true,signal}).catch(()=>null):null,
+    ]);
     const now=this.now(),providers=new Map(),snapshot=new Map();
     for(const card of Array.isArray(payload?.data)?payload.data:[]){
       if(card?.from || typeof card?.user!=='string' || !card.user)continue;
@@ -239,7 +244,8 @@ export class MagpieHost {
     }
     for(const account of accounts){
       const card=typeof account.user==='string'?providers.get(account.provider)?.get(account.user.toLowerCase()):null;
-      snapshot.set(account.accountKey,{quota:readQuotaCard(card,account,now)});
+      const health=status?readHostStatus(status,account,account.model,now):{};
+      snapshot.set(account.accountKey,{...health,quota:readQuotaCard(card,account,now)});
     }
     return snapshot;
   }

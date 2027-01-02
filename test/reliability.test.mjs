@@ -59,13 +59,14 @@ test('组合检测中途限流保留原有静置',()=>lab(async({host,clock,subm
   await submit('A');expect(rest()).toBe(original);
 },{singleAccount:false,candy:true,restEnabled:true}));
 
-test('入口不转发超过五秒的高用量快照',()=>lab(async({host,clock,tick,engine})=>{
+for(const age of [5500,60001])test('入口按额度有效期核对高用量快照 '+age,()=>lab(async({host,clock,tick,engine})=>{
   await tick();
-  const readAt=clock.now();clock.advance(5500);
+  const readAt=clock.now();clock.advance(age);
   host.eligibility=async()=>({...host.status,quota:{five:{state:'ok',used:90},week:{state:'ok',used:2},report:{readAt}}});
   const signal=AbortSignal.timeout(300);
-  await expect(engine.single.waitForAccount('gpt-test',signal)).rejects.toThrow();
-  expect(signal.aborted).toBe(true);
+  if(age>minute)await expect(engine.single.waitForAccount('gpt-test',signal)).rejects.toThrow();
+  else (await engine.single.waitForAccount('gpt-test',signal)).release();
+  expect(signal.aborted).toBe(age>minute);
   expect(engine.single.leases.size).toBe(0);
 }));
 
@@ -182,27 +183,87 @@ function quotaCard(account,time,used){
   return {provider:'codex',user:account.user,readAt:new Date(time).toISOString(),windows:[{name:'5 hours',used},{name:'7 days',used:12}]};
 }
 
-for(const mode of ['fresh','cached','down'])test('Q1 five-second polling detects a spent account '+mode,()=>lab(async({engine,tick,clock,host,active,submit})=>{
+for(const mode of ['fresh','cached','down'])test('路由事件驱动额度交接 '+mode,()=>lab(async({engine,tick,clock,host,active,submit})=>{
   await tick();await submit('B');clock.advance(2*minute);
   const initial=clock.now(),calls=[];
   const adapter=new MagpieHost({now:clock.now,key:async()=>'lab',fetcher:async(url,options)=>{
     const path=new URL(url).pathname;
     if(path.endsWith('/providers'))return Response.json({providers:[{id:'codex',off:false,account:{agent:'codex',logins:host.rows.map(row=>({agent:'codex',user:row.user}))}}]});
     calls.push([clock.now()-initial,options.method]);
-    if(mode==='down' && clock.now()-initial===5000)return new Response(null,{status:503});
-    const old=mode==='cached' && options.method==='GET';
-    return Response.json({data:[quotaCard(host.rows[0],old?initial:clock.now(),old||clock.now()===initial?90:100)]});
+    if(mode==='down' && clock.now()!==initial)return new Response(null,{status:503});
+    return Response.json({data:[quotaCard(host.rows[0],mode==='cached'?initial:clock.now(),clock.now()===initial?90:100)]});
   }});
   host.eligibility=async(account,...args)=>account.accountKey==='A'?adapter.eligibility(account,...args):structuredClone(host.status);
-  await tick();expect(active()).toEqual(['A']);
-  const samples=[];
-  for(let index=1;index<=11;index++){
-    clock.advance(5000);await tick(3);
-    samples.push([index*5,engine.statusByKey.get('A')?.quota.five.used,active().join('')]);
-  }
+  host.quotaSnapshot=adapter.quotaSnapshot.bind(adapter);
+  await tick();expect(active()).toEqual(['A']);calls.length=0;
+  for(let index=1;index<=11;index++){clock.advance(5000);await tick(3);}
+  expect(calls).toEqual([]);
+  await engine.routeSignal(false);
+  expect(calls).toEqual([[55000,'GET']]);
+  await tick(3);
+  expect(active()).toEqual(mode==='down'?['A']:['B']);
+}));
 
-  expect(calls.filter(call=>call[1]==='POST').length).toBe(mode==='fresh'?0:1);
-  expect(samples[mode==='down'?1:0][2]).toBe('B');
+test('原生路由流分片、心跳、续传、冲突及重启后重新核对',async()=>{
+  const stop=new AbortController(),requests=[],signals=[];
+  const newline=String.fromCharCode(10);
+  const packet=(cursor,kind,route)=>['event: route','data: '+JSON.stringify({cursor,kind,route}),'',''].join(newline);
+  let snapshots=0;
+  const host=new MagpieHost({fetcher:async(url,options)=>{
+    if(url.endsWith('/snapshot'))return Response.json({cursor:'epoch:'+ ++snapshots});
+    requests.push(new URL(url).searchParams.get('after'));
+    if(requests.length===2)return new Response(null,{status:409});
+    const data=requests.length===1?[
+      packet('a','first_content',{provider:'other'}),packet('b','first_content',{provider:'codex'}),
+      ['event: heartbeat','data: {}','',''].join(newline),packet('c','request_finished',{attempt:0,status:404}),
+    ]:requests.length===3?['event: reset'+newline]:[packet('d','attempt_finished',{provider:'codex',status:429})];
+    return new Response(new ReadableStream({start(controller){
+      for(const frame of data)for(const part of [frame.slice(0,16),frame.slice(16)])controller.enqueue(new TextEncoder().encode(part));
+      controller.close();
+    }}),{headers:{'content-type':'text/event-stream'}});
+  }});
+  await host.watchRoutes(AbortSignal.any([stop.signal,AbortSignal.timeout(3000)]),urgent=>{
+    signals.push(urgent);
+    if(requests.length===4)stop.abort();
+  });
+  expect(requests).toEqual(['epoch:1','c','epoch:2','epoch:3']);
+  expect(signals).toEqual([true,false,true,true,true,true]);
+});
+
+test('路由复核期间并发通知只补读一次且保留紧急级别',()=>lab(async({engine,tick,host,clock,submit,active})=>{
+  await tick();await submit('B');host.writes=[];
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),levels=[];
+  host.quotaSnapshot=async(rows,{urgent})=>{
+    levels.push(urgent);
+    entered.resolve();
+    await release.promise;
+    const account=host.rows[0];
+    return new Map([['A',{quota:readQuotaCard(quotaCard(account,clock.now(),urgent?100:10),account,clock.now())}]]);
+  };
+  const start=engine.routeSignal(false);
+  await entered.promise;
+  for(let index=0;index<100;index++)engine.routeSignal(index===5);
+  release.resolve();await start;
+  while(engine.ticking)await Bun.sleep(1);
+  await tick(6);
+  expect(levels).toEqual([false,true]);
+  expect(active()).toEqual(['B']);
+  expect(host.writes).toEqual([['B',true],['A',false]]);
+}));
+
+for(const reason of ['quota','rate','absent'])test('原生拒绝只按宿主账号归因 '+reason,()=>lab(async({engine,tick,host,clock,submit})=>{
+  await tick();await submit('B');host.writes=[];
+  const account=host.rows[0];
+  const adapter=new MagpieHost({now:clock.now,key:async()=>'lab',fetcher:async url=>{
+    if(url.endsWith('/providers'))return Response.json({providers:[{id:'codex',off:false,account:{agent:'codex',logins:[{agent:'codex',user:account.user}]},
+      accountRests:reason==='absent'?{}:{[account.user.toLowerCase()]:[{status:429,why:reason,until:new Date(clock.now()+minute).toISOString()}]}}]});
+    return Response.json({data:[quotaCard(account,clock.now(),30)]});
+  }});
+  host.quotaSnapshot=adapter.quotaSnapshot.bind(adapter);
+  await engine.routeSignal(true);
+  expect(engine.single.recentlyRejected('A')).toBe(reason==='quota');
+  expect(engine.single.recentlyRejected('B')).toBe(false);
+  if(reason==='absent')expect(host.writes).toEqual([]);
 }));
 
 test('回拨后对照报告排除未来周期',()=>lab(async({db,clock})=>{

@@ -13,8 +13,8 @@ import {warmNext} from './warmup.mjs';
 import {ProbeMonitor} from './monitor.mjs';
 import {recordRecovery} from './quality-recovery.mjs';
 import { accountPlan,accountScope,qualityAccountKeys,rememberSubscription } from '../db/groups.mjs';
-import { requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
-import { capReached,withinCap,readCap } from '../db/stability.mjs';
+import { compatibleQuota,requiredWindows,quotaIsCurrent } from '../host/eligibility.mjs';
+import { capReached,withinCap } from '../db/stability.mjs';
 import { detectionAllowed,inAccountHours } from '../domain/account-schedule.mjs';
 import { applyAccountHours } from './account-hours.mjs';
 import {observeCycle,recalculateCycles,updateCycle} from '../db/quality-cycle.mjs';
@@ -91,9 +91,8 @@ export class Engine {
     const report=snapshot.quota?.report;
     const previousRead=previous?.quotaReadAt;
     const boundary=this.db.query('SELECT used_at FROM reset_boundaries WHERE account_key=?').get(key);
-    const conflict=report && report.readAt===previousRead && previous?.quota?.report &&
-      (JSON.stringify(report.windows)!==JSON.stringify(previous.quota.report.windows) ||
-        report.resets && previous.resetCredits && report.resets.count!==previous.resetCredits.count);
+    const conflict=!compatibleQuota(previous?.quota?.report,report) || report && report.readAt===previousRead &&
+      report.resets && previous?.resetCredits && report.resets.count!==previous.resetCredits.count;
     const outdated=conflict || boundary && !(report?.readAt>boundary.used_at) || (Number.isFinite(report?.readAt) ? report.readAt>this.now() || report.readAt<previousRead
       : Number.isFinite(previousRead) && !!report?.resets);
     let subscription=previous?.subscription;
@@ -386,8 +385,7 @@ export class Engine {
       const newRisk=changed || directVerdict;
       const manual=original.manual==='manual_on' && newRisk ? 'auto':original.manual;
       const rest=cycle?cycle.rest:original.rest_until;
-      const fast=settingsNow.singleAccount && original.observed_on && this.single.nearLimit({key:job.account_key,usage_cap:readCap(db,job.account_key)?.cap??100},finished,10);
-      const nextQuota=Math.min(finished+(fast?5000:60_000),...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
+      const nextQuota=Math.min(finished+60_000,...windows.filter(window=>window.state==='full' && window.resetAt>finished).map(window=>window.resetAt));
       const nextLimit=holds.includes('limit') ? snapshot?.until ?? finished+60_000 : null;
       const passed=!!cycle?.passed;
       const manualQuality=!!cycle && ['manual','batch'].includes(job.source);
@@ -424,10 +422,30 @@ export class Engine {
     });
   }
 
+  routeSignal(urgent){
+    if(this.controller.signal.aborted)return;
+    this.routePending=Math.max(this.routePending||0,urgent?2:1);
+    if(!this.ticking)return this.tick().catch(()=>{this.lastError='route_check_failed';});
+  }
+
+  listenRoutes(){
+    if(!this.timer || !this.host.watchRoutes || this.controller.signal.aborted)return;
+    const settings=getSettings(this.db);
+    if(!settings.enabled || !settings.singleAccount || this.listening)return;
+    const signal=AbortSignal.any([this.controller.signal,this.work.signal]);
+    this.listening=this.host.watchRoutes(signal,urgent=>{
+      if(!signal.aborted)this.routeSignal(urgent);
+    }).catch(()=>{this.lastError='route_stream_failed';}).finally(()=>{
+      this.listening=null;
+      if(signal.aborted)this.listenRoutes();
+    });
+  }
+
   start() {
     if(this.timer) return;
     this.timer=setInterval(()=>{void this.tick().catch(()=>{this.lastError='tick_failed';});},1000);
     this.timer.unref?.();
+    this.listenRoutes();
   }
 
   fillSlots() {
@@ -480,6 +498,8 @@ export class Engine {
       return;
     }
     this.ticking=true;
+    const route=this.routePending;
+    this.routePending=0;
     try {
       const now=this.now();
       this.cancelStaleJobs();
@@ -501,8 +521,9 @@ export class Engine {
           this.uncertainRead=now;
           await this.reload();
         }
-        await reconcileDue(this,now);
-        if(settings.enabled && !signal.aborted)available=await this.single.plan(now,settings,signal);
+        if(route && settings.enabled && !signal.aborted)await reconcileDue(this,this.now(),{route});
+        await reconcileDue(this,this.now());
+        if(settings.enabled && !signal.aborted)available=await this.single.plan(this.now(),settings,signal);
         if(signal.aborted)return;
         this.schedule(now);
       }else{
@@ -549,13 +570,17 @@ export class Engine {
         }
         return available;
       }
-    } finally { this.ticking=false; }
+    } finally {
+      this.ticking=false;
+      if(this.routePending)this.routeSignal(this.routePending===2);
+    }
   }
 
   async stop() {
     clearInterval(this.timer);
     this.controller.abort();
     this.work.abort();this.admission.abort();
+    await this.listening;
     this.db.query('UPDATE app_state SET paused=1 WHERE singleton=1 AND worker_epoch=?').run(this.epoch);
     await Promise.allSettled(this.running);
     await this.monitor.drain();
@@ -565,6 +590,7 @@ export class Engine {
 
   configurationChanged() {
     this.work.abort();this.work=new AbortController();this.cancelStaleJobs();
+    this.listenRoutes();
     const settings=getSettings(this.db);
     if(!settings.enabled || !settings.singleAccount){
       this.admission.abort();this.admission=new AbortController();

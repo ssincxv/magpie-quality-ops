@@ -20,7 +20,7 @@ export function checkPackage(directory=fileURLToPath(new URL('../',import.meta.u
   files.push(pkg.magpie.hooks,pkg.magpie.middleware);
   files.push('ui/i18n.js','ui/messages.js');
   files.push('STABILITY.md');
-  files.push('src/runtime/warmup.mjs');
+  files.push('src/runtime/warmup.mjs','src/host/route-events.mjs');
   files.push('src/domain/monitor.mjs','src/runtime/monitor.mjs','ui/monitor.js');
   files.push('ui/monitor-dog.png','ui/monitor-ciallo.png','ui/probe-score.png');
   files.push('scripts/package-check.mjs','scripts/pack-local.mjs','src/db/catalog.mjs','src/db/groups.mjs');

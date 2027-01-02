@@ -1,6 +1,6 @@
 import {getSettings,getAccount,appState} from '../db/catalog.mjs';
 import {accountPlan,accountScope} from '../db/groups.mjs';
-import {capReached,withinCap,readCap} from '../db/stability.mjs';
+import {capReached,withinCap} from '../db/stability.mjs';
 import {reconcileDue} from './reconcile.mjs';
 import {detectionAllowed,inAccountHours} from '../domain/account-schedule.mjs';
 import {preflight,requiredWindows,quotaIsCurrent} from '../host/eligibility.mjs';
@@ -20,7 +20,6 @@ export class SingleAccount {
     this.leases=new Set();
     this.retry=new Map();
     this.scans=new Map();
-    this.fastPolling=new Set();
     this.standbys=new Map(this.db.query('SELECT scope,data FROM single_standbys').all().map(row=>[row.scope,JSON.parse(row.data)]));
     this.rejectedUntil=new Map();
     const now=engine.now();
@@ -587,7 +586,6 @@ export class SingleAccount {
 
   async waitForAccount(model,signal){
     const {engine,db}=this;
-    const refreshAfter=new Map();
     let deadline=engine.now()+2*minute;
     let monotonicDeadline=performance.now()+2*minute;
     const expired=()=>engine.now()>=deadline || performance.now()>=monotonicDeadline;
@@ -602,7 +600,7 @@ export class SingleAccount {
       for(const state of states){
         const {scope,current_key:key}=state;
         const target=engine.catalog.find(row=>row.accountKey===key && row.models.some(entry=>entry.id===model));
-        if(!target || refreshAfter.get(key)>performance.now() || !this.hasCapacity(key,limits?.get(key),reading))continue;
+        if(!target || !this.hasCapacity(key,limits?.get(key),reading))continue;
         const ready=()=>{
           const latest=getSettings(db);
           if(!latest.enabled || !latest.singleAccount || this.current(scope)!==key || accountScope(db,key)!==scope)return false;
@@ -615,9 +613,7 @@ export class SingleAccount {
             !pending(db,key) && !holdsFor(db,key).length && !this.blocked(key);
         };
         if(ready()){
-          const usage={key,usage_cap:readCap(db,key)?.cap??100};
-          const fast=this.fastPolling.has(key) || this.nearLimit(usage,engine.now(),10);
-          const snapshot=await engine.host.eligibility(target,model,{refresh:true,maxQuotaAge:fast?5000:60000}).catch(()=>null);
+          const snapshot=await engine.host.eligibility(target,model,{refresh:true}).catch(()=>null);
           signal.throwIfAborted();
           if(!snapshot)continue;
           engine.updateAccountStatus(key,snapshot);
@@ -625,12 +621,6 @@ export class SingleAccount {
           const latestLimits=await latestReading?.values;
           signal.throwIfAborted();
           if(this.hasCapacity(key,latestLimits?.get(key),latestReading) && ready() && snapshot.providerOn && !preflight(snapshot) && withinCap(db,key,snapshot.quota) && quotaIsCurrent(snapshot.quota,engine.statusByKey.get(key),engine.now())){
-            const time=engine.now();
-            if(this.nearLimit(usage,time,10) && time-snapshot.quota.report?.readAt>=5000){
-              refreshAfter.set(key,performance.now()+5000);
-              continue;
-            }
-            refreshAfter.delete(key);
             if(expired())throw Error('single_not_ready');
             const lease={key,controller:new AbortController(),responding:false};
             this.leases.add(lease);
@@ -643,7 +633,7 @@ export class SingleAccount {
       if(available){
         const candidates=engine.catalog.filter(row=>available.has(row.accountKey) && row.models.some(entry=>entry.id===model));
         if(!candidates.length)throw Error('single_no_accounts');
-        if(candidates.some(row=>available.get(row.accountKey) && !refreshAfter.has(row.accountKey))){
+        if(candidates.some(row=>available.get(row.accountKey))){
           deadline=engine.now()+2*minute;
           monotonicDeadline=performance.now()+2*minute;
         }else if(expired())throw Error('single_not_ready');
