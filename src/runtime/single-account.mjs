@@ -398,17 +398,6 @@ export class SingleAccount {
       const early=db.query('SELECT source_key FROM single_failovers WHERE scope=? AND started=2').get(scope);
       if(early && !routePending(scope)){
         const source=byKey.get(early.source_key);
-        if(current && !current.observed_on){
-          const standby=this.standbys.get(scope);
-          const alternative=scopeRows.some(row=>row.key!==key && row.key!==early.source_key && !row.observed_on && allowed(row) && (this.healthy(row) || due(row)));
-          if(standby?.key===key && !alternative){
-            const last=db.query('SELECT status FROM route_actions WHERE account_key=? AND desired_on=1 ORDER BY rowid DESC LIMIT 1').get(key);
-            standby.retryAt=time+(last?.status==='refused'?minute:5000);
-          }else{
-            this.clearStandby(scope);
-            this.retry.set(key,{revision,until:time+minute,prepareOnly:true});
-          }
-        }
         if(source?.scope===scope && source.observed_on && !current?.observed_on && this.serviceReady(source,held(source.key)) && allowed(source,true)){
           this.choose(scope,source.key);current=source;key=source.key;
         }
@@ -451,26 +440,6 @@ export class SingleAccount {
         const near=this.healthy(current) && this.nearLimit(current,time);
         if(near===false)this.clearStandby(scope);
         const standby=near && this.standby(scope,key,time);
-        if(standby && !(standby.retryAt>time) && this.nearLimit(current,time,5) && !routePending(scope)){
-          const target=byKey.get(standby.key);
-          if(target && this.healthy(target) && !target.observed_on && allowed(target)){
-            const result=await reconcileDue(engine,engine.now(),{candidate:target});
-            if(stale() || jobPending(scope) || routePending(scope) || this.current(scope)!==key)continue;
-            const now=engine.now();
-            if(result==='ready' && this.standby(scope,key,now)===standby && this.nearLimit(current,now,5) &&
-              !this.nearLimit(target,now,5) && this.route(target,true,now)){
-              this.beginFailover(scope,key);
-              db.query('UPDATE single_failovers SET started=2 WHERE scope=?').run(scope);
-              this.choose(scope,target.key);
-              this.standbys.set(scope,standby);
-              continue;
-            }
-            if(this.standbys.get(scope)===standby){
-              this.clearStandby(scope);
-              this.retry.set(target.key,{revision,until:now+minute,prepareOnly:true});
-            }
-          }else this.clearStandby(scope);
-        }
         const prepare=near && !standby;
         if(!prepare)this.scans.delete(scope);
         if(!(settings.monitorEnabled && this.healthy(current)) && allowed(current,true) && due(current) && !pending(db,key))this.enqueueTest(current,time);
@@ -643,8 +612,6 @@ export class SingleAccount {
               continue;
             }
             refreshAfter.delete(key);
-            const standby=this.nearLimit(usage,time,5) && this.standby(scope,key,time);
-            if(standby && !(standby.retryAt>time))continue;
             if(expired())throw Error('single_not_ready');
             const lease={key,controller:new AbortController(),responding:false};
             this.leases.add(lease);

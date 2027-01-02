@@ -662,7 +662,7 @@ test('换号时连续读取候补失败仍等待，下次读数恢复后接管',
   expect(active()).toEqual(['B']);
 }));
 
-for(const period of ['five','week','month'])test('80% 预检，90% 加速，95% 提前交接 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
+for(const period of ['five','week','month'])test('80% 预检，90% 加速，耗尽才交接 '+period,()=>fixture(async({tick,submit,host,clock,active})=>{
   await tick();await submit('B');
   host.calls.length=0;host.writes.length=0;
   let used=79;
@@ -675,8 +675,11 @@ for(const period of ['five','week','month'])test('80% 预检，90% 加速，95% 
   expect(host.writes).toEqual([]);expect(active()).toEqual(['A']);
   used=90;clock.advance(minute);await tick(3);
   expect(active()).toEqual(['A']);
-  used=95;clock.advance(4999);await tick(2);expect(active()).toEqual(['A']);
-  clock.advance(1);await tick(6);
+  for(const usage of [95,96,99,99.99]){
+    used=usage;clock.advance(5000);await tick(6);
+    expect(active()).toEqual(['A']);expect(host.writes).toEqual([]);
+  }
+  used=100;clock.advance(5000);await tick(8);
   expect(active()).toEqual(['B']);expect(host.calls).toEqual([['B','probe']]);
   expect(host.writes).toEqual([['B',true],['A',false]]);
 }));
@@ -704,20 +707,25 @@ for(const scenario of ['fail','unknown','blocked'])test('预检失败或候补�
   expect(active()).toEqual(['C']);expect(checks).toEqual(['B','C']);
 }));
 
-test('候补休息期满后可预检，必须恢复满血才提前接管',()=>fixture(async({tick,host,clock,active,submit})=>{
+test('候补休息期满后可预检，恢复满血且原账号耗尽才接管',()=>fixture(async({tick,host,clock,active,submit})=>{
   await tick();host.probeReply={outcome:'fail'};await submit('B');
   host.calls.length=0;host.probeReply={outcome:'pass'};
-  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'ok',used:96},week:{state:'ok'}}}:host.status;
+  let exhausted=false;
+  host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:exhausted?'full':'ok',used:exhausted?100:96},week:{state:'ok'}}}:host.status;
   clock.advance(2*minute);await tick(4);
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([]);
   clock.advance(14*minute);await tick(8);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
+  exhausted=true;clock.advance(minute);await tick(6);
   expect(host.calls).toEqual([['B','probe']]);expect(active()).toEqual(['B']);
 }));
 
-for(const scenario of ['alsoLow','offline','refused'])test('95% 交接失败仍保留原账号 '+scenario,()=>fixture(async({tick,host,clock,active,submit})=>{
+for(const scenario of ['alsoLow','offline','refused'])test('96% 不尝试启用候补 '+scenario,()=>fixture(async({tick,host,clock,active,submit})=>{
   await tick();await submit('B');host.writes.length=0;
+  const attempts=[];
   const original=host.setRouting.bind(host);
   host.setRouting=async(key,on,...args)=>{
+    attempts.push([key,on]);
     if(key==='B' && on){
       if(scenario==='refused')throw Error('management_http_400');
       if(scenario==='offline')return;
@@ -726,7 +734,7 @@ for(const scenario of ['alsoLow','offline','refused'])test('95% 交接失败仍�
   };
   host.eligibility=async row=>row.accountKey==='A' || scenario==='alsoLow'?{...host.status,quota:{five:{state:'ok',used:96},week:{state:'ok'}}}:host.status;
   clock.advance(2*minute);await tick(10);
-  expect(active()).toEqual(['A']);expect(host.writes).not.toContainEqual(['A',false]);
+  expect(active()).toEqual(['A']);expect(attempts).toEqual([]);expect(host.writes).toEqual([]);
 }));
 
 for(const delay of [1,16])test('固定上限预检待测账号并限制结果有效期 '+delay,()=>fixture(async({tick,host,clock,active,db})=>{
@@ -736,6 +744,8 @@ for(const delay of [1,16])test('固定上限预检待测账号并限制结果有
   host.eligibility=async row=>row.accountKey==='A'?{...host.status,quota:{five:{state:'ok',used},week:{state:'ok'}}}:host.status;
   await tick(6);
   expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
+  used=84.99;clock.advance(minute);await tick(6);
+  expect(active()).toEqual(['A']);
   used=85;clock.advance(delay*minute);await tick(8);
   expect(active()).toEqual(['B']);expect(host.calls.length).toBe(delay===1?1:2);
 }));

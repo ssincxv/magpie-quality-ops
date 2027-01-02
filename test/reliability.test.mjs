@@ -69,7 +69,7 @@ test('入口不转发超过五秒的高用量快照',()=>lab(async({host,clock,t
   expect(engine.single.leases.size).toBe(0);
 }));
 
-test('入口发现 96% 时首发已预检的候补',()=>lab(async({engine,host,clock,tick,submit,send})=>{
+test('入口发现 96% 时继续使用原账号',()=>lab(async({engine,host,clock,tick,submit,send})=>{
   await tick();await submit('B');clock.advance(2*minute);
   let used=82;
   host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?used:10},week:{state:'ok',used:5},report:{readAt:clock.now()}}});
@@ -79,10 +79,10 @@ test('入口发现 96% 时首发已预检的候补',()=>lab(async({engine,host,c
   clock.advance(1000);used=96;
   const calls=[];
   host.forwardConversation=async target=>{calls.push(target.accountKey);return Response.json({});};
-  expect((await send()).status).toBe(200);expect(calls).toEqual(['B']);
+  expect((await send()).status).toBe(200);expect(calls).toEqual(['A']);
 }));
 
-test('提前交接失败后优先尝试第三个账号',()=>lab(async({engine,db,host,clock,tick,submit,active})=>{
+test('耗尽交接失败后优先尝试第三个账号',()=>lab(async({engine,db,host,clock,tick,submit,active})=>{
   await tick();await submit('B');
   host.rows.push({...host.rows[0],accountKey:'C',hostId:'C',pin:'codex/C',user:'C@example.test',label:'ChatGPT C',observedOn:false});
   const rows=await engine.reload();
@@ -90,7 +90,11 @@ test('提前交接失败后优先尝试第三个账号',()=>lab(async({engine,db
   await submit('C');clock.advance(2*minute);host.calls=[];
   const write=host.setRouting.bind(host);
   host.setRouting=async(key,on)=>{if(key==='B' && on)throw Error('management_http_400');return write(key,on);};
-  host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?96:10},week:{state:'ok'}}});
+  let exhausted=false;
+  host.eligibility=async row=>({...host.status,quota:{five:row.accountKey==='A'?{state:exhausted?'full':'ok',used:exhausted?100:96}:{state:'ok',used:10},week:{state:'ok'}}});
+  clock.advance(2*minute);await tick(6);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
+  exhausted=true;clock.advance(minute);
   for(let step=0;step<10;step++){await tick(1);clock.advance(1000);}
   expect(active()).toEqual(['C']);expect(host.calls).toEqual([['B','probe'],['C','probe']]);
 }));
@@ -128,7 +132,7 @@ test('短探针自动轮换独立于最近两百条记录',()=>lab(async({engine
   expect(kinds.sort()).toEqual(['dog','instruction','json','logic','math']);
 },{singleAccount:false,monitorEnabled:true,monitorSeconds:12120,cialloSeconds:60}));
 
-test('提前交接写入丢失后主动回读并复用预检',()=>lab(async({engine,clock,host,submit,tick,active})=>{
+test('耗尽交接写入丢失后主动回读并复用预检',()=>lab(async({engine,clock,host,submit,tick,active})=>{
   await tick();await submit('B');host.calls.length=0;
   const write=host.setRouting.bind(host);
   let failed=false;
@@ -136,8 +140,11 @@ test('提前交接写入丢失后主动回读并复用预检',()=>lab(async({eng
     if(key==='B' && on && !failed){failed=true;throw Error('transport_lost');}
     return write(key,on,...args);
   };
-  host.eligibility=async row=>({...host.status,quota:{five:{state:'ok',used:row.accountKey==='A'?96:12},week:{state:'ok',used:12}}});
-  clock.advance(2*minute);
+  let exhausted=false;
+  host.eligibility=async row=>({...host.status,quota:{five:row.accountKey==='A'?{state:exhausted?'full':'ok',used:exhausted?100:96}:{state:'ok',used:12},week:{state:'ok',used:12}}});
+  clock.advance(2*minute);await tick(6);
+  expect(active()).toEqual(['A']);expect(host.calls).toEqual([['B','probe']]);
+  exhausted=true;clock.advance(minute);
   for(let step=0;step<12;step++){
     await tick(1);expect(active().length).toBeGreaterThan(0);clock.advance(1000);
   }
